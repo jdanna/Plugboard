@@ -92,7 +92,7 @@ git pull
 docker compose up -d --build
 ```
 
-Database changes apply on their own when the server starts using the new version. Back up first (below).
+Database changes apply on their own when the server starts using the new version.
 
 ## Containers and data
 
