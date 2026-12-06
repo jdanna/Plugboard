@@ -12,6 +12,8 @@
  *    workspaces/<id>/panes/<id>.json             a pane (widget layout)
  *    workspaces/<id>/files.json                  the stored files' records, each with its `path` in the tar
  *    files/<workspace id>/<file id>/<name>       the files themselves (when asked for)
+ *  Beside the tar, `<name>.tar.index.json` holds the manifest and where each entry is, so a restore reads one board with a
+ *  range request (src/backups/archive.ts). Version 1 had no index, no `storage_key` in files.json and no link ids.
  *  Left out on purpose: password hashes, sessions, API keys, webhook secrets and integration credentials.
  *
  *  The tar goes to R2 as a multipart upload, a part at a time, so neither the export nor any file is held in memory whole.
@@ -29,7 +31,9 @@ import { r2Key } from "../storage";
 
 export const EXPORTS = "exports/";
 export const FORMAT = "plugboard-export";
-export const FORMAT_VERSION = 1;
+export const FORMAT_VERSION = 2;
+/** The index of an archive is the object at its key plus this. */
+export const INDEX_SUFFIX = ".index.json";
 /** R2 multipart parts are all one size, the last aside, and at least 5 MiB. */
 const PART = 8 * 2 ** 20;
 
@@ -41,6 +45,8 @@ class TarUpload {
   private used = 0;
   private parts: R2UploadedPart[] = [];
   bytes = 0;
+  /** Every entry: its path, where its content starts in the tar, and its size. */
+  entries: [string, number, number][] = [];
 
   constructor(private upload: R2MultipartUpload) {}
 
@@ -90,6 +96,7 @@ class TarUpload {
 
   async addBytes(path: string, data: Uint8Array, mtime: number): Promise<void> {
     await this.write(this.header(path, data.length, mtime));
+    this.entries.push([path, this.bytes, data.length]);
     await this.write(data);
     await this.pad(data.length);
   }
@@ -101,6 +108,7 @@ class TarUpload {
   /** A stream of exactly `size` bytes (an R2 object). A shorter one is padded, so the archive stays readable. */
   async addStream(path: string, size: number, body: ReadableStream<Uint8Array>, mtime: number): Promise<void> {
     await this.write(this.header(path, size, mtime));
+    this.entries.push([path, this.bytes, size]);
     let left = size;
     const reader = body.getReader();
     for (;;) {
@@ -150,6 +158,9 @@ export interface ExportOptions {
   progress?: (text: string) => void;
   /** Where under the customer's prefix it goes (default `exports/`; must start with it). */
   folder?: string;
+  /** Only these boards (and their subitems boards), with their workspaces' records and file lists: the copy kept before
+   *  a board is restored in place. The manifest says `partial`. */
+  boards?: string[];
 }
 
 export interface ExportResult {
@@ -157,6 +168,8 @@ export interface ExportResult {
   key: string;
   /** The R2 object key: `t/<tenant id>/exports/<name>`. */
   objectKey: string;
+  /** The storage key of the archive's folder (`exports/…/<stamp>-<id>/`): the archive and its index are in it. */
+  folderKey: string;
   filename: string;
   bytes: number;
   manifest: Record<string, unknown>;
@@ -180,7 +193,7 @@ function boardExport(ctx: Ctx, board: Board): Record<string, unknown> {
     }
     return { id: r.id, number: r.number, group_id: r.group_id, parent_row_id: r.parent_row_id, position: r.position, title: r.title,
       values: r.data ?? {}, fields: named, created_by: r.created_by, updated_by: r.updated_by, created_at: r.created_at,
-      updated_at: r.updated_at, deleted_at: r.deleted_at };
+      updated_at: r.updated_at, deleted_at: r.deleted_at, deleted_by: r.deleted_by };
   });
   return {
     board, fields,
@@ -189,7 +202,7 @@ function boardExport(ctx: Ctx, board: Board): Record<string, unknown> {
     presets: all("board_preset", "board_id = ? ORDER BY position", board.id),
     automations: all("automation", "board_id = ? ORDER BY created_at", board.id),
     items,
-    links: ctx.db.raw(`SELECT l.field_id, l.source_row_id, l.target_row_id, l.position FROM row_link l JOIN field f ON f.id = l.field_id
+    links: ctx.db.raw(`SELECT l.id, l.field_id, l.source_row_id, l.target_row_id, l.position, l.created_at FROM row_link l JOIN field f ON f.id = l.field_id
                         WHERE f.board_id = ? ORDER BY l.source_row_id, l.position`, board.id),
     comments: ctx.db.raw(`SELECT c.id, c.row_id, c.parent_id, c.author_id, c.author_label, c.body, c.created_at, c.updated_at FROM row_comment c
                            JOIN "row" r ON r.id = c.row_id WHERE r.board_id = ? AND c.deleted_at IS NULL ORDER BY c.created_at`, board.id),
@@ -206,11 +219,17 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
   const stamp = at.slice(0, 19).replaceAll(":", "").replaceAll("-", "");
   const filename = `plugboard-export-${ctx.tenant.slug}-${stamp}Z.tar`;
   const folder = opts.folder && opts.folder.startsWith(EXPORTS) ? opts.folder : EXPORTS;
-  const key = `${folder}${stamp}-${crypto.randomUUID().slice(0, 8)}/${filename}`;
+  const folderKey = `${folder}${stamp}-${crypto.randomUUID().slice(0, 8)}/`;
+  const key = `${folderKey}${filename}`;
+  const only = opts.boards ? new Set(opts.boards) : null;
   const upload = await ctx.env.FILES.createMultipartUpload(r2Key(ctx, key), { httpMetadata: { contentType: "application/x-tar" } });
   const tar = new TarUpload(upload);
   try {
-    const workspaces = ctx.db.all<Workspace>("workspace", "SELECT * FROM workspace ORDER BY created_at");
+    let workspaces = ctx.db.all<Workspace>("workspace", "SELECT * FROM workspace ORDER BY created_at");
+    if (only) {
+      const theirs = new Set(ctx.db.raw<{ w: string }>("SELECT DISTINCT workspace_id AS w FROM board WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify([...only])).map((r) => r.w));
+      workspaces = workspaces.filter((w) => theirs.has(w.id));
+    }
     const summary: Record<string, unknown>[] = [];
     await tar.addJson("users.json", ctx.db.raw('SELECT id, name, email, image, createdAt AS created_at FROM "user" ORDER BY createdAt'), mtime);
     for (const ws of workspaces) {
@@ -223,16 +242,17 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
         workspace: ws, members, access,
         folders: ctx.db.all("board_folder", "SELECT * FROM board_folder WHERE workspace_id = ? ORDER BY position", ws.id),
       }, mtime);
-      const boards = ctx.db.all<Board>("board", "SELECT * FROM board WHERE workspace_id = ? ORDER BY position, created_at", ws.id);
+      const boards = ctx.db.all<Board>("board", "SELECT * FROM board WHERE workspace_id = ? ORDER BY position, created_at", ws.id)
+        .filter((b) => !only || only.has(b.id) || (b.parent_board_id !== null && only.has(b.parent_board_id)));
       let items = 0;
       for (const board of boards) {
         const data = boardExport(ctx, board);
         items += (data.items as unknown[]).length;
         await tar.addJson(`${base}/boards/${board.id}.json`, data, mtime);
       }
-      const notebooks = ctx.db.all<Notebook>("notebook", "SELECT * FROM notebook WHERE workspace_id = ? ORDER BY position", ws.id);
+      const notebooks = only ? [] : ctx.db.all<Notebook>("notebook", "SELECT * FROM notebook WHERE workspace_id = ? ORDER BY position", ws.id);
       for (const nb of notebooks) await tar.addJson(`${base}/notebooks/${nb.id}.json`, nb, mtime);
-      const panes = ctx.db.all<Pane>("pane", "SELECT * FROM pane WHERE workspace_id = ? ORDER BY position", ws.id);
+      const panes = only ? [] : ctx.db.all<Pane>("pane", "SELECT * FROM pane WHERE workspace_id = ? ORDER BY position", ws.id);
       for (const p of panes) await tar.addJson(`${base}/panes/${p.id}.json`, p, mtime);
       const files = ctx.db.all<StoredFile>("stored_file", "SELECT * FROM stored_file WHERE workspace_id = ? ORDER BY created_at", ws.id);
       const paths = new Map(files.map((f) => [f.id, `files/${ws.id}/${f.id}/${tarName(f.filename)}`]));
@@ -252,6 +272,7 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
       }
       await tar.addJson(`${base}/files.json`, files.map((f) => ({
         id: f.id, name: f.filename, content_type: f.content_type, size: f.size, uploaded_by: f.uploaded_by, created_at: f.created_at,
+        storage_key: f.storage_key,
         stored_in: f.remote ? String(f.remote.provider || "") : null,
         path: includeFiles && !f.remote && !missing.includes(f.id) ? paths.get(f.id) : null,
       })), mtime);
@@ -259,11 +280,14 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
         panes: panes.length, members: members.length, files: files.length, file_bytes: files.reduce((n, f) => n + (f.remote ? 0 : f.size), 0) });
     }
     const manifest = { format: FORMAT, version: FORMAT_VERSION, tenant: { id: ctx.tenant.id, slug: ctx.tenant.slug, origin: ctx.tenant.origin },
-      created_at: at, include_files: includeFiles, workspaces: summary };
+      created_at: at, include_files: includeFiles, ...(only ? { partial: true } : {}), workspaces: summary };
     await tar.addJson("manifest.json", manifest, mtime);
     say("Finishing");
     await tar.finish();
-    return { key, objectKey: r2Key(ctx, key), filename, bytes: tar.bytes, manifest };
+    // The index goes last: an archive without one is still whole, and is read by its headers.
+    await ctx.env.FILES.put(r2Key(ctx, key + INDEX_SUFFIX), JSON.stringify({ format: FORMAT, version: FORMAT_VERSION, bytes: tar.bytes, manifest, entries: tar.entries }),
+      { httpMetadata: { contentType: "application/json" } });
+    return { key, objectKey: r2Key(ctx, key), folderKey, filename, bytes: tar.bytes, manifest };
   } catch (e) {
     await upload.abort().catch(() => undefined);
     throw e;
@@ -271,7 +295,7 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
 }
 
 export async function deleteExport(ctx: Ctx, key: string): Promise<void> {
-  if (key.startsWith(EXPORTS)) await ctx.env.FILES.delete(r2Key(ctx, key));
+  if (key.startsWith(EXPORTS)) await ctx.env.FILES.delete([r2Key(ctx, key), r2Key(ctx, key + INDEX_SUFFIX)]);
 }
 
 /** Deletes an export the platform asked for (TenantDO.exportData) when its link expires. */
