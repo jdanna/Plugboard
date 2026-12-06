@@ -8,7 +8,7 @@
  *  fills the page's visible frame with it, until restored; the others stay mounted, keeping their state. Space over a
  *  widget does the same (when nothing else is selected), and Escape restores. With `lazy`, a widget mounts (and loads its
  *  data) only when its card comes within LAZY_MARGIN of the visible part of the page; then it stays mounted. */
-import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from "react";
 import { Skeleton } from "../components/ui/primitives";
 import { hoverKeyFree, hovered } from "../lib/hoverKeys";
 import { cx } from "../lib/util";
@@ -165,11 +165,14 @@ interface CellActions {
 
 /** One widget's card. Takes plain values and stable actions only: a pointer move during a drag re-renders the cards that
  *  move, not every widget. */
-const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maximized, hidden, resizeW, resizeH, left, top, width, height, actions, near }: {
+const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maximized, hidden, resizeW, resizeH, left, top, width, height, actions, near, Component }: {
   w: Widget; editable: boolean; gesture: Gesture["kind"] | null; shaded: boolean; maximized: boolean; hidden: boolean;
   resizeW: number | null; resizeH: number | null; left: number; top: number; width: number; height: number; actions: CellActions;
   /** False: the card is far from the visible part of the page, so the widget does not mount yet (`lazy`). */
   near: boolean;
+  /** The widget's component, null while its module loads. A prop, so that the card renders again when the module
+   *  arrives: the card is a memo, and the load re-renders only the grid (`useWidgetModules`). */
+  Component: ComponentType<{ widget: never }> | null;
 }) {
   const id = w.id;
   const frame = useMemo<FrameCtx>(() => ({
@@ -181,7 +184,6 @@ const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maxi
     setMinHeight: (px) => actions.setMinHeight(id, px),
     onRemove: () => actions.remove(id),
   }), [w, id, editable, gesture, shaded, maximized, resizeW, resizeH, actions]);
-  const Component = widgetComponent(w.type);
   const style: CSSProperties = { width, height, transform: `translate(${left}px, ${top}px)` };
   return (
     <div className={cx("widget-cell", gesture && `is-${gesture}`, hidden && "hidden")} style={style} inert={hidden} data-widget-id={id}>
@@ -461,7 +463,7 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
     return (
       <WidgetCell key={w.id} w={w} editable={editable} gesture={mine?.kind ?? null} shaded={shaded.has(w.id)} maximized={maximized === w.id}
         hidden={!!maximized && maximized !== w.id} resizeW={mine?.kind === "resize" ? b.w : null} resizeH={mine?.kind === "resize" ? b.h : null}
-        left={r.left} top={r.top} width={r.width} height={r.height} actions={actions} near={isNear(w.id)} />
+        left={r.left} top={r.top} width={r.width} height={r.height} actions={actions} near={isNear(w.id)} Component={widgetComponent(w.type)} />
     );
   });
 
