@@ -453,7 +453,7 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
   // DOM order stays fixed (by id) so moving a widget never detaches it, which would reset its scroll and editor state.
   const ordered = [...widgets].sort((a, b) => (a.id < b.id ? -1 : 1));
   const near = useNear(rootRef, lazy && width > 0 ? ordered.map((w) => w.id).join() : null);
-  const isNear = (id: string) => !lazy || near === null || near.has(id) || maximized === id;
+  const isNear = (id: string) => !lazy || near.has(id) || maximized === id;
   const cells = width > 0 && ordered.map((w) => {
     const b = boxes.get(w.id)!;
     const mine = gesture?.id === w.id ? gesture : null;
@@ -473,29 +473,55 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
   );
 }
 
+/** Whether a card is within `margin` px of the visible part of the page, by its box and the box of what it scrolls in.
+ *  A card without a size is not drawn (its layout is hidden): it is not near. */
+export function isNearView(card: { top: number; bottom: number; width: number; height: number }, view: { top: number; bottom: number }, margin: number): boolean {
+  if (card.width <= 0 && card.height <= 0) return false;
+  return card.bottom >= view.top - margin && card.top <= view.bottom + margin;
+}
+
 /** The ids of the cards (`.widget-cell`, by `data-widget-id`) under `rootRef` that have come within LAZY_MARGIN of the
  *  visible part of the page, its scrolling ancestor's. A card stays in the set once it is there. `cells`: the ids of the
- *  drawn cards, joined (a new card is watched too), or null to watch nothing. Null back when the browser has no
- *  IntersectionObserver: every card counts as near. */
-function useNear(rootRef: React.RefObject<HTMLDivElement | null>, cells: string | null): ReadonlySet<string> | null {
+ *  drawn cards, joined (a new card is watched too), or null to watch nothing.
+ *
+ *  The cards are measured: when they are drawn, when anything scrolls, and when the layout or the window changes size.
+ *  An IntersectionObserver did this before. Its first report did not always come on a page too short to scroll, so the
+ *  widgets stayed empty until something moved. */
+function useNear(rootRef: React.RefObject<HTMLDivElement | null>, cells: string | null): ReadonlySet<string> {
   const [near, setNear] = useState<ReadonlySet<string>>(() => new Set());
   const seen = useRef(near);
   seen.current = near;
-  const supported = typeof IntersectionObserver !== "undefined";
   useEffect(() => {
     const root = rootRef.current;
-    if (cells === null || !root || !supported) return;
-    const io = new IntersectionObserver((entries) => {
-      const come = entries.filter((e) => e.isIntersecting).map((e) => {
-        io.unobserve(e.target);
-        return (e.target as HTMLElement).dataset.widgetId ?? "";
-      }).filter((id) => id && !seen.current.has(id));
+    if (cells === null || !root) return;
+    const scroller = scrollParent(root);
+    let frame = 0;
+    const measure = () => {
+      frame = 0;
+      const box = scroller?.getBoundingClientRect();
+      const view = { top: Math.max(0, box?.top ?? 0), bottom: Math.min(window.innerHeight, box?.bottom ?? window.innerHeight) };
+      const come: string[] = [];
+      for (const el of root.querySelectorAll<HTMLElement>(":scope > .widget-cell")) {
+        const id = el.dataset.widgetId ?? "";
+        if (id && !seen.current.has(id) && isNearView(el.getBoundingClientRect(), view, LAZY_MARGIN)) come.push(id);
+      }
       if (come.length) setNear((s) => new Set([...s, ...come]));
-    }, { root: scrollParent(root), rootMargin: `${LAZY_MARGIN}px 0px` });
-    for (const el of root.querySelectorAll<HTMLElement>(":scope > .widget-cell")) {
-      if (!seen.current.has(el.dataset.widgetId ?? "")) io.observe(el);
-    }
-    return () => io.disconnect();
-  }, [rootRef, cells, supported]);
-  return supported ? near : null;
+    };
+    const soon = () => { frame ||= requestAnimationFrame(measure); };
+    measure();
+    // Capture: a scroll event does not bubble, and any ancestor's scroll moves the cards.
+    document.addEventListener("scroll", soon, { capture: true, passive: true });
+    window.addEventListener("resize", soon);
+    // The layout grows, shrinks, or is shown after it was hidden.
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(soon);
+    ro?.observe(root);
+    if (scroller) ro?.observe(scroller);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("scroll", soon, { capture: true });
+      window.removeEventListener("resize", soon);
+      ro?.disconnect();
+    };
+  }, [rootRef, cells]);
+  return near;
 }

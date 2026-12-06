@@ -8,7 +8,7 @@ import { chartData, MAX_CATEGORIES, niceTicks, pieSlices, type SourceRows } from
 import { combineColumns, combinedBoard, combinedRows, matchColumns, NAME, rekeyView, sortRows, sourceFilters, toManual, withSources, writeTarget, type Combined } from "./combine";
 import { correlate, correlateAll, createLinked, linkedColumns, linkField, linkOf, unmatched, type Link } from "./correlate";
 import { GROUP, type CombineWidget, type Source, type Widget } from "./types";
-import { closeGaps, GAP, SHADED, tighten } from "./WidgetGrid";
+import { closeGaps, GAP, isNearView, SHADED, tighten } from "./WidgetGrid";
 
 beforeAll(() => registerFieldTypes({ field_types: [
   { key: "date", filter_input: "date", groupable: [] },
@@ -481,5 +481,23 @@ describe("combine", () => {
     const { columns, keys } = toManual([roadmap, bugs], { hidden: ["n:text:due"] }, () => String(++n));
     expect(columns.map((c) => [c.key, c.name, c.fields])).toEqual([["c:1", "Status", ["rs", "bs"]], ["c:2", "Estimate", ["est"]], ["c:3", "Due", ["due"]], ["c:4", "Feature", ["feat"]]]);
     expect(rekeyView({ sort: [{ field_id: status.key, dir: "asc" }], hidden: ["n:date:due"] }, keys)).toMatchObject({ sort: [{ field_id: "c:1" }], hidden: ["c:3"] });
+  });
+});
+
+describe("a lazy widget's card near the visible part of the page", () => {
+  const view = { top: 100, bottom: 900 };
+  const card = (top: number, height = 300, width = 400) => ({ top, bottom: top + height, width, height });
+  it("counts a card on screen, also on a page too short to scroll", () => {
+    expect(isNearView(card(120), view, 400)).toBe(true);
+    expect(isNearView(card(600), view, 400)).toBe(true);
+  });
+  it("counts a card within the margin below or above, and not one further away", () => {
+    expect(isNearView(card(1299), view, 400)).toBe(true);
+    expect(isNearView(card(1301), view, 400)).toBe(false);
+    expect(isNearView(card(-600), view, 400)).toBe(true);
+    expect(isNearView(card(-601), view, 400)).toBe(false);
+  });
+  it("does not count a card that is not drawn", () => {
+    expect(isNearView({ top: 0, bottom: 0, width: 0, height: 0 }, view, 400)).toBe(false);
   });
 });
