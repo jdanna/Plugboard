@@ -5,7 +5,7 @@
  *  takes away. Layout of the tar:
  *    manifest.json                               format, tenant, when, counts per workspace
  *    users.json                                  the accounts (id, name, email, picture): no passwords, sessions or keys
- *    workspaces/<id>/workspace.json              the workspace, its members (role, access) and folders
+ *    workspaces/<id>/workspace.json              the workspace, its members (role, access), folders and a list of its boards
  *    workspaces/<id>/boards/<board id>.json      board, columns, groups, views, presets, automations, items (stored values
  *                                                in `values`, readable ones by column name in `fields`), links, comments
  *    workspaces/<id>/notebooks/<id>.json         a notebook (Markdown body)
@@ -238,18 +238,24 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
       const members = ctx.db.all<Record<string, unknown>>("workspace_member", "SELECT * FROM workspace_member WHERE workspace_id = ? ORDER BY created_at", ws.id);
       const access = ctx.db.all<Record<string, unknown>>("member_access",
         "SELECT a.* FROM member_access a JOIN workspace_member m ON m.id = a.member_id WHERE m.workspace_id = ?", ws.id);
-      await tar.addJson(`${base}/workspace.json`, {
-        workspace: ws, members, access,
-        folders: ctx.db.all("board_folder", "SELECT * FROM board_folder WHERE workspace_id = ? ORDER BY position", ws.id),
-      }, mtime);
       const boards = ctx.db.all<Board>("board", "SELECT * FROM board WHERE workspace_id = ? ORDER BY position, created_at", ws.id)
         .filter((b) => !only || only.has(b.id) || (b.parent_board_id !== null && only.has(b.parent_board_id)));
       let items = 0;
+      // What a restore lists without opening each board's file.
+      const listed: Record<string, unknown>[] = [];
       for (const board of boards) {
         const data = boardExport(ctx, board);
-        items += (data.items as unknown[]).length;
+        const rows = data.items as { deleted_at: string | null }[];
+        items += rows.length;
+        listed.push({ id: board.id, name: board.name, kind: board.kind, parent_board_id: board.parent_board_id, folder_id: board.folder_id,
+          visibility: board.visibility, created_by: board.created_by, deleted_at: board.deleted_at, items: rows.filter((r) => r.deleted_at === null).length });
         await tar.addJson(`${base}/boards/${board.id}.json`, data, mtime);
       }
+      await tar.addJson(`${base}/workspace.json`, {
+        workspace: ws, members, access,
+        folders: ctx.db.all("board_folder", "SELECT * FROM board_folder WHERE workspace_id = ? ORDER BY position", ws.id),
+        boards: listed,
+      }, mtime);
       const notebooks = only ? [] : ctx.db.all<Notebook>("notebook", "SELECT * FROM notebook WHERE workspace_id = ? ORDER BY position", ws.id);
       for (const nb of notebooks) await tar.addJson(`${base}/notebooks/${nb.id}.json`, nb, mtime);
       const panes = only ? [] : ctx.db.all<Pane>("pane", "SELECT * FROM pane WHERE workspace_id = ? ORDER BY position", ws.id);

@@ -6,6 +6,7 @@
 import type { BetterAuthPlugin } from "better-auth";
 import type { Hono, MiddlewareHandler } from "hono";
 import type { HonoEnv } from "./api/app";
+import type { SnapshotSource } from "./backups/sources";
 import type { Ctx } from "./ctx";
 
 export interface Edition {
@@ -17,6 +18,9 @@ export interface Edition {
   meExtras?: (ctx: Ctx, userId: string) => Record<string, unknown>;
   /** An automation run was refused because this month's allowance is used up (the hosted owners' email). */
   onRunLimit?: (ctx: Ctx) => void;
+  /** Where a board is restored from (api/routes/restores.ts): the hosted nightly exports, or a self-hosted server's own
+   *  snapshots. None: nothing to restore from. */
+  snapshotSources?: (ctx: Ctx) => SnapshotSource[];
   /** Better Auth plugins (the hosted sign-in links). */
   authPlugins: BetterAuthPlugin[];
   /** The text of a limit that was reached (services/entitlements.ts). */
