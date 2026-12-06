@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { Editor } from "@tiptap/core";
 import { describe, expect, it } from "vitest";
-import { notebookExtensions, pastedRef } from "./markdown";
+import { notebookExtensions, pastedRef, tidyEnd } from "./markdown";
 import { INDENT, tabKeys } from "./tabKeys";
 
 const ID = "0b6f3d1e-6a0f-4c47-9f7e-2d3c4b5a6978";
@@ -96,5 +96,41 @@ describe("the Tab key", () => {
   });
   it("stays in a table's first cell on Shift+Tab", () => {
     expect(press("| One | Two |\n| --- | --- |\n| 1 | 2 |", "One", { out: true }).handled).toBe(true);
+  });
+});
+
+describe("the end of a saved notebook", () => {
+  const p = (text?: string) => (text ? { type: "paragraph", content: [{ type: "text", text }] } : { type: "paragraph" });
+  const list = (type: string, item: string, ...items: object[]) => ({ type, content: items.map((content) => ({ type: item, content: [content] })) });
+  const IMG = { type: "image", attrs: { src: `/api/v1/files/${FILE}`, alt: "x" } };
+
+  /** Save a document and open it again: the Markdown that is stored, and the Markdown of the document it loads as. */
+  function saved(content: object[]): [string, string] {
+    const a = new Editor({ extensions: notebookExtensions(), content: { type: "doc", content } });
+    const md = tidyEnd(a.getMarkdown());
+    const b = new Editor({ extensions: notebookExtensions(), content: md, contentType: "markdown" });
+    try {
+      return [md, tidyEnd(b.getMarkdown())];
+    } finally {
+      a.destroy();
+      b.destroy();
+    }
+  }
+
+  it.each([
+    ["a picture and the editor's empty paragraphs", [p("hello"), IMG, p(), p()], `hello\n\n![x](/api/v1/files/${FILE})`],
+    ["empty paragraphs", [p("hello"), p(), p(), p()], "hello"],
+    ["an empty bullet alone", [p("hello"), list("bulletList", "listItem", p())], "hello"],
+    ["an empty last bullet", [p("hello"), list("bulletList", "listItem", p("a"), p()), p()], "hello\n\n- a"],
+    ["an empty task", [p("hello"), list("taskList", "taskItem", p("a"), p())], "hello\n\n- [ ] a"],
+    ["an empty numbered item", [list("orderedList", "listItem", p("a"), p())], "1. a"],
+    ["an empty bullet under an item", [{ type: "bulletList", content: [{ type: "listItem", content: [p("a"), list("bulletList", "listItem", p())] }] }], "- a"],
+  ])("drops %s, and loads as it was saved", (_, content, md) => expect(saved(content)).toEqual([md, md]));
+
+  it("keeps an empty paragraph between two parts, a rule and a list with text", () => {
+    expect(tidyEnd("a\n\n&nbsp;\n\nb")).toBe("a\n\n&nbsp;\n\nb");
+    expect(tidyEnd("a\n\n---")).toBe("a\n\n---");
+    expect(tidyEnd("- a\n- b\n")).toBe("- a\n- b");
+    expect(tidyEnd("")).toBe("");
   });
 });

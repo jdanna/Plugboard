@@ -22,7 +22,7 @@ import { tabLeaves } from "../lib/indent";
 import type { FileRef, Me, NotebookRefs, Row, User } from "../lib/types";
 import { findRefs, type PagePick, type RefPick } from "../lib/refs";
 import { colorStyle, copy, cx, formatBytes } from "../lib/util";
-import { FILE_URL, fileUrl, notebookExtensions, pastedRef, type PageRefKind, type RefKind } from "./markdown";
+import { FILE_URL, fileUrl, notebookExtensions, pastedRef, tidyEnd, type PageRefKind, type RefKind } from "./markdown";
 import { tabKeys } from "./tabKeys";
 
 interface RefActions {
@@ -151,8 +151,8 @@ export const NotebookEditor = forwardRef<NotebookEditorHandle, {
     autofocus: autoFocus && canEdit ? "end" : false,
     shouldRerenderOnTransaction: false,
     // Loading can fire updates before "create" (normalizing the document); only later ones are edits.
-    onCreate: ({ editor }) => { created.current = true; live.current.onLoaded(editor.getMarkdown()); },
-    onUpdate: ({ editor }) => { if (created.current) live.current.onChange(editor.getMarkdown()); },
+    onCreate: ({ editor }) => { created.current = true; live.current.onLoaded(tidyEnd(editor.getMarkdown())); },
+    onUpdate: ({ editor }) => { if (created.current) live.current.onChange(tidyEnd(editor.getMarkdown())); },
     editorProps: {
       attributes: { class: "notebook-prose", spellcheck: "true", ...(canEdit && { "aria-description": "Press Escape, then Tab, to leave the text" }) },
       handlePaste: (view, event) => {
@@ -199,7 +199,7 @@ export const NotebookEditor = forwardRef<NotebookEditorHandle, {
       editor.commands.setContent(md, { contentType: "markdown", emitUpdate: false });
       const size = editor.state.doc.content.size;
       editor.commands.setTextSelection({ from: Math.min(from, size), to: Math.min(to, size) });
-      return editor.getMarkdown();
+      return tidyEnd(editor.getMarkdown());
     },
   }), [editor]);
 

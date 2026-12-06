@@ -24,6 +24,19 @@ const TOKEN = new RegExp(`^\\{\\{(?:(${KINDS.join("|")}):(${UUID})|user:(${USER}
 /** Public links' notebooks name their files through the link. */
 export const FILE_URL = new RegExp(`^/api/v1/(?:public/[\\w-]+/)?files/(${UUID})$`);
 
+/** A last line with nothing in it: blank, an empty paragraph (written `&nbsp;`), or a list or task item without text. */
+const EMPTY_LINE = /^\s*(?:&nbsp;|(?:[-*+]|\d{1,9}[.)])(?:\s+\[[ xX]\])?)?\s*$/;
+
+/** The editor's Markdown without the empty lines at its end. The editor keeps an empty paragraph after a final picture,
+ *  table or list, and a second one is written `&nbsp;`. An empty last list item does not survive a load: alone it comes
+ *  back as the text "- ", an empty task as "[ ]", and under an item's text (once the end is trimmed) it turns that text
+ *  into a heading. None of them holds anything, so they are not saved. */
+export function tidyEnd(md: string): string {
+  const lines = md.split("\n");
+  while (lines.length && EMPTY_LINE.test(lines[lines.length - 1])) lines.pop();
+  return lines.join("\n");
+}
+
 export const refToken = (kind: RefKind, id: string) => `{{${kind}:${id}}}`;
 const attr = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
