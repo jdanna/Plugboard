@@ -1,0 +1,516 @@
+/** Keeping the record cache current, and telling rows (integrations/sync.py). Each connected connection syncs every
+ *  `poll_minutes` (sooner when its provider's webhook says something changed): the provider's changes since the cursor are
+ *  stored, every row linking to a changed record hears `record.changed` (automations, outgoing webhooks, live updates),
+ *  and automations in "create items" mode add a row for a new record no row links yet. Records rows link that the cache
+ *  lacks (a column taken over by a new connection, a link made through the API) are fetched, a batch per sync. Once a
+ *  day, statuses that depend on the date (overdue) are recomputed from the cache.
+ *
+ *  Port notes: values compute on read, so there are no boards to invalidate. What the database gives is read first
+ *  (synchronously), then the service is asked (awaits), then everything is stored and told in one `ctx.db.tx`. Related
+ *  records a new item's "add the item" step links are fetched before that transaction (`relatedMissing`), since nothing
+ *  may await inside it. */
+import type { Ctx } from "../ctx";
+import { ids, nowIso } from "../db/sql";
+import { typesWith } from "../fields/base";
+import type { Automation, Board, ExternalRecord, Field, IntegrationConnection, Row } from "../models";
+import { type Actor, actor as makeActor } from "../services/actor";
+import { ServiceError } from "../services/errors";
+import { RECORD_CHANGED, ROWS_BULK, type DomainEvent, domainEvent, enqueue, publish } from "../services/events";
+import { DataGraph } from "../services/graph";
+import { RowService } from "../services/rows";
+import { createsWith, firstRecordItem, itemFor, relatedWanted, whereOf } from "./automations";
+import { IntegrationError, type Provider, type RecordData, type RemoteChange, type Snapshot, recordData } from "./base";
+import { canonical } from "./connections";
+import { Api } from "./http";
+import * as records from "./records";
+import { PROVIDERS, getProvider } from "./registry";
+
+/** Rows on one board told about changes in one sync before live updates fold into one `rows.bulk`. */
+export const BULK_ROWS = 200;
+export const DUE_BATCH = 50;
+/** Linked records missing from the cache fetched per sync. */
+export const FILL_BATCH = 500;
+
+export interface Changed {
+  entity: string;
+  rec: ExternalRecord;
+  op: string;
+  events: string[];
+  changes: Record<string, unknown>[];
+}
+
+/** What uses a connection: record columns per entity, and automations adding items for new records (with their column). */
+export class Usage {
+  readonly columns = new Map<string, Field[]>();
+  readonly creators = new Map<string, [Automation, Field][]>();
+  get entities(): Set<string> {
+    return new Set(this.columns.keys());
+  }
+}
+
+function path(fieldId: string): string {
+  return `$."${fieldId}"`;
+}
+
+/** Queue a sync unless one is waiting already (a running one may have read before the latest change, so it doesn't count). */
+export function requestSync(ctx: Ctx, conn: IntegrationConnection): boolean {
+  const waiting = ctx.db.value("SELECT id FROM job WHERE kind = 'integration_sync' AND ref = ? AND status = 'pending' LIMIT 1", conn.id);
+  if (waiting !== undefined) return false;
+  enqueue(ctx, "integration_sync", { connection_id: conn.id }, { maxAttempts: 2 });
+  return true;
+}
+
+/** The providers that keep records, so have something to sync. */
+function syncing(): string[] {
+  return [...PROVIDERS].filter(([, p]) => Object.keys(p.entities).length).map(([name]) => name);
+}
+
+/** When the integrations pass next has work (ms since the epoch), or null: the earliest `next_sync_at` of a connected
+ *  connection whose provider keeps records; now for one without a time yet (new, or reconnected). */
+export function nextDue(ctx: Ctx): number | null {
+  const providers = ids(syncing());
+  if (ctx.db.value(`SELECT 1 FROM integration_connection WHERE status = 'connected' AND next_sync_at IS NULL
+      AND provider IN (SELECT value FROM json_each(?)) LIMIT 1`, providers) !== undefined) return Date.now();
+  const at = ctx.db.value<string | null>(`SELECT MIN(next_sync_at) FROM integration_connection WHERE status = 'connected'
+      AND provider IN (SELECT value FROM json_each(?))`, providers);
+  return at ? Date.parse(at) : null;
+}
+
+/** Queue syncs for connections whose time has come (the integrations pass: when `nextDue` says, src/jobs.ts). */
+export function duePass(ctx: Ctx): number {
+  const now = new Date();
+  return ctx.db.tx(() => {
+    const due = ctx.db.all<IntegrationConnection>("integration_connection",
+      `SELECT * FROM integration_connection WHERE status = 'connected' AND (next_sync_at IS NULL OR next_sync_at <= ?)
+        ORDER BY next_sync_at LIMIT ?`, now.toISOString(), DUE_BATCH);
+    for (const conn of due) {
+      const provider = PROVIDERS.get(conn.provider);
+      if (provider && Object.keys(provider.entities).length) requestSync(ctx, conn); // a provider without records has nothing to sync
+      const minutes = Math.trunc(Number((conn.settings ?? {}).poll_minutes)) || 5;
+      ctx.db.run("UPDATE integration_connection SET next_sync_at = ? WHERE id = ?", new Date(now.getTime() + minutes * 60_000).toISOString(), conn.id);
+    }
+    return due.length;
+  });
+}
+
+export function usage(ctx: Ctx, conn: IntegrationConnection): Usage {
+  const out = new Usage();
+  const cols = ctx.db.all<Field>("field",
+    `SELECT field.* FROM field JOIN board ON board.id = field.board_id
+      WHERE field.type IN (SELECT value FROM json_each(?)) AND json_extract(field.config, '$.connection_id') = ? AND board.deleted_at IS NULL`,
+    ids(typesWith("linksRecords")), conn.id);
+  const byId = new Map<string, Field>();
+  for (const f of cols) {
+    const entity = String((f.config ?? {}).entity);
+    if (!out.columns.has(entity)) out.columns.set(entity, []);
+    out.columns.get(entity)!.push(f);
+    byId.set(f.id, f);
+  }
+  if (byId.size) {
+    const autos = ctx.db.all<Automation>("automation",
+      "SELECT * FROM automation WHERE enabled = 1 AND board_id IN (SELECT value FROM json_each(?))", ids(new Set(cols.map((f) => f.board_id))));
+    for (const a of autos) {
+      const f = byId.get(createsWith(a.trigger ?? {}) ?? "");
+      if (f && f.board_id === a.board_id) {
+        const entity = String((f.config ?? {}).entity);
+        if (!out.creators.has(entity)) out.creators.set(entity, []);
+        out.creators.get(entity)!.push([a, f]);
+      }
+    }
+  }
+  return out;
+}
+
+function linkedIds(ctx: Ctx, use: Usage): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const [entity, cols] of use.columns) {
+    const set = out.get(entity) ?? new Set<string>();
+    out.set(entity, set);
+    for (const f of cols) {
+      for (const r of ctx.db.raw<{ v: unknown }>(
+        `SELECT DISTINCT json_extract(data, ?) AS v FROM "row" WHERE board_id = ? AND json_type(data, ?) IS NOT NULL`, path(f.id), f.board_id, path(f.id))) {
+        if (r.v !== null && r.v !== undefined && r.v !== "") set.add(String(r.v));
+      }
+    }
+  }
+  return out;
+}
+
+/** Field changes in the shape automations' `$change.*` tokens read. */
+function diff(specFields: Map<string, string>, old: Required<Snapshot> | null, nw: Required<Snapshot>): Record<string, unknown>[] {
+  if (!old) return [];
+  const out: Record<string, unknown>[] = [];
+  const before = old.fields ?? {};
+  const after = nw.fields ?? {};
+  for (const [key, label] of specFields) {
+    if (canonical(before[key]) !== canonical(after[key])) {
+      out.push({ field_id: key, field_name: label, old: before[key] ?? null, new: after[key] ?? null,
+        old_text: before[key] === null || before[key] === undefined ? "" : pyStr(before[key]),
+        new_text: after[key] === null || after[key] === undefined ? "" : pyStr(after[key]) });
+    }
+  }
+  return out;
+}
+
+function pyStr(v: unknown): string {
+  if (typeof v === "boolean") return v ? "True" : "False";
+  return typeof v === "object" ? JSON.stringify(v) : String(v);
+}
+
+/** The `integration_sync` job. Provider failures are kept on the connection (the next poll tries again), not retried. */
+export async function run(ctx: Ctx, connectionId: string): Promise<void> {
+  const conn = ctx.db.get<IntegrationConnection>("integration_connection", connectionId);
+  if (!conn || conn.status !== "connected") return;
+  const provider = PROVIDERS.get(conn.provider);
+  if (!provider) return;
+  try {
+    await sync(ctx, conn, provider);
+  } catch (e) {
+    // A provider's bug shows on the connection too, not only in the logs.
+    const known = e instanceof IntegrationError;
+    const message = known ? e.message : `Sync failed (${e instanceof Error ? e.name : "Error"}); see the server log`;
+    if (!known) console.error(`sync of ${connectionId} (${provider.key}) failed`, e);
+    // A lost sign-in keeps the provider's own reason.
+    ctx.db.run("UPDATE integration_connection SET last_error = ?, updated_at = ? WHERE id = ? AND status = 'connected'", message, nowIso(), connectionId);
+    console.warn(`sync of ${connectionId} (${conn.provider}) failed: ${message}`);
+  }
+}
+
+/** No transaction stays open while the service answers (with retries, that can take minutes): what's needed from the
+ *  database is read first, then the service is asked, then everything is stored and told at once. */
+export async function sync(ctx: Ctx, conn: IntegrationConnection, provider: Provider): Promise<Changed[]> {
+  const now = new Date();
+  const use = usage(ctx, conn);
+  let cursor: Record<string, any> = { ...(conn.cursor ?? {}) };
+  const linked = use.entities.size ? linkedIds(ctx, use) : new Map<string, Set<string>>();
+  const missing = missingRecords(ctx, conn, provider, linked);
+  const api = await Api.open(ctx, conn, provider);
+  if (!Object.keys(cursor).length) cursor = await provider.startCursor(api);
+  // Also the kinds linked records name (an invoice's customer): their renames show in the records rows link (`naming`).
+  const wanted = new Set(use.entities);
+  for (const e of use.entities) if (e in provider.entities) for (const link of provider.links(e)) wanted.add(link.entity);
+  api.unlinkedWanted = new Set([...use.creators].filter(([, c]) => c.length).map(([e]) => e));
+  const cs = await provider.changes(api, wanted, cursor, linked);
+  cs.changes = relevant(provider, use, linked, provider.settle(ctx, conn.id, cs.changes));
+  const found = new Map<string, Map<string, RecordData>>();
+  for (const [e, list] of missing) found.set(e, new Map((await provider.fetch(api, e, list)).map((r) => [r.id, r])));
+  const renamed: RemoteChange[] = [];
+  for (const [e, list] of naming(ctx, conn, provider, use, cs.changes)) {
+    for (const rec of await provider.fetch(api, e, list)) renamed.push({ entity: e, record: rec, op: "updated" });
+  }
+  const related = await relatedMissing(ctx, conn, provider, api, use, cs.changes);
+
+  return ctx.db.tx(() => {
+    if (!ctx.db.get<IntegrationConnection>("integration_connection", conn.id)) return []; // removed while the service answered
+    for (const [entity, recs] of related) records.store(ctx, conn.id, entity, recs);
+    const changed = storeChanges(ctx, conn, provider, [...cs.changes, ...renamed]);
+    // One the service doesn't return is kept as missing, so it isn't asked for every sync.
+    for (const [entity, list] of missing) {
+      records.store(ctx, conn.id, entity, list.map((i) => found.get(entity)?.get(i) ?? recordData(i, `#${i}`, { deleted: true })));
+    }
+    const today = now.toISOString().slice(0, 10);
+    if (cursor.restatus !== today) changed.push(...restatus(ctx, conn, provider, use, today));
+    const refresh = new Set<string>();
+    for (const e of missing.keys()) for (const f of use.columns.get(e) ?? []) refresh.add(f.board_id);
+    dispatch(ctx, conn, provider, use, changed, { refresh });
+    const poll = Math.trunc(Number((conn.settings ?? {}).poll_minutes)) || provider.pollMinutes;
+    conn.cursor = { ...cs.cursor, restatus: today };
+    conn.last_sync_at = now.toISOString();
+    conn.last_error = null;
+    conn.next_sync_at = cs.more ? now.toISOString() : new Date(now.getTime() + poll * 60_000).toISOString();
+    // Only what a sync owns: the tokens may have been refreshed, and an admin may have saved settings, meanwhile.
+    ctx.db.update("integration_connection", { cursor: conn.cursor, last_sync_at: conn.last_sync_at, next_sync_at: conn.next_sync_at,
+      updated_at: nowIso() }, "id = ?", conn.id);
+    ctx.db.run("UPDATE integration_connection SET last_error = NULL WHERE id = ? AND status = 'connected'", conn.id);
+    return changed;
+  });
+}
+
+/** A record an automation step wrote (`RemoteAction.remember`), told like a change the sync found: rows linking it hear
+ *  `record.changed` (live updates, their triggers) from the step's actor, so its own automation doesn't run again and
+ *  the depth limit holds. Stored now, the sync's later sight of it is no news. A new record adds no items (the step links
+ *  it where it ran). */
+export function written(ctx: Ctx, conn: IntegrationConnection, entity: string, rec: RecordData, actor: Actor): void {
+  observed(ctx, conn, entity, [rec], { actor });
+}
+
+/** Records read or written outside the sync (the picker's search, an import, a step), stored and told like the sync's
+ *  changes: what differs from the cache reaches the rows linking it (from the provider, or `actor`). Storing them quietly
+ *  would make the sync's later sight of them no news, so a change would never be told. Adds no items. Returns them stored. */
+export function observed(ctx: Ctx, conn: IntegrationConnection, entity: string, recs: RecordData[], opts: { actor?: Actor | null } = {}): ExternalRecord[] {
+  const provider = getProvider(conn.provider);
+  const changed = storeChanges(ctx, conn, provider, recs.map((r) => ({ entity, record: r, op: "updated" })));
+  if (changed.length) dispatch(ctx, conn, provider, usage(ctx, conn), changed, { actor: opts.actor, addItems: false });
+  const stored = records.getMany(ctx, conn.id, entity, recs.map((r) => r.id));
+  return recs.map((r) => stored.get(r.id)).filter((r): r is ExternalRecord => Boolean(r));
+}
+
+function storeChanges(ctx: Ctx, conn: IntegrationConnection, provider: Provider, changes: RemoteChange[]): Changed[] {
+  const byEntity = new Map<string, RemoteChange[]>();
+  for (const c of changes) {
+    if (!(c.entity in provider.entities)) continue;
+    if (!byEntity.has(c.entity)) byEntity.set(c.entity, []);
+    byEntity.get(c.entity)!.push(c);
+  }
+  const out: Changed[] = [];
+  for (const [entity, items] of byEntity) {
+    const spec = provider.entities[entity];
+    const labels = new Map(spec.fields.map((f) => [f.key, f.label]));
+    // A deletion arrives as an id only: keep what the record was.
+    const cached = records.getMany(ctx, conn.id, entity, items.filter((c) => c.op === "deleted").map((c) => c.record.id));
+    for (const c of items) {
+      const old = c.op === "deleted" ? cached.get(c.record.id) : undefined;
+      if (old) c.record = { ...records.asData(old), deleted: true };
+    }
+    const ops = new Map(items.map((c) => [c.record.id, c.op]));
+    for (const [before, rec] of records.store(ctx, conn.id, entity, items.map((c) => c.record))) {
+      const after = records.snapshot(rec)!;
+      let op = ops.get(rec.external_id) ?? "updated";
+      if (op === "seen") op = before === null ? "created" : "updated";
+      if (before !== null && canonical(before) === canonical(after)) continue; // seen as it is already (an overlap with the last sync, or a step that wrote it)
+      const events = [op, ...(op === "deleted" ? [] : provider.transitions(entity, before, after))];
+      out.push({ entity, rec, op, events, changes: diff(labels, before, after) });
+    }
+  }
+  return out;
+}
+
+/** Linked records the cache doesn't hold (a column taken over, a link made through the API), up to FILL_BATCH a sync. */
+function missingRecords(ctx: Ctx, conn: IntegrationConnection, provider: Provider, linked: Map<string, Set<string>>): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  let left = FILL_BATCH;
+  for (const [entity, set] of [...linked].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (left <= 0 || !(entity in provider.entities) || !set.size) continue;
+    const cached = new Set(ctx.db.raw<{ external_id: string }>(
+      "SELECT external_id FROM external_record WHERE connection_id = ? AND entity = ? AND external_id IN (SELECT value FROM json_each(?))",
+      conn.id, entity, ids(set)).map((r) => r.external_id));
+    const lacking = [...set].filter((i) => !cached.has(i)).sort().slice(0, left);
+    if (lacking.length) {
+      out.set(entity, lacking);
+      left -= lacking.length;
+    }
+  }
+  return out;
+}
+
+/** Cached records of the kinds rows use that name a record whose name just changed (`Provider.links`: an invoice's
+ *  customer), to read again: they carry its name (in theirs, in a field), and the service reports no change to them. */
+function naming(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use: Usage, changes: RemoteChange[]): Map<string, string[]> {
+  const byEntity = new Map<string, Map<string, string>>();
+  for (const c of changes) {
+    if (c.record.deleted) continue;
+    if (!byEntity.has(c.entity)) byEntity.set(c.entity, new Map());
+    byEntity.get(c.entity)!.set(c.record.id, c.record.display);
+  }
+  const renamed = new Map<string, Set<string>>();
+  for (const [entity, names] of byEntity) {
+    const cached = records.getMany(ctx, conn.id, entity, names.keys());
+    renamed.set(entity, new Set([...names].filter(([i, name]) => cached.get(i)?.display !== name).map(([i]) => i))); // unknown: maybe
+  }
+  const fresh = new Set(changes.map((c) => `${c.entity}|${c.record.id}`));
+  const out = new Map<string, string[]>();
+  let left = FILL_BATCH;
+  for (const entity of [...use.entities].filter((e) => e in provider.entities).sort()) {
+    for (const link of provider.links(entity)) {
+      const list = [...(renamed.get(link.entity) ?? [])].sort();
+      if (!list.length || left <= 0) continue;
+      const have = out.get(entity) ?? [];
+      const more = ctx.db.raw<{ external_id: string }>(
+        `SELECT external_id FROM external_record WHERE connection_id = ? AND entity = ? AND deleted = 0
+           AND json_extract(fields, ?) IN (SELECT value FROM json_each(?)) LIMIT ?`, conn.id, entity, path(link.field), ids(list), left)
+        .map((r) => r.external_id).filter((i) => !fresh.has(`${entity}|${i}`) && !have.includes(i));
+      if (more.length) {
+        out.set(entity, [...have, ...more]);
+        left -= more.length;
+      }
+    }
+  }
+  return out;
+}
+
+/** Related records the "add the item for the record" steps of record-created automations will link for these changes,
+ *  which the cache lacks: fetched now, stored with the changes, so making the items needs no request. */
+async function relatedMissing(ctx: Ctx, conn: IntegrationConnection, provider: Provider, api: Api, use: Usage,
+  changes: RemoteChange[]): Promise<Map<string, RecordData[]>> {
+  const want = new Map<string, Set<string>>();
+  for (const c of changes) {
+    if (c.record.deleted || !["created", "seen"].includes(c.op)) continue;
+    for (const [automation, f] of use.creators.get(c.entity) ?? []) {
+      const step = firstRecordItem(automation, f);
+      if (!step) continue;
+      for (const [entity, pairs] of relatedWanted(ctx, f.board_id, conn, provider, c.entity, step, c.record.fields)) {
+        if (!want.has(entity)) want.set(entity, new Set());
+        for (const [, rid] of pairs) want.get(entity)!.add(rid);
+      }
+    }
+  }
+  const out = new Map<string, RecordData[]>();
+  let left = FILL_BATCH;
+  for (const [entity, set] of want) {
+    const cached = records.getMany(ctx, conn.id, entity, set);
+    const lacking = [...set].filter((i) => !cached.has(i)).sort().slice(0, Math.max(0, left));
+    if (!lacking.length) continue;
+    left -= lacking.length;
+    try {
+      out.set(entity, await provider.fetch(api, entity, lacking));
+    } catch (e) {
+      if (!(e instanceof IntegrationError)) throw e; // linked once the service answers (the step run again), or never
+    }
+  }
+  return out;
+}
+
+/** Statuses that move with the date (an invoice falls overdue) for the cached records rows use. */
+function restatus(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use: Usage, today: string): Changed[] {
+  const out: Changed[] = [];
+  for (const entity of use.entities) {
+    const spec = provider.entities[entity];
+    if (!spec || !Object.keys(spec.statuses).length) continue;
+    const labels = new Map(spec.fields.map((f) => [f.key, f.label]));
+    for (const rec of ctx.db.all<ExternalRecord>("external_record",
+      "SELECT * FROM external_record WHERE connection_id = ? AND entity = ? AND deleted = 0", conn.id, entity)) {
+      const status = provider.status(entity, rec.fields ?? {}, today);
+      if (status === rec.status) continue;
+      const before = records.snapshot(rec)!;
+      rec.status = status;
+      if ("status" in (rec.fields ?? {})) rec.fields = { ...rec.fields, status };
+      ctx.db.update("external_record", { status, fields: rec.fields }, "id = ?", rec.id);
+      if (status === null) ctx.db.run("UPDATE external_record SET status = NULL WHERE id = ?", rec.id);
+      const after = records.snapshot(rec)!;
+      out.push({ entity, rec, op: "updated", events: ["updated", ...provider.transitions(entity, before, after)], changes: diff(labels, before, after) });
+    }
+  }
+  return out;
+}
+
+/** Tell the rows linking to each changed record; create items for new records where automations ask to (`addItems`).
+ *  `refresh`: boards whose records changed with no event to tell (filled into the cache). `actor`: who changed them (the
+ *  provider's system actor unless a step did). Returns the number of row events. Synchronous: call it inside `ctx.db.tx`. */
+export function dispatch(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use: Usage, changed: Changed[],
+  opts: { refresh?: Set<string>; actor?: Actor | null; addItems?: boolean } = {}): number {
+  const actor = opts.actor ?? makeActor({ type: "system", label: provider.label });
+  const addItems = opts.addItems ?? true;
+  const refresh = opts.refresh ?? new Set<string>();
+  const pending: DomainEvent[] = [];
+  const touched = new Set(refresh);
+  if (!changed.length && !touched.size) return 0;
+
+  /** `added`: the item was just added for a new record (record-created triggers run on it; change triggers don't). */
+  const event = (f: Field, rowId: string, c: Changed, added = false): DomainEvent => domainEvent({
+    type: RECORD_CHANGED, workspace_id: conn.workspace_id, board_id: f.board_id, row_id: rowId, actor,
+    data: { field_id: f.id, connection_id: conn.id, provider: conn.provider, entity: c.entity, external_id: c.rec.external_id,
+      name: c.rec.display, status: c.rec.status, op: c.op, events: c.events, changes: c.changes, ...(added ? { added: true } : {}) },
+  });
+
+  // The rows linking each changed record, one query per column.
+  const linking = new Map<string, string[]>();
+  for (const entity of new Set(changed.map((c) => c.entity))) {
+    const list = [...new Set(changed.filter((c) => c.entity === entity).map((c) => c.rec.external_id))];
+    for (const f of use.columns.get(entity) ?? []) {
+      for (const r of ctx.db.raw<{ id: string; v: unknown }>(
+        `SELECT id, json_extract(data, ?) AS v FROM "row" WHERE board_id = ? AND deleted_at IS NULL
+           AND json_extract(data, ?) IN (SELECT value FROM json_each(?))`, path(f.id), f.board_id, path(f.id), ids(list))) {
+        const key = `${f.id}|${String(r.v)}`;
+        if (!linking.has(key)) linking.set(key, []);
+        linking.get(key)!.push(r.id);
+      }
+    }
+  }
+  for (const c of changed) {
+    const linkedBoards = new Set<string>();
+    for (const f of use.columns.get(c.entity) ?? []) {
+      for (const rid of linking.get(`${f.id}|${c.rec.external_id}`) ?? []) {
+        pending.push(event(f, rid, c));
+        linkedBoards.add(f.board_id);
+        touched.add(f.board_id);
+      }
+    }
+    if (addItems && c.events.includes("created")) {
+      for (const [automation, f] of use.creators.get(c.entity) ?? []) {
+        if (linkedBoards.has(f.board_id) || !wantedBy(provider, automation, c)) continue;
+        const row = createItem(ctx, conn, provider, automation, f, c);
+        if (row) {
+          pending.push(event(f, row.id, c, true));
+          linkedBoards.add(f.board_id); // one item per board, however many automations ask
+        }
+      }
+    }
+  }
+  const perBoard = new Map<string, number>();
+  for (const e of pending) perBoard.set(e.board_id!, (perBoard.get(e.board_id!) ?? 0) + 1);
+  for (const e of pending) publish(ctx, e, { realtime: perBoard.get(e.board_id!)! <= BULK_ROWS });
+  for (const boardId of [...new Set([...touched, ...perBoard.keys()])].sort()) {
+    const n = perBoard.get(boardId) ?? 0;
+    if (n > BULK_ROWS || (refresh.has(boardId) && !n)) {
+      publish(ctx, domainEvent({ type: ROWS_BULK, workspace_id: conn.workspace_id, board_id: boardId, actor }));
+    }
+  }
+  return pending.length;
+}
+
+/** The changes worth storing. A file service's feed reports every file changed anywhere in the account (a phone's camera
+ *  uploads, a synced folder), so for file records only those rows link, or that an automation adds items for (in its
+ *  folder), are kept; the rest would only fill the cache. */
+function relevant(provider: Provider, use: Usage, linked: Map<string, Set<string>>, changes: RemoteChange[]): RemoteChange[] {
+  const out: RemoteChange[] = [];
+  for (const c of changes) {
+    const spec = provider.entities[c.entity];
+    if (!spec || !spec.files || linked.get(c.entity)?.has(c.record.id)) {
+      out.push(c);
+      continue;
+    }
+    const wheres = (use.creators.get(c.entity) ?? []).map(([a]) => whereOf(a.trigger ?? {}));
+    if (!c.record.deleted && wheres.some((w) => !Object.keys(w).length || provider.matches(c.entity, c.record, w))) out.push(c);
+  }
+  return out;
+}
+
+/** Whether the record passes what the record-created trigger asks (a folder, for files). */
+function wantedBy(provider: Provider, automation: Automation, c: Changed): boolean {
+  const where = whereOf(automation.trigger ?? {});
+  return !Object.keys(where).length || provider.matches(c.entity, { ...records.asData(c.rec), deleted: false }, where);
+}
+
+/** An item for a record no item on the board links yet, as the automation (it never triggers itself, but the
+ *  `record.changed` that follows is the provider's, so its actions then run on the new item). When its first step is
+ *  "add the item for the record", the item comes in as that step makes it (named, grouped, linking related records);
+ *  otherwise it's named as the service shows the record, in the first group. */
+function createItem(ctx: Ctx, conn: IntegrationConnection, provider: Provider, automation: Automation, f: Field, c: Changed): Row | null {
+  const board = ctx.db.get<Board>("board", f.board_id);
+  if (!board || board.deleted_at) return null;
+  const g = new DataGraph(ctx);
+  g.loadBoards([board.id]);
+  const values: Record<string, unknown> = { [f.id]: c.rec.external_id };
+  const primary = g.primaryField(board.id);
+  if (primary && primary.id !== f.id && !g.ftype(primary).computed) values[primary.id] = c.rec.display;
+  const actor = makeActor({ type: "automation", user_id: automation.created_by, label: `⚡ ${automation.name}`, automation_id: automation.id });
+  try {
+    let groupId: string | null = null;
+    const step = firstRecordItem(automation, f);
+    const rs = new RowService(ctx, actor);
+    rs.ensureRoom(new Map([[board.id, 1]])); // a full board is refused before anything is written
+    if (step) {
+      const [more, group] = itemFor(ctx, actor, board, conn, provider, provider.entity(c.entity), step, records.asData(c.rec));
+      Object.assign(values, more);
+      groupId = group;
+    }
+    // Values a column won't take are left out: there's no savepoint to undo a half-made item with.
+    return rs.create(board, values, { groupId, refused: {} });
+  } catch (e) {
+    if (!(e instanceof ServiceError)) throw e; // a full board: the record waits for a row like any other
+    console.warn(`automation ${automation.id} couldn't add an item for ${c.entity} ${c.rec.external_id}: ${e.message}`);
+    return null;
+  }
+}
+
+/** Cached records no row (live or trashed) links to and nobody has looked at for `days` (retention, hourly). */
+export function prune(ctx: Ctx, days = 30): number {
+  return ctx.db.run(
+    `DELETE FROM external_record WHERE id IN (
+       SELECT er.id FROM external_record er WHERE er.fetched_at < ?
+          AND NOT EXISTS (
+            SELECT 1 FROM field f JOIN "row" r ON r.board_id = f.board_id
+             WHERE f.type IN (SELECT value FROM json_each(?)) AND json_extract(f.config, '$.connection_id') = er.connection_id
+               AND json_extract(f.config, '$.entity') = er.entity AND json_extract(r.data, '$."' || f.id || '"') = er.external_id)
+        LIMIT 5000)`, new Date(Date.now() - days * 86_400_000).toISOString(), ids(typesWith("linksRecords")));
+}

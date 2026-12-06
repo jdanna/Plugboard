@@ -1,0 +1,11 @@
+# Self-hosted Plugboard: Caddy in front of the app (docker-compose.yml `web`). A domain in SITE_ADDRESS gets HTTPS from
+# Let's Encrypt; ":80" serves plain HTTP (behind another proxy, or on a LAN).
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	# Internal endpoints (the setup script, the backup container) are reached inside the compose network only.
+	@internal path /__setup/* /__backup/*
+	respond @internal 404
+
+	reverse_proxy app:8787
+}

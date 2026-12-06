@@ -1,0 +1,8 @@
+{
+  "about": "Workspace roles, most powerful first: ROLES and ROLE_RANK in backend/app/models/workspace.py, ROLE_OPTIONS, canEditRole and isAdmin in frontend/src/lib/types.ts. Members and above edit; admins manage the workspace.",
+  "roles": [
+    {"key": "admin", "label": "Admin", "rank": 2, "edits": true, "admin": true},
+    {"key": "member", "label": "Member", "rank": 1, "edits": true, "admin": false},
+    {"key": "viewer", "label": "Viewer", "rank": 0, "edits": false, "admin": false}
+  ]
+}

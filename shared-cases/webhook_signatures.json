@@ -1,0 +1,29 @@
+{
+  "_doc": "Outgoing webhook signatures, X-Plugboard-Signature: services/webhooks.py sign() and the n8n package's nodes/TuesdayTrigger/signature.ts (github.com/jdanna/Tuesday-n8n). The HMAC-SHA256 key is the secret, the message \"<t>.<body>\" as UTF-8.",
+  "cases": [
+    {
+      "secret": "whsec_0123456789abcdef0123456789abcdef0123456789abcdef",
+      "t": 1767225600,
+      "body": "{\"event\": \"ping\", \"webhook_id\": \"8f0c\", \"occurred_at\": \"2026-01-01T00:00:00+00:00\"}",
+      "header": "t=1767225600,v1=e25057b96ce34aab6446634bb0726095900b8747b4ee9ac36b22bc69f9a94df8"
+    },
+    {
+      "secret": "whsec_ffffffffffffffffffffffffffffffffffffffffffffffff",
+      "t": 1800000000,
+      "body": "{\"id\": \"e1\", \"event\": \"row.updated\", \"data\": {\"changes\": [{\"field_name\": \"Status\", \"old_text\": \"Working on it\", \"new_text\": \"Done\"}]}}",
+      "header": "t=1800000000,v1=5444b596b756e615f4202d70cacc1c2b33edc9f8036468a9e95c7ba28ad1284a"
+    },
+    {
+      "secret": "whsec_00000000000000000000000000000000000000000000000a",
+      "t": 1700000000,
+      "body": "{\"title\": \"Café — naïve 🚀\"}",
+      "header": "t=1700000000,v1=90a23d700021662eb2206324f48ee3b05bac75f33c213daad46aa06fa50ae574"
+    },
+    {
+      "secret": "whsec_00000000000000000000000000000000000000000000000a",
+      "t": 1700000000,
+      "body": "",
+      "header": "t=1700000000,v1=8b0286b3f2f35fe3bab7bb58323db98cca54a3270f10474f50935a5f710c382b"
+    }
+  ]
+}

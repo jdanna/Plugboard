@@ -1,0 +1,315 @@
+import { QueryClient, type Query } from "@tanstack/react-query";
+import { api } from "./api";
+import { isComputed, linksBoards } from "../fields/types";
+import { eventType, eventTypesKnown } from "./events";
+import { ensureMeta, insertRow, mergeServerRow, refetchBoardLists, refetchOrderedLists, removeRow, subitemsOf } from "./hooks";
+import type { Board, NotebookRefs, Row, RowsPage } from "./types";
+
+/** `to`: sent to this user only (their notifications changed), with no workspace, board or row. */
+interface Msg { t: string; w: string; b: string | null; r: string | null; u: string | null; to?: string }
+
+/** Per flush, single-row edits beyond this many refetch their boards' lists instead of each row. */
+const MAX_ROW_FETCHES = 20;
+
+/** Boards the open pages show: the server only sends row and schema events for these (board events always come). */
+function shownBoards(qc: QueryClient): string[] {
+  const out = new Set<string>();
+  for (const q of qc.getQueryCache().getAll()) {
+    if (!q.getObserversCount()) continue;
+    const [kind, id] = q.queryKey as [string, string | undefined];
+    const data = q.state.data as any;
+    if ((kind === "rows" || kind === "order" || kind === "board") && id) out.add(id);
+    if (kind === "board" && data) {
+      // Schema changes there refresh this board's copy of their columns.
+      if (data.subitems_board) out.add(data.subitems_board.id);
+      for (const l of data.linked_boards ?? []) out.add(l.id);
+    }
+    if (kind === "row" && data?.board_id) out.add(data.board_id);
+    if (kind === "subitems" && data?.board) out.add(data.board.id);
+    if (kind === "notebook-refs") for (const b of refBoards(data)) out.add(b);
+  }
+  return [...out].sort();
+}
+
+/** Boards an open notebook references (directly, or through a row on them): their changes can retitle its chips. */
+function refBoards(refs: NotebookRefs | undefined): string[] {
+  return refs ? [...Object.keys(refs.boards), ...Object.values(refs.rows).map((r) => r.board_id)] : [];
+}
+
+/** Events that can change what an open notebook's references show: a referenced row changed, a referenced page was
+ *  renamed, recolored or removed, or many rows changed on a board one of its rows is on. */
+function touchesRefs(refs: NotebookRefs, m: Msg): boolean {
+  if (m.r && refs.rows[m.r]) return true;
+  if (!m.b) return false;
+  const ev = eventType(m.t);
+  if (ev.renames && ev.page) {
+    const pages: Record<string, Record<string, unknown>> = { board: refs.boards, notebook: refs.notebooks, pane: refs.panes };
+    return !!pages[ev.page]?.[m.b];
+  }
+  return ev.structural && Object.values(refs.rows).some((r) => r.board_id === m.b);
+}
+
+/** Ids of rows held by any cached list or detail: only those are worth refetching. */
+function cachedRowIds(qc: QueryClient): Set<string> {
+  const ids = new Set<string>();
+  for (const key of ["rows", "subitems"]) {
+    for (const [, page] of qc.getQueriesData<RowsPage>({ queryKey: [key] })) for (const r of page?.rows ?? []) ids.add(r.id);
+  }
+  for (const [, row] of qc.getQueriesData<Row>({ queryKey: ["row"] })) if (row) ids.add(row.id);
+  return ids;
+}
+
+/** Cached rows linking to any of `ids` through a Connection (rowId -> boardId): they show those rows' titles and
+ *  Reference values, which change with them although no event names the linking rows. */
+function linkingRows(qc: QueryClient, ids: Set<string>): Map<string, string> {
+  const conns = new Map<string, string[]>();
+  for (const [, b] of qc.getQueriesData<Board>({ queryKey: ["board"] })) {
+    for (const d of b ? [b, b.subitems_board] : []) if (d) conns.set(d.id, d.fields.filter((f) => linksBoards(f.type)).map((f) => f.id));
+  }
+  const out = new Map<string, string>();
+  const visit = (r: Row | undefined) => {
+    const links = (f: string) => r?.values?.[f];
+    if (r && conns.get(r.board_id)?.some((f) => Array.isArray(links(f)) && links(f).some((v: { id?: string }) => v?.id && ids.has(v.id)))) {
+      out.set(r.id, r.board_id);
+    }
+  };
+  for (const key of ["rows", "subitems"]) for (const [, page] of qc.getQueriesData<RowsPage>({ queryKey: [key] })) page?.rows?.forEach(visit);
+  for (const [, row] of qc.getQueriesData<Row>({ queryKey: ["row"] })) visit(row);
+  return out;
+}
+
+/** Some cached list could show a row of board `b`, so a new or restored row there is worth fetching. */
+function showsRowsOf(qc: QueryClient, b: string): boolean {
+  return qc.getQueryCache().findAll({ queryKey: ["rows", b] }).length > 0
+    || qc.getQueryCache().findAll({ queryKey: ["subitems"], predicate: subitemsOf(b) }).length > 0;
+}
+
+/** Events after which a board's lists refetch whole: many rows changed (bulk actions, links, a column's values, a deleted
+ *  group's rows moving), or the board was renumbered (`row.reordered` without a row). */
+const embeds = (b: string) => (q: Query) => {
+  const d = q.state.data as Board | undefined;
+  return !!d && (d.subitems_board?.id === b || d.linked_boards?.some((l) => l.id === b));
+};
+
+/** Live updates: the API relays Postgres NOTIFY messages over a WebSocket. We batch
+ *  incoming events and invalidate the affected React Query caches. */
+export function connectRealtime(qc: QueryClient): () => void {
+  let ws: WebSocket | null = null;
+  let closed = false;
+  let retry = 0;
+  let opened = false; // a later open is a reconnect
+  let timer: number | undefined;
+  let ping: number | undefined;
+  let subTimer: number | undefined;
+  let sent: string[] | null = null;
+  const pending = new Map<string, Msg>();
+  let deadline: number | undefined; // when the batch being gathered flushes at the latest
+
+  const sendSubscription = () => {
+    if (ws?.readyState !== 1) return;
+    const boards = shownBoards(qc);
+    if (sent && boards.join() === sent.join()) return;
+    ws.send(JSON.stringify({ subscribe: boards }));
+    sent = boards;
+  };
+  // A newly shown board subscribes at once, so its events aren't missed while it loads; dropping boards can wait.
+  const resubscribe = () => {
+    window.clearTimeout(subTimer);
+    const boards = shownBoards(qc);
+    if (sent && boards.some((b) => !sent!.includes(b))) sendSubscription();
+    else subTimer = window.setTimeout(sendSubscription, 2000);
+  };
+  // Cache events come in bursts (a page mounting, a flush setting many lists): look at the cache once per burst.
+  let queued = false;
+  const unwatch = qc.getQueryCache().subscribe((e) => {
+    if (queued || !(e.type === "observerAdded" || e.type === "observerRemoved" || e.type === "removed"
+      || (e.type === "updated" && e.action.type === "success"))) return;
+    queued = true;
+    queueMicrotask(() => { queued = false; resubscribe(); });
+  });
+
+  const refetchLists = (b: string) => refetchBoardLists(qc, b);
+
+  /** A board's schema changed by columns being added or removed: once it has refetched, refetch the lists too if a new
+   *  column is one the server fills in (computed values, links) or the board has computed columns (which may have read a
+   *  removed one), and drop removed columns' values from cached rows. Boards whose schema isn't cached (subitems boards)
+   *  just refetch. */
+  const columnsChanged = (b: string) => {
+    const before = qc.getQueryData<Board>(["board", b]);
+    if (!before) return refetchLists(b);
+    const old = new Set(before.fields.map((f) => f.id));
+    void qc.invalidateQueries({ queryKey: ["board", b] }).then(() => {
+      const after = qc.getQueryData<Board>(["board", b]);
+      if (!after) return;
+      const ids = new Set(after.fields.map((f) => f.id));
+      const added = after.fields.filter((f) => !old.has(f.id));
+      if (added.some((f) => isComputed(f.type) || linksBoards(f.type)) || (ids.size < old.size && after.fields.some((f) => isComputed(f.type)))) {
+        return refetchLists(b);
+      }
+      if (ids.size >= old.size) return;
+      const strip = (r: Row) => (r.board_id === b ? { ...r, values: Object.fromEntries(Object.entries(r.values).filter(([k]) => ids.has(k))) } : r);
+      qc.setQueriesData<RowsPage>({ queryKey: ["rows", b] }, (page) => page && { ...page, rows: page.rows.map(strip) });
+    });
+  };
+
+  /** A fetched copy of a row that was created, restored or moved: merge it where it is, add it where it's missing. */
+  const place = (row: Row) => {
+    if (row.deleted) return removeRow(qc, row.id);
+    mergeServerRow(qc, row);
+    insertRow(qc, row);
+  };
+
+  const flush = () => {
+    // Events are read through the server's registry (/meta); hold them until it's here.
+    if (!eventTypesKnown()) return void ensureMeta(qc).then(flush, () => window.setTimeout(flush, 2000));
+    const msgs = [...pending.values()];
+    pending.clear();
+    // A workspace restored from a backup: anything cached may be stale, so everything refetches.
+    if (msgs.some((m) => eventType(m.t).reset)) return void qc.invalidateQueries();
+    const boards = new Set<string>();
+    const schema = new Set<string>();
+    // Single-row edits: refetch just that row and patch it into the caches (cheap on big boards). New, restored and moved
+    // rows are fetched and spliced in; deleted ones taken out. Many-row changes, and lists with search, filters, sort or a
+    // limit, refetch the whole list.
+    const patchable = new Map<string, string>(); // rowId -> boardId
+    const placed = new Map<string, string>(); // rowId -> boardId
+    const recount = new Set<string>(); // parent rows whose subitems changed (count, subitem math)
+    const structural = new Set<string>();
+    const columns = new Set<string>();
+    for (const m of msgs) {
+      const ev = eventType(m.t);
+      if (ev.inbox) {
+        qc.invalidateQueries({ queryKey: ["inbox"] });
+        continue;
+      }
+      if (m.r) {
+        qc.invalidateQueries({ queryKey: ["row", m.r] });
+        qc.invalidateQueries({ queryKey: ["activity", m.r] });
+        if (ev.comments) qc.invalidateQueries({ queryKey: ["comments", m.r] });
+        if (ev.subitems) qc.invalidateQueries({ queryKey: ["subitems", m.r] });
+      }
+      if (ev.trash) qc.invalidateQueries({ queryKey: ["trash", m.w] });
+      // Folder changes can move notebooks and panes too.
+      if (ev.page === "board" || ev.page === "folder") qc.invalidateQueries({ queryKey: ["boards", m.w] });
+      if (ev.page === "folder") for (const k of ["notebooks", "panes"]) qc.invalidateQueries({ queryKey: [k, m.w] });
+      // A board or notebook that's renamed, moved, made private or deleted can change which of an open pane's widgets
+      // the reader may see; the server filters them, so refetch.
+      if (ev.renames && ev.page !== "pane") qc.invalidateQueries({ queryKey: ["pane"] });
+      if (ev.page === "notebook" || ev.page === "pane") {
+        qc.invalidateQueries({ queryKey: [`${ev.page}s`, m.w] });
+        if (m.b) qc.invalidateQueries({ queryKey: [ev.page, m.b] });
+        continue;
+      }
+      if (ev.bulk) {
+        // One event for a whole bulk action: refresh open rows of that board instead of fetching each.
+        qc.invalidateQueries({ queryKey: ["row"], predicate: (q) => (q.state.data as Row | undefined)?.board_id === m.b });
+        qc.invalidateQueries({ queryKey: ["activity"] });
+      }
+      if (!m.b) continue;
+      boards.add(m.b);
+      if (ev.schema) schema.add(m.b);
+      const placing = ev.row === "create" || ev.row === "place";
+      if (ev.row === "remove" && m.r) removeRow(qc, m.r);
+      else if (placing && m.r) placed.set(m.r, m.b);
+      else if (ev.row === "patch" && m.r) patchable.set(m.r, m.b);
+      else if (ev.structural || placing) structural.add(m.b);  // placing without a row: renumbered
+      else if (ev.columns) columns.add(m.b);
+      if (ev.subitems && m.r) recount.add(m.r);
+    }
+    // Rows elsewhere linking to an edited row: refetch them like edits of their own.
+    const edited = new Set(msgs.filter((m) => m.r && eventType(m.t).linking).map((m) => m.r!));
+    const dependents = edited.size ? linkingRows(qc, edited) : new Map<string, string>();
+    for (const [rowId, b] of dependents) {
+      if (patchable.has(rowId) || boards.has(b)) continue;
+      patchable.set(rowId, b);
+      boards.add(b);
+    }
+    for (const b of boards) {
+      if (structural.has(b)) refetchLists(b);
+      // A page (home widgets) depends on order too: an edit can move a row into or out of it.
+      else refetchOrderedLists(qc, b);
+    }
+    for (const b of columns) if (!structural.has(b)) columnsChanged(b);
+    const cached = cachedRowIds(qc);
+    const created = new Set(msgs.filter((m) => m.r && eventType(m.t).row === "create").map((m) => m.r!));
+    const fetches: [string, string, boolean][] = [
+      // A new row this client already holds is its own (from the create's response): nothing to fetch.
+      ...[...placed].filter(([r, b]) => !structural.has(b) && showsRowsOf(qc, b) && !(created.has(r) && cached.has(r)))
+        .map(([r, b]): [string, string, boolean] => [r, b, true]),
+      ...[...patchable].filter(([r, b]) => !structural.has(b) && !placed.has(r) && cached.has(r)).map(([r, b]): [string, string, boolean] => [r, b, false]),
+    ];
+    if (fetches.length > MAX_ROW_FETCHES) {
+      for (const b of new Set(fetches.map(([, b]) => b))) refetchLists(b);
+    } else {
+      for (const [rowId, b, isPlaced] of fetches) {
+        api.get<Row>(`/rows/${rowId}?format=values`)
+          .then((row) => (isPlaced ? place(row)
+            : mergeServerRow(qc, row, (r) => ({ subitem_count: recount.has(rowId) ? row.subitem_count : r.subitem_count }))))
+          // A row this reader can't see (a view-restricted member) isn't theirs to show.
+          .catch((e) => !(isPlaced && e?.status === 404) && refetchLists(b));
+      }
+    }
+    for (const b of schema) {
+      if (columns.has(b)) continue; // columnsChanged refetches it
+      qc.invalidateQueries({ queryKey: ["board", b] });
+      qc.invalidateQueries({ queryKey: ["board"], predicate: embeds(b) });
+      // Subitem tables read their board (its settings, presets) from the subitems list.
+      qc.invalidateQueries({ queryKey: ["subitems"], predicate: subitemsOf(b) });
+    }
+    for (const b of columns) qc.invalidateQueries({ queryKey: ["board"], predicate: embeds(b) });
+    // Automations' text names columns by id, sent as their names now (a renamed column, its own board's or a linked one's).
+    if (schema.size || columns.size) qc.invalidateQueries({ queryKey: ["automations"] });
+    // Open notebooks show titles of the rows and pages they reference; their text refetches only on their own events.
+    qc.invalidateQueries({ queryKey: ["notebook-refs"], predicate: (q) => {
+      const refs = q.state.data as NotebookRefs | undefined;
+      return !!refs && msgs.some((m) => touchesRefs(refs, m));
+    } });
+  };
+
+  const flushBatch = () => {
+    deadline = undefined;
+    flush();
+  };
+
+  const connect = () => {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/api/ws`);
+    ws.onopen = () => {
+      // Back after a drop (sleep, a deploy, a network change): whatever happened meanwhile wasn't heard, so everything
+      // shown refetches, /meta included (the server may have been updated). Boards and rows rely on this: they don't
+      // refetch on tab focus (lib/hooks.ts).
+      if (opened) qc.invalidateQueries();
+      opened = true;
+      retry = 0;
+      sent = null;
+      sendSubscription();
+      ping = window.setInterval(() => ws?.readyState === 1 && ws.send("ping"), 25000);
+    };
+    ws.onmessage = (e) => {
+      if (e.data === "pong") return;
+      try {
+        const m = JSON.parse(e.data) as Msg;
+        pending.set(`${m.t}:${m.b}:${m.r}`, m);
+        // Each event waits for a quiet 120 ms to join the batch, but a steady stream still flushes every 500 ms.
+        deadline ??= Date.now() + 500;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(flushBatch, Math.max(0, Math.min(120, deadline - Date.now())));
+      } catch {
+        /* ignore */
+      }
+    };
+    ws.onclose = () => {
+      window.clearInterval(ping);
+      if (closed) return;
+      retry = Math.min(retry + 1, 6);
+      window.setTimeout(connect, 500 * 2 ** retry);
+    };
+  };
+  connect();
+  return () => {
+    closed = true;
+    unwatch();
+    window.clearTimeout(subTimer);
+    ws?.close();
+  };
+}

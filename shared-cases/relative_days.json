@@ -1,0 +1,18 @@
+{
+  "about": "Relative days in date filters (app/services/filters.py relative_offset, frontend/src/fields/dates.ts relativeDay): the days from today an operand names, or null when it is a plain value.",
+  "cases": [
+    {"operand": "today", "offset": 0},
+    {"operand": "Today", "offset": 0},
+    {"operand": " today ", "offset": 0},
+    {"operand": "today+3", "offset": 3},
+    {"operand": "today - 7", "offset": -7},
+    {"operand": "today+0", "offset": 0},
+    {"operand": "today-9999", "offset": -9999},
+    {"operand": "today+10000", "offset": null},
+    {"operand": "today+", "offset": null},
+    {"operand": "today*2", "offset": null},
+    {"operand": "tomorrow", "offset": null},
+    {"operand": "2024-05-20", "offset": null},
+    {"operand": "", "offset": null}
+  ]
+}

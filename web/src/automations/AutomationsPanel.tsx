@@ -1,0 +1,113 @@
+import { LightningBoltIcon, Pencil1Icon, PlayIcon, PlusIcon, TrashIcon } from "@radix-ui/react-icons";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useConfirm } from "../components/ui/confirm";
+import { WithContextMenu, type MenuEntry } from "../components/ui/menu";
+import { Spinner, Switch } from "../components/ui/primitives";
+import { useToast } from "../components/ui/toast";
+import { api } from "../lib/api";
+import { useAutomations, useMeta } from "../lib/hooks";
+import type { Automation, AutomationRun, Board } from "../lib/types";
+import { timeAgo, timeUntil } from "../lib/util";
+import { AutomationEditor } from "./AutomationEditor";
+import { isBranch } from "./flow";
+import { scheduleText } from "./schedule";
+
+export function AutomationsPanel({ board }: { board: Board }) {
+  const autos = useAutomations(board.id);
+  // `n` counts opens: each one mounts a fresh editor, so nothing from a canceled one carries over.
+  const [editing, setEditing] = useState<{ open: boolean; automation: Automation | null; n: number }>({ open: false, automation: null, n: 0 });
+  const edit = (automation: Automation | null) => setEditing((s) => ({ open: true, automation, n: s.n + 1 }));
+  return (
+    <div className="board-body">
+      <div className="page-header" style={{ marginBottom: 14 }}>
+        <div className="tag">Automations</div>
+        <button className="btn primary" onClick={() => edit(null)}><PlusIcon /> New automation</button>
+      </div>
+      {autos.isLoading && <Spinner />}
+      {autos.data && !autos.data.length && (
+        <div className="empty">No automations yet.</div>
+      )}
+      <div className="stack" style={{ gap: 8 }}>
+        {autos.data?.map((a) => <AutomationCard key={a.id} board={board} a={a} onEdit={() => edit(a)} />)}
+      </div>
+      <AutomationEditor key={editing.n} board={board} automation={editing.automation} open={editing.open} onOpenChange={(o) => setEditing((s) => ({ ...s, open: o }))} />
+    </div>
+  );
+}
+
+function AutomationCard({ board, a, onEdit }: { board: Board; a: Automation; onEdit: () => void }) {
+  const meta = useMeta();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [showRuns, setShowRuns] = useState(false);
+  const runs = useQuery({ queryKey: ["runs", a.id], queryFn: () => api.get<AutomationRun[]>(`/automations/${a.id}/runs?limit=15`), enabled: showRuns, refetchInterval: showRuns ? 4000 : false });
+  const toggle = useMutation({
+    mutationFn: (enabled: boolean) => api.patch(`/automations/${a.id}`, { enabled }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["automations", board.id] }),
+    onError: (e) => toast.error("Couldn't update", e),
+  });
+  const del = useMutation({
+    mutationFn: () => api.del(`/automations/${a.id}`),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["automations", board.id] });
+      qc.invalidateQueries({ queryKey: ["board", board.id] });
+    },
+    onError: (e) => toast.error("Couldn't delete", e),
+  });
+  const fieldName = (id: string) => board.fields.find((f) => f.id === id)?.name ?? "?";
+  const trig = meta.data?.triggers.find((t) => t.key === a.trigger.type);
+  const trigText = (trig?.label ?? a.trigger.type).replace(/^When /, "") + (a.trigger.field_id ? ` · ${fieldName(a.trigger.field_id)}`
+    : a.trigger.schedule ? ` · ${scheduleText(a.trigger.schedule)}` : "");
+  const items: MenuEntry[] = [
+    { label: "Edit", icon: <Pencil1Icon />, onSelect: onEdit },
+    { label: a.enabled ? "Disable" : "Enable", icon: <LightningBoltIcon />, onSelect: () => toggle.mutate(!a.enabled) },
+    { label: showRuns ? "Hide runs" : "Show runs", icon: <PlayIcon />, onSelect: () => setShowRuns(!showRuns) },
+    { kind: "separator" },
+    { label: "Delete", icon: <TrashIcon />, danger: true, onSelect: async () => (await confirm({ title: `Delete “${a.name}”?`, confirm: "Delete", danger: true })) && del.mutate() },
+  ];
+  return (
+    <WithContextMenu items={items}>
+    <div className="card accent-top auto-card" style={{ opacity: a.enabled ? 1 : 0.6 }}>
+      <div className="auto-main">
+      <h3 className="auto-name truncate" title={a.name}>{a.name}</h3>
+      <div className="auto-flow">
+        <span className="flow-step when row" style={{ gap: 6 }}><LightningBoltIcon /> {trigText}</span>
+        {a.conditions.length > 0 && (<><span className="flow-arrow">→</span><span className="flow-step">{trig?.for_each_row ? "for items matching" : "if"} {a.conditions.length} {trig?.for_each_row ? "filter" : "condition"}{a.conditions.length > 1 ? "s" : ""}</span></>)}
+        {a.actions.map((s, i) => (
+          <span key={i} className="row" style={{ gap: 8 }}>
+            <span className="flow-arrow">→</span>
+            {isBranch(s) ? <span className="flow-step branch">Branch into {(s.paths ?? []).length + 1} paths</span>
+              : <span className="flow-step">{meta.data?.actions.find((x) => x.key === s.type)?.label ?? s.type}{s.field_id ? ` · ${fieldName(s.field_id)}` : ""}</span>}
+          </span>
+        ))}
+      </div>
+      <div className="auto-meta">
+        <span className="hint">{a.run_count} run{a.run_count === 1 ? "" : "s"}{a.last_run_at ? ` · last ${timeAgo(a.last_run_at)}` : ""}{a.next_run_at ? ` · next ${timeUntil(a.next_run_at)}` : ""}</span>
+        <button className="btn ghost sm" onClick={() => setShowRuns(!showRuns)}><PlayIcon /> {showRuns ? "Hide" : "Runs"}</button>
+        <button className="btn ghost sm" onClick={onEdit}><Pencil1Icon /> Edit</button>
+        <button className="btn ghost sm danger" onClick={async () => (await confirm({ title: `Delete “${a.name}”?`, confirm: "Delete", danger: true })) && del.mutate()} aria-label="Delete"><TrashIcon /></button>
+        <Switch checked={a.enabled} onChange={(v) => toggle.mutate(v)} label="Enabled" />
+      </div>
+      </div>
+      {showRuns && (
+        <div className="run-log">
+          {runs.isLoading && <Spinner />}
+          {runs.data && !runs.data.length && <span className="hint">No runs yet.</span>}
+          {runs.data?.map((r) => (
+            <details key={r.id}>
+              <summary className="row" style={{ cursor: "pointer" }}>
+                <span className={`run-status ${r.status}`}>{r.status}</span>
+                <span className="hint">{r.event} · {timeAgo(r.started_at)}</span>
+                {r.error && <span className="error-text truncate">{r.error}</span>}
+              </summary>
+              <div className="code-block" style={{ marginTop: 6 }}>{JSON.stringify(r.log, null, 2)}</div>
+            </details>
+          ))}
+        </div>
+      )}
+    </div>
+    </WithContextMenu>
+  );
+}

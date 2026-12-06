@@ -1,0 +1,6 @@
+{
+  "$created_at": {"type": "created_at", "name": "Date created"},
+  "$updated_at": {"type": "updated_at", "name": "Date modified"},
+  "$created_by": {"type": "created_by", "name": "Created by"},
+  "$updated_by": {"type": "updated_by", "name": "Modified by"}
+}

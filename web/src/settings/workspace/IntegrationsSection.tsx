@@ -1,0 +1,322 @@
+/** Settings → Integrations: the workspace's connections to outside services, and the services it could connect. Everything
+ *  provider-specific comes from `/meta` (`integrations`: credential fields, setup help, record kinds), so a new provider
+ *  needs nothing here. */
+import { CopyIcon, DownloadIcon, ReloadIcon, TrashIcon } from "@radix-ui/react-icons";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router";
+import { useConfirm } from "../../components/ui/confirm";
+import { Checkbox, Field, Modal, Pill, Select, Spinner } from "../../components/ui/primitives";
+import { useToast } from "../../components/ui/toast";
+import { ProviderIcon } from "../../fields/icons";
+import { useWorkspace } from "../../layout/workspace";
+import { api, errorMessage } from "../../lib/api";
+import { useApiAction, useConnections, useMeta } from "../../lib/hooks";
+import { holdsRecords, providerOf, writableLabels } from "../../lib/integrations";
+import type { Connection, ConnectionCreated, ProviderMeta, SettingMeta } from "../../lib/types";
+import { copy, timeAgo } from "../../lib/util";
+import { SettingsCard, SettingsSection } from "../Section";
+
+const STATUS: Record<Connection["status"], { label: string; color: string }> = {
+  connected: { label: "Connected", color: "green" },
+  pending: { label: "Not signed in", color: "orange" },
+  needs_reauth: { label: "Needs reconnecting", color: "red" },
+};
+const USABLE_BY = [{ value: "admins", label: "Workspace admins" }, { value: "members", label: "Every member who can edit the board" }];
+const POLL = ["1", "5", "15", "60", "1440"];
+const pollLabel = (m: string) => m === "1440" ? "day" : m === "60" ? "hour" : m === "1" ? "minute" : `${m} minutes`;
+
+/** `settings.read_only`: Plugboard only reads the service through the connection (the server refuses anything else). */
+function ReadOnlyToggle({ value, onChange, provider }: { value: boolean; onChange: (v: boolean) => void; provider?: string }) {
+  return (
+    <label className="row integration-read-only">
+      <Checkbox checked={value} onChange={onChange} label="Read-only" />
+      <span>Read-only <span className="hint">· Plugboard never changes anything in {provider ?? "the service"}: automation steps that would
+        (creating or changing records) can't be added, and the connection refuses them</span></span>
+    </label>
+  );
+}
+
+/** What the connection's credentials may change (`writable`, read when it signed in), for providers whose credentials say. */
+function writeSummary(p: ProviderMeta | undefined, c: Connection): string | null {
+  const labels = writableLabels(p, c);
+  if (!labels || c.read_only) return null;
+  return labels.length ? `can change: ${labels.join(", ")}` : "can't change anything";
+}
+
+function WriteAccess({ provider, connection }: { provider?: ProviderMeta; connection: Connection }) {
+  const labels = writableLabels(provider, connection);
+  if (!labels || connection.read_only) return null;
+  const service = provider?.label ?? "the service";
+  return (
+    <p className="hint">
+      {labels.length
+        ? `The credentials it signed in with may change these in ${service}: ${labels.join(", ")}. Steps changing anything else can't be added.`
+        : `The credentials it signed in with can't change anything in ${service}: steps that would can't be added.`}
+      {" "}Entering other credentials checks again.
+    </p>
+  );
+}
+
+export function IntegrationsSection() {
+  const ws = useWorkspace()!;
+  const meta = useMeta();
+  const connections = useConnections(ws.id);
+  const run = useApiAction();
+  const confirm = useConfirm();
+  const [connecting, setConnecting] = useState<ProviderMeta | null>(null);
+  const [editing, setEditing] = useState<Connection | null>(null);
+  const invalidate = [["connections", ws.id]];
+  // A provider connects one account per workspace unless it says otherwise: then it leaves Available once connected
+  // (one that may connect several, Slack, stays, offering another).
+  const providers = (meta.data?.integrations ?? []).filter((p) =>
+    p.multiple_connections || !(connections.data ?? []).some((c) => c.provider === p.key));
+  const signIn = (c: Connection) => run(async () => {
+    const r = await api.post<{ authorize_url: string }>(`/connections/${c.id}/authorize`);
+    window.location.assign(r.authorize_url);
+  }, { failed: "Couldn't start signing in" });
+
+  return (
+    <SettingsSection title="Integrations"
+      description="Connect outside services. Boards can then link items to their records, and automations can act on them.">
+      <SettingsCard title="Connected">
+        {connections.error && <div className="error-text">{errorMessage(connections.error)}</div>}
+        {connections.isLoading && <Spinner />}
+        {(connections.data ?? []).map((c) => {
+          const p = providerOf(meta.data, c.provider);
+          const status = STATUS[c.status];
+          const summary = [p?.label ?? c.provider, c.account_name, holdsRecords(p) && c.last_sync_at && `synced ${timeAgo(c.last_sync_at)}`,
+            c.usable_by === "members" ? "usable by members" : "usable by admins", c.read_only && "read-only", c.webhook_registered === false && "no webhook", writeSummary(p, c)].filter(Boolean).join(" · ");
+          return (
+            <div key={c.id} className="list-row integration-row">
+              <span className="integration-icon"><ProviderIcon provider={p} size={20} /></span>
+              <div className="grow" style={{ minWidth: 0 }}>
+                <div className="row" style={{ gap: 8 }}>
+                  <span className="strong truncate">{c.name}</span>
+                  <Pill color={status.color}>{status.label}</Pill>
+                </div>
+                <div className="hint">{summary}</div>
+                {c.last_error && <div className="error-text" style={{ overflowWrap: "anywhere" }}>{c.last_error}</div>}
+              </div>
+              <div className="list-row-end">
+                {c.status === "connected" && !!p?.imports.length && (
+                  <Link className="btn ghost sm" to={`/import?from=integration:${c.id}`}><DownloadIcon /> Import</Link>
+                )}
+                {c.status === "connected" && holdsRecords(p) && (
+                  <button className="btn ghost sm" onClick={() => run(() => api.post(`/connections/${c.id}/sync`), { failed: "Couldn't sync", ok: "Sync queued", invalidate })}>
+                    <ReloadIcon /> Sync now
+                  </button>
+                )}
+                {/* Without OAuth the credentials are the sign-in: entering working ones in Settings reconnects. */}
+                {c.status !== "connected" && (p?.oauth === false
+                  ? <button className="btn sm primary" onClick={() => setEditing(c)}>Update credentials</button>
+                  : <button className="btn sm primary" onClick={() => signIn(c)}>{c.status === "pending" ? "Sign in" : "Reconnect"}</button>)}
+                <button className="btn ghost sm" onClick={() => setEditing(c)}>Settings</button>
+                <button className="btn ghost icon sm danger" aria-label={`Disconnect ${c.name}`} onClick={async () => {
+                  if (await confirm({
+                    title: `Disconnect “${c.name}”?`, confirm: "Disconnect", danger: true,
+                    description: `Its columns stay, shown as disconnected, and automations using it fail. Connecting ${c.account_name ?? "the same account"} again brings the columns back; to sign in again, use ${p?.oauth === false ? "Settings" : "Reconnect"} instead.`,
+                  })) await run(() => api.del(`/connections/${c.id}`), { failed: "Couldn't disconnect", invalidate });
+                }}><TrashIcon /></button>
+              </div>
+            </div>
+          );
+        })}
+        {connections.data && !connections.data.length && <div className="hint">Nothing connected yet.</div>}
+      </SettingsCard>
+      {connections.data && providers.length > 0 && <SettingsCard title="Available">
+        {providers.map((p) => (
+          <div key={p.key} className="list-row integration-row">
+            <span className="integration-icon"><ProviderIcon provider={p} size={20} /></span>
+            <div className="grow">
+              <div className="strong">{p.label}</div>
+              <div className="hint">{p.description}</div>
+            </div>
+            <button className="btn sm" onClick={() => setConnecting(p)}>
+              {connections.data.some((c) => c.provider === p.key) ? "Connect another" : "Connect"}
+            </button>
+          </div>
+        ))}
+      </SettingsCard>}
+      <ConnectDialog workspaceId={ws.id} provider={connecting} onClose={() => setConnecting(null)} />
+      <ConnectionSettings connection={editing} provider={providerOf(meta.data, editing?.provider)} onClose={() => setEditing(null)} />
+    </SettingsSection>
+  );
+}
+
+function ConnectDialog({ workspaceId, provider, onClose }: { workspaceId: string; provider: ProviderMeta | null; onClose: () => void }) {
+  const meta = useMeta();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [name, setName] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [usableBy, setUsableBy] = useState("admins");
+  const [readOnly, setReadOnly] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!provider) return;
+    setName(provider.label);
+    setValues(Object.fromEntries(provider.credential_fields.filter((f) => f.options?.length).map((f) => [f.key, f.options![0]])));
+    setUsableBy("admins");
+    setReadOnly(false);
+    setError(null);
+  }, [provider]);
+  const create = useMutation({
+    mutationFn: () => api.post<ConnectionCreated>(`/workspaces/${workspaceId}/connections`, {
+      provider: provider!.key, name, credentials: values, settings: { usable_by: usableBy, read_only: readOnly },
+    }),
+    onSuccess: (r) => {
+      if (r.authorize_url) return window.location.assign(r.authorize_url);
+      qc.invalidateQueries({ queryKey: ["connections", workspaceId] });
+      toast.info(`Connected ${r.connection.account_name ?? r.connection.name}`);
+      onClose();
+    },
+    onError: (e) => setError(errorMessage(e)),
+  });
+  const missing = provider?.credential_fields.some((f) => f.required && !f.after_connect && !values[f.key]?.trim());
+  return (
+    <Modal open={!!provider} onOpenChange={(o) => !o && onClose()} wide title={`Connect ${provider?.label ?? ""}`}
+      description={provider?.oauth === false ? `Plugboard checks the credentials with ${provider.label} when you connect.`
+        : `Then you'll sign in to ${provider?.label ?? "the service"} and come back here.`}
+      footer={
+        <>
+          {error && <span className="error-text" style={{ marginRight: "auto" }}>{error}</span>}
+          <button className="btn ghost" onClick={onClose}>Cancel</button>
+          <button className="btn primary" disabled={missing || create.isPending} onClick={() => create.mutate()}>
+            {provider?.oauth === false ? "Connect" : "Continue to sign in"}
+          </button>
+        </>
+      }>
+      {provider && (
+        <div className="stack">
+          <HelpText text={provider.setup_help} values={{ redirect_uri: meta.data?.oauth_redirect_uri ?? "" }} />
+          <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></Field>
+          {/* Fields marked `after_connect` (a webhook's verifier) need the connection first: its Settings ask for them. */}
+          {provider.credential_fields.filter((f) => !f.after_connect).map((f) => (
+            <CredentialInput key={f.key} setting={f} value={values[f.key] ?? ""} onChange={(v) => setValues({ ...values, [f.key]: v })} />
+          ))}
+          <Field label="Who can use it" hint="In record columns and automations. Admins always can.">
+            <Select value={usableBy} onChange={setUsableBy} options={USABLE_BY} />
+          </Field>
+          {holdsRecords(provider) && <ReadOnlyToggle value={readOnly} onChange={setReadOnly} provider={provider.label} />}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function ConnectionSettings({ connection, provider, onClose }: { connection: Connection | null; provider?: ProviderMeta; onClose: () => void }) {
+  const meta = useMeta();
+  const run = useApiAction();
+  const [name, setName] = useState("");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [usableBy, setUsableBy] = useState("admins");
+  const [poll, setPoll] = useState("5");
+  const [readOnly, setReadOnly] = useState(false);
+  useEffect(() => {
+    if (!connection) return;
+    setReadOnly(connection.read_only);
+    setName(connection.name);
+    setValues({ ...(connection.credentials ?? {}) });
+    setUsableBy(connection.usable_by);
+    setPoll(String(connection.poll_minutes ?? 5));
+  }, [connection]);
+  if (!connection) return null;
+  // The credential the service gives back for its webhooks (Intuit's verifier token, Paddle's secret key).
+  const webhookField = provider?.credential_fields.find((f) => f.after_connect && f.secret);
+  const save = async () => {
+    const r = await run(() => api.patch(`/connections/${connection.id}`, {
+      name, credentials: values, settings: { usable_by: usableBy, poll_minutes: Number(poll) || 5, read_only: readOnly },
+    }), { failed: "Couldn't save", ok: "Saved", invalidate: [["connections", connection.workspace_id]] });
+    if (r) onClose();
+  };
+  return (
+    <Modal open onOpenChange={(o) => !o && onClose()} wide title={`${connection.name} settings`}
+      footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn primary" onClick={save}>Save</button></>}>
+      <div className="stack">
+        <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        {provider?.credential_fields.map((f) => (
+          <CredentialInput key={f.key} setting={f} value={values[f.key] ?? ""} onChange={(v) => setValues({ ...values, [f.key]: v })}
+            stored={connection.secrets_set?.includes(f.key)} />
+        ))}
+        <Field label="Who can use it"><Select value={usableBy} onChange={setUsableBy} options={USABLE_BY} /></Field>
+        {/* A service without records (Slack) has nothing to read or sync: Plugboard only posts to it. */}
+        {holdsRecords(provider) && <ReadOnlyToggle value={readOnly} onChange={setReadOnly} provider={provider?.label} />}
+        <WriteAccess provider={provider} connection={connection} />
+        {holdsRecords(provider) && <Field label="Check for changes every" hint={`Changes reach boards and automations within this time${provider?.webhooks ? ", sooner with a webhook" : ""}.`}>
+          <Select value={poll} onChange={setPoll} style={{ width: 160 }}
+            options={(POLL.includes(poll) ? POLL : [...POLL, poll].sort((a, b) => Number(a) - Number(b))).map((m) => ({ value: m, label: pollLabel(m) }))} />
+        </Field>}
+        {provider?.registers_webhooks && connection.webhook_registered != null && (
+          <Field label="Webhook" hint={connection.webhook_registered
+            ? `${provider.label} calls Plugboard when its records change, so changes arrive within seconds. Disconnecting removes the webhook.`
+            : `${connection.webhook_error ?? "Not registered."} Saving tries again.`}>
+            <div><Pill color={connection.webhook_registered ? "green" : "slate"}>{connection.webhook_registered ? "Registered" : "Not registered"}</Pill></div>
+          </Field>
+        )}
+        {connection.webhook_url && !provider?.registers_webhooks && (
+          <Field label="Webhook URL" hint={`Paste it into the webhook settings in ${provider?.label ?? "the service"}${webhookField
+            ? `, then enter the ${webhookField.label.toLowerCase()} it gives you in ${webhookField.label} above` : ""}.`}>
+            <div className="row">
+              <code className="code-block grow truncate">{connection.webhook_url}</code>
+              <button className="btn icon" onClick={() => copy(connection.webhook_url!)} aria-label="Copy webhook URL"><CopyIcon /></button>
+            </div>
+          </Field>
+        )}
+        {provider && <HelpText text={provider.setup_help} values={{ redirect_uri: meta.data?.oauth_redirect_uri ?? "" }} />}
+      </div>
+    </Modal>
+  );
+}
+
+/** A credential field (`credential_fields` from /meta): secrets are never shown again, only whether one is stored. */
+function CredentialInput({ setting, value, onChange, stored }: { setting: SettingMeta; value: string; onChange: (v: string) => void; stored?: boolean }) {
+  const help = typeof setting.help === "string" ? setting.help : undefined;
+  if (setting.type === "select") {
+    const labels = (setting.labels ?? {}) as Record<string, string>;
+    return <Field label={setting.label} hint={help}><Select value={value} onChange={onChange} options={(setting.options ?? []).map((o) => ({ value: o, label: labels[o] ?? o }))} /></Field>;
+  }
+  const placeholder = stored ? "Stored (leave empty to keep it)" : typeof setting.placeholder === "string" ? setting.placeholder : undefined;
+  if (setting.type === "textarea") {
+    return (
+      <Field label={setting.label + (setting.required ? "" : " (optional)")} hint={help}>
+        <textarea className="input credential-text" rows={6} spellCheck={false} autoComplete="off" value={value}
+          placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+      </Field>
+    );
+  }
+  return (
+    <Field label={setting.label + (setting.required ? "" : " (optional)")} hint={help}>
+      <input className="input" type={setting.type === "password" ? "password" : "text"} value={value} autoComplete="off"
+        placeholder={placeholder} onChange={(e) => onChange(e.target.value)} />
+    </Field>
+  );
+}
+
+/** The few Markdown pieces providers' setup help uses: numbered steps, **bold**, *italic*, `code` and [links](https://…); `{name}`
+ *  placeholders are filled from `values`. Built as elements, never as HTML. */
+function HelpText({ text, values }: { text: string; values: Record<string, string> }) {
+  const filled = text.replace(/\{(\w+)\}/g, (m, k: string) => values[k] ?? m);
+  const steps: string[] = [];
+  for (const line of filled.split("\n")) {
+    if (/^\d+\.\s/.test(line) || !steps.length) steps.push(line.replace(/^\d+\.\s/, ""));
+    else steps[steps.length - 1] += " " + line.trim();
+  }
+  return <ol className="integration-help">{steps.map((s, i) => <li key={i}>{inline(s)}</li>)}</ol>;
+}
+
+function inline(text: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const re = /\*\*(.+?)\*\*|`(.+?)`|\[(.+?)\]\((https:\/\/[^)\s]+)\)|\*(.+?)\*/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    out.push(text.slice(last, m.index));
+    if (m[1]) out.push(<strong key={m.index}>{m[1]}</strong>);
+    else if (m[2]) out.push(<code key={m.index} className="mono">{m[2]}</code>);
+    else if (m[3]) out.push(<a key={m.index} href={m[4]} target="_blank" rel="noreferrer">{m[3]}</a>);
+    else out.push(<em key={m.index}>{m[5]}</em>);
+    last = m.index! + m[0].length;
+  }
+  out.push(text.slice(last));
+  return out.map((x, i) => <Fragment key={i}>{x}</Fragment>);
+}

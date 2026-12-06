@@ -1,0 +1,269 @@
+/** The live feed's hub (realtime.py + api/routes/realtime.py): fan-out of the messages requests and jobs publish
+ *  (`ctx.live`) to WebSocket clients.
+ *
+ *  Each client only hears about workspaces it belongs to and, within them, boards it can see. Events that can change who
+ *  sees what (`"v": 1`: a page created, deleted, moved or made private, a subitems board added, a folder's visibility
+ *  changed or it was deleted) first refresh the visibility of that workspace's clients, with one snapshot of the
+ *  workspace. A client may also subscribe to the boards it shows; it then hears row and schema events only for those, and
+ *  board events for the whole workspace. Notebook and pane events carry the page's id as their board and are filtered the
+ *  same way; clients don't subscribe to them, so they hear every notebook and pane they can see.
+ *
+ *  Sockets use the Hibernation API: the TenantDO may leave memory between events while the sockets stay open. What must
+ *  outlive that is in each socket's attachment (who it is, its session cookie, its subscription); what each client can see
+ *  is worked out again when the object wakes (`warm`, before the waking request or alarm writes anything, so "what the
+ *  client saw before" is still known when a board goes out of its sight).
+ *
+ *  The session, memberships and visibility are re-checked every minute. The original did so on a timer; a timer would
+ *  keep the object in memory, so here the check runs before the first message sent to, or taken from, a client whose
+ *  minute is up: sign-out, removal or lost access still cuts the feed before anything else is relayed. */
+import { SESSION_COOKIE_NAMES, userFromCookie } from "./api/deps";
+import type { Ctx } from "./ctx";
+import { visibleBoards, workspaceVisibility } from "./services/access";
+import { EVENT_TYPES } from "./services/events";
+
+export const REVALIDATE_SECONDS = 60;
+export const MAX_SUBSCRIPTIONS = 1000;
+/** An attachment holds 16,384 bytes at most; a subscription to more boards than this is kept in `_meta` instead. */
+const ATTACHED_SUBSCRIPTIONS = 300;
+const SUB_KEY = "live:sub:";
+
+interface Attachment {
+  id: string;
+  /** User id. */
+  u: string;
+  /** The session cookies the socket was opened with (name → value), for the re-checks. */
+  c: Record<string, string>;
+  /** Subscribed board ids; null or absent: every visible board. */
+  sub?: string[] | null;
+  /** The subscription is in `_meta` under `live:sub:<id>`. */
+  big?: boolean;
+}
+
+interface Client {
+  userId: string;
+  /** Workspace id → visible board ids. */
+  boards: Map<string, Set<string>>;
+  /** Boards the client shows; null = every visible board. */
+  subscribed: Set<string> | null;
+  checked: number;
+}
+
+/** About a page as a whole (`EventType.page`: boards, and notebooks and panes, whose id rides in the board slot): every
+ *  client that can see the page hears it, whatever it subscribed to. */
+function pageEvent(kind: string): boolean {
+  const t = EVENT_TYPES[kind];
+  return t !== undefined && t.page !== undefined && t.page !== null;
+}
+
+function hears(c: Client, wsId: unknown, boardId: unknown, boardEvent = false): boolean {
+  const boards = typeof wsId === "string" ? c.boards.get(wsId) : undefined;
+  if (!boards) return false;
+  if (boardId === null || boardId === undefined) return true;
+  const b = String(boardId);
+  return boards.has(b) && (boardEvent || c.subscribed === null || c.subscribed.has(b));
+}
+
+/** A UUID in any form Python's `uuid.UUID` takes, as its canonical text; null if it isn't one. */
+function canonicalUuid(x: unknown): string | null {
+  const hex = String(x).replace(/^urn:uuid:/i, "").replace(/^\{|\}$/g, "").replaceAll("-", "").toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(hex)) return null;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/** Board ids from `{"subscribe": [ids]}`; null (every visible board) for `null` or too many; false if not one. */
+export function subscription(msg: string): Set<string> | null | false {
+  let data: unknown;
+  try {
+    data = JSON.parse(msg);
+  } catch {
+    return false;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data) || !("subscribe" in data)) return false;
+  const list = (data as { subscribe: unknown }).subscribe;
+  if (!Array.isArray(list) || list.length > MAX_SUBSCRIPTIONS) return null;
+  const out = new Set<string>();
+  for (const x of list) {
+    const id = canonicalUuid(x);
+    if (id) out.add(id);
+  }
+  return out;
+}
+
+export class Hub {
+  private readonly clients = new Map<WebSocket, Client>();
+  private swept = false;
+
+  constructor(private readonly state: DurableObjectState, private readonly makeCtx: () => Ctx) {
+    // Keep-alive pings are answered without waking the object.
+    state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  /** (session cookies, workspace → visible board ids) for a request's cookies, or null if they hold no valid session. */
+  static authorize(ctx: Ctx, cookies: Record<string, string>): { userId: string; cookies: Record<string, string>; boards: Map<string, Set<string>> } | null {
+    const kept = Object.fromEntries(SESSION_COOKIE_NAMES.filter((n) => cookies[n]).map((n) => [n, cookies[n]]));
+    const user = userFromCookie(ctx, kept);
+    return user ? { userId: user.id, cookies: kept, boards: visibleBoards(ctx, user.id) } : null;
+  }
+
+  /** Take a new socket for an authorized session; returns the client's end. */
+  accept(auth: { userId: string; cookies: Record<string, string>; boards: Map<string, Set<string>> }): WebSocket {
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    this.state.acceptWebSocket(server, [auth.userId.slice(0, 256)]);
+    server.serializeAttachment({ id: crypto.randomUUID(), u: auth.userId, c: auth.cookies, sub: null } satisfies Attachment);
+    this.clients.set(server, { userId: auth.userId, boards: auth.boards, subscribed: null, checked: Date.now() });
+    return client;
+  }
+
+  /** Know every open socket's client again after the object was out of memory. Call before a request or alarm writes. */
+  warm(): void {
+    const sockets = this.state.getWebSockets();
+    if (!this.swept) {
+      this.swept = true;
+      this.sweep(sockets);
+    }
+    if (sockets.every((ws) => this.clients.has(ws))) return;
+    const ctx = this.makeCtx();
+    for (const ws of sockets) if (!this.clients.has(ws)) this.restore(ctx, ws);
+  }
+
+  /** Subscriptions kept in `_meta` whose sockets are gone (closed while the object was down). */
+  private sweep(sockets: WebSocket[]): void {
+    const ctx = this.makeCtx();
+    const kept = ctx.db.raw<{ key: string }>("SELECT key FROM _meta WHERE key LIKE ?", `${SUB_KEY}%`);
+    if (!kept.length) return;
+    const open = new Set(sockets.map((ws) => (ws.deserializeAttachment() as Attachment | null)?.id));
+    for (const { key } of kept) if (!open.has(key.slice(SUB_KEY.length))) ctx.db.run("DELETE FROM _meta WHERE key = ?", key);
+  }
+
+  private restore(ctx: Ctx, ws: WebSocket): Client | null {
+    const a = ws.deserializeAttachment() as Attachment | null;
+    const auth = a ? Hub.authorize(ctx, a.c) : null;
+    if (!a || !auth || auth.userId !== a.u) {
+      this.drop(ws, 4401);
+      return null;
+    }
+    const sub = a.big ? ctx.db.meta<string[]>(SUB_KEY + a.id) ?? null : a.sub ?? null;
+    const client: Client = { userId: a.u, boards: auth.boards, subscribed: sub ? new Set(sub) : null, checked: Date.now() };
+    this.clients.set(ws, client);
+    return client;
+  }
+
+  /** Re-check a client whose minute is up; false (and the socket is closed) if its session is no longer valid. */
+  private current(ctx: Ctx, ws: WebSocket, client: Client): boolean {
+    if (Date.now() - client.checked < REVALIDATE_SECONDS * 1000) return true;
+    const a = ws.deserializeAttachment() as Attachment | null;
+    const auth = a ? Hub.authorize(ctx, a.c) : null;
+    if (!auth || auth.userId !== client.userId) {
+      this.drop(ws, 4401);
+      return false;
+    }
+    client.boards = auth.boards;
+    client.checked = Date.now();
+    return true;
+  }
+
+  private send(ws: WebSocket, payload: string): void {
+    try {
+      ws.send(payload);
+    } catch {
+      this.remove(ws);
+    }
+  }
+
+  private drop(ws: WebSocket, code: number): void {
+    this.remove(ws);
+    try {
+      ws.close(code);
+    } catch {
+      // already closed
+    }
+  }
+
+  /** Forget a socket (it closed or failed). */
+  remove(ws: WebSocket): void {
+    this.clients.delete(ws);
+    let a: Attachment | null = null;
+    try {
+      a = ws.deserializeAttachment() as Attachment | null;
+    } catch {
+      // nothing attached
+    }
+    if (a?.big) this.makeCtx().db.run("DELETE FROM _meta WHERE key = ?", SUB_KEY + a.id);
+  }
+
+  /** Narrow row events to these boards. Only filters: visibility still decides what the client hears. */
+  private subscribe(ctx: Ctx, ws: WebSocket, client: Client, boardIds: Set<string> | null): void {
+    client.subscribed = boardIds;
+    const a = ws.deserializeAttachment() as Attachment;
+    const list = boardIds ? [...boardIds] : null;
+    const big = list !== null && list.length > ATTACHED_SUBSCRIPTIONS;
+    if (big) ctx.db.setMeta(SUB_KEY + a.id, list);
+    else if (a.big) ctx.db.run("DELETE FROM _meta WHERE key = ?", SUB_KEY + a.id);
+    ws.serializeAttachment({ id: a.id, u: a.u, c: a.c, sub: big ? null : list, big } satisfies Attachment);
+  }
+
+  /** A message from a client: `ping`, or `{"subscribe": [board ids] | null}`. Anything else is ignored. */
+  message(ws: WebSocket, msg: string | ArrayBuffer): void {
+    this.warm();
+    const ctx = this.makeCtx();
+    const client = this.clients.get(ws) ?? this.restore(ctx, ws);
+    if (!client || !this.current(ctx, ws, client)) return;
+    if (typeof msg !== "string") return;
+    if (msg === "ping") {
+      this.send(ws, "pong");
+      return;
+    }
+    const ids = subscription(msg);
+    if (ids !== false) this.subscribe(ctx, ws, client, ids);
+  }
+
+  /** Send the messages of a finished request or job, in order, each to the clients that may hear it. */
+  broadcast(messages: readonly Record<string, unknown>[]): void {
+    if (!messages.length) return;
+    this.warm();
+    if (!this.clients.size) return;
+    const ctx = this.makeCtx();
+    // What each client saw in the workspaces whose visibility these messages may change, before any re-check.
+    const refreshing = new Set(messages.filter((m) => !m.to && m.v && typeof m.w === "string").map((m) => m.w as string));
+    const before = new Map<string, Map<WebSocket, Set<string>>>();
+    for (const wsId of refreshing) {
+      const seen = new Map<WebSocket, Set<string>>();
+      for (const [ws, c] of this.clients) if (c.boards.has(wsId)) seen.set(ws, new Set(c.boards.get(wsId)));
+      before.set(wsId, seen);
+    }
+    for (const [ws, c] of [...this.clients]) this.current(ctx, ws, c);
+    const refreshed = new Set<string>();
+
+    for (const msg of messages) {
+      const payload = JSON.stringify(msg);
+      if (msg.to) {
+        for (const [ws, c] of [...this.clients]) if (c.userId === msg.to) this.send(ws, payload);
+        continue;
+      }
+      const wsId = msg.w, boardId = msg.b, kind = String(msg.t ?? "");
+      if (!msg.v || typeof wsId !== "string") {
+        for (const [ws, c] of [...this.clients]) if (hears(c, wsId, boardId, pageEvent(kind))) this.send(ws, payload);
+        continue;
+      }
+      const seen = before.get(wsId)!;
+      if (!refreshed.has(wsId)) {
+        refreshed.add(wsId);
+        const fresh = workspaceVisibility(ctx, wsId);
+        for (const ws of seen.keys()) {
+          const c = this.clients.get(ws);
+          if (!c) continue;
+          // Only this workspace changes; one the user has left drops out.
+          const now = fresh.get(c.userId);
+          if (now) c.boards.set(wsId, now);
+          else c.boards.delete(wsId);
+        }
+      }
+      for (const [ws, was] of seen) {
+        const c = this.clients.get(ws);
+        // Also tell clients that just lost sight of the board, so it leaves their sidebar.
+        if (c && ((typeof boardId === "string" && was.has(boardId)) || hears(c, wsId, boardId, true))) this.send(ws, payload);
+      }
+    }
+  }
+}

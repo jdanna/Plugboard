@@ -1,0 +1,14 @@
+# Docker build context (Dockerfile): the source, never local state, secrets or installed packages.
+.git
+**/node_modules
+**/.wrangler
+web/dist
+**/*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+.cloudflare*.env
+dev/local.env
+coverage

@@ -1,0 +1,4 @@
+{
+  "about": "The named color palette: PALETTE in backend/app/fields/select.py and COLORS in frontend/src/lib/util.ts, in this order (new options cycle through it).",
+  "palette": ["teal", "blue", "violet", "pink", "red", "orange", "amber", "lime", "green", "cyan", "slate"]
+}

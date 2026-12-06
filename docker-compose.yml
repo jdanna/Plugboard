@@ -1,0 +1,67 @@
+# Plugboard, self-hosted (INSTALL.md): one server, run by Cloudflare's workerd on this machine.
+#   ./scripts/setup.sh      # generate .env with secrets (once)
+#   docker compose up -d    # then open http://localhost:8080
+name: plugboard
+
+x-app-env: &app-env
+  PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+  TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-}
+  SETUP_TOKEN: ${SETUP_TOKEN:-}
+  SECRETS_KEY: ${SECRETS_KEY:?run scripts/setup.sh}
+  MAIL_FROM: ${MAIL_FROM:-Plugboard <plugboard@localhost>}
+  SMTP_RELAY_URL: http://mailer:8025
+  SMTP_HOST: ${SMTP_HOST:-}
+  MAILER_TOKEN: ${MAILER_TOKEN:?run scripts/setup.sh}
+  GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+  GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  QUICKBOOKS_CLIENT_ID: ${QUICKBOOKS_CLIENT_ID:-}
+  QUICKBOOKS_CLIENT_SECRET: ${QUICKBOOKS_CLIENT_SECRET:-}
+  DROPBOX_CLIENT_ID: ${DROPBOX_CLIENT_ID:-}
+  DROPBOX_CLIENT_SECRET: ${DROPBOX_CLIENT_SECRET:-}
+  GDRIVE_CLIENT_ID: ${GDRIVE_CLIENT_ID:-}
+  GDRIVE_CLIENT_SECRET: ${GDRIVE_CLIENT_SECRET:-}
+
+services:
+  # The app: API, sign-in, jobs, live feed and the web app. Its database, files and settings are in the plugboard-data
+  # volume (docker/entrypoint.sh).
+  app:
+    image: plugboard-app:latest
+    build: .
+    restart: unless-stopped
+    environment: *app-env
+    volumes:
+      - plugboard-data:/data
+
+  # Sends the app's email through your SMTP server (docker/mailer). Without SMTP_HOST, email is off.
+  mailer:
+    image: plugboard-mailer:latest
+    build: ./docker/mailer
+    restart: unless-stopped
+    environment:
+      MAILER_TOKEN: ${MAILER_TOKEN:?run scripts/setup.sh}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+
+  # Caddy: the address people use. A domain in SITE_ADDRESS gets HTTPS (docker/Caddyfile).
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+      - "${HTTPS_PORT:-8443}:443"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      app: { condition: service_healthy }
+
+volumes:
+  plugboard-data:
+  caddy-data:

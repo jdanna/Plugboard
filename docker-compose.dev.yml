@@ -1,0 +1,58 @@
+# Self-hosted development stack with live reload and seeded accounts, layered over docker-compose.yml.
+# Use scripts/dev.sh (up | down | reset | logs | ps); it passes dev/dev.env and both files.
+#   http://localhost:5173 — sign in as dev@plugboard.local / plugboard-dev (also alex@, sam@, priya@)
+#   http://localhost:8025 — Mailpit: every email the stack sends
+# Its own project name, so it never touches the containers or volumes of a real `docker compose up`.
+# `npm run dev` (MODE=dev, the hosted service's behavior) is the other way to work on the app; this stack runs
+# MODE=selfhost, so it exercises what a self-hosted server does.
+name: plugboard-dev
+
+services:
+  # The repository itself, mounted: wrangler rebuilds the Worker when app/src changes. Packages live in volumes (Linux
+  # builds), reinstalled when package-lock.json changes (docker/entrypoint.sh --dev).
+  app:
+    image: plugboard-dev-app:latest
+    command: ["--dev"]
+    environment:
+      DEV_SEED: "true"
+    volumes:
+      - .:/app
+      - dev-node-modules:/app/node_modules
+      - dev-app-node-modules:/app/app/node_modules
+
+  # The built web app behind Caddy isn't used in development; Vite serves it with hot reload instead.
+  web:
+    profiles: ["prod"]
+
+  vite:
+    image: node:22-bookworm-slim
+    working_dir: /app/web
+    environment:
+      VITE_API_PROXY: http://app:8787
+      VITE_AUTH_PROXY: http://app:8787
+      PLUGBOARD_EDITION: selfhost
+    command:
+      - sh
+      - -c
+      - |
+        lock=$$(md5sum package-lock.json | cut -d' ' -f1)
+        if [ "$$(cat node_modules/.lock-hash 2>/dev/null)" != "$$lock" ]; then
+          npm ci --no-audit --no-fund --legacy-peer-deps && echo "$$lock" > node_modules/.lock-hash
+        fi
+        exec npm run dev -- --host 0.0.0.0 --port 5173 --strictPort
+    volumes:
+      - .:/app
+      - dev-web-node-modules:/app/web/node_modules
+    ports: ["${DEV_PORT:-5173}:5173"]
+    depends_on:
+      app: { condition: service_healthy }
+
+  # Catches the stack's email (SMTP_HOST=mailpit in dev/dev.env); read it at http://localhost:8025.
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["${MAILPIT_PORT:-8025}:8025"]
+
+volumes:
+  dev-node-modules:
+  dev-app-node-modules:
+  dev-web-node-modules:

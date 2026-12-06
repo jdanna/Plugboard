@@ -1,0 +1,247 @@
+/** Field (column) lifecycle (services/fields.py). Behavior is delegated to FieldType classes. */
+import type { Ctx } from "../ctx";
+import { ids, nowIso, uuid } from "../db/sql";
+import {
+  type ConfigContext, FieldConfigError, type FieldType, FieldValueError, type WriteContext, fieldType, registeredTypes, typeClass,
+} from "../fields";
+import { isBlank } from "../formula/values";
+import type { Board, Field, Row } from "../models";
+import { ROW_COLUMNS } from "../models";
+import type { Actor } from "./actor";
+import { getBoard } from "./access";
+import { Invalid, NotFound } from "./errors";
+import { FIELD_CREATED, FIELD_DELETED, FIELD_UPDATED, publishBoardEvent } from "./events";
+import { DataGraph } from "./graph";
+import { hooks } from "./hooks";
+import { nextPosition } from "./positions";
+
+const TYPE_CHANGE_BATCH = 1000;
+
+/** The boards' columns in display order. */
+export function boardFields(ctx: Ctx, ...boardIds: string[]): Field[] {
+  return ctx.db.all<Field>("field", "SELECT * FROM field WHERE board_id IN (SELECT value FROM json_each(?)) ORDER BY position, created_at", ids(boardIds));
+}
+
+export interface FieldOpts {
+  isPrimary?: boolean;
+  position?: number | null;
+  width?: number | null;
+  description?: string | null;
+  emit?: boolean;
+  fitWidth?: boolean;
+  header?: string;
+  icon?: string | null;
+}
+
+export interface FieldChanges {
+  name?: string | null;
+  config?: Record<string, unknown> | null;
+  type?: string | null;
+  width?: number | null;
+  position?: number | null;
+  description?: string | null;
+  fit_width?: boolean | null;
+  header?: string | null;
+  icon?: string | null;
+}
+
+export class FieldService {
+  constructor(readonly ctx: Ctx, readonly actor: Actor) {}
+
+  private checkName(name: string, siblings: Field[], exclude?: string): string {
+    name = (name || "").trim();
+    if (!name) throw new Invalid("Column name is required");
+    if (name.includes("{") || name.includes("}")) throw new Invalid("Column names cannot contain braces");
+    if (name.startsWith("$")) throw new Invalid("Column names cannot start with $");
+    if (siblings.some((f) => f.name.trim().toLowerCase() === name.toLowerCase() && f.id !== exclude)) {
+      throw new Invalid(`A column named '${name}' already exists`);
+    }
+    return name.slice(0, 200);
+  }
+
+  private configCtx(board: Board, boardFields: Field[], existing?: Field | null): ConfigContext {
+    return { ctx: this.ctx, board, boardFields, existing: existing ?? null, actor: this.actor };
+  }
+
+  create(board: Board, name: string, type: string, config: Record<string, unknown> | null = null, opts: FieldOpts = {}): Field {
+    const cls = typeClass(type);
+    if (!cls) throw new Invalid(`Unknown column type '${type}'`);
+    const siblings = boardFields(this.ctx, board.id);
+    name = this.checkName(name, siblings);
+    const position = opts.position ?? nextPosition(this.ctx, "field", "board_id = ?", board.id);
+    const now = nowIso();
+    const f: Field = {
+      id: uuid(), board_id: board.id, name, type, position, is_primary: Boolean(opts.isPrimary),
+      width: opts.width || (opts.isPrimary ? 280 : 180), description: opts.description ?? null, config: {},
+      fit_width: Boolean(opts.fitWidth), header: opts.header ?? "both", icon: opts.icon || null, created_at: now, updated_at: now,
+    };
+    const c = this.configCtx(board, [...siblings, f]);
+    try {
+      f.config = cls.prepareConfig(config ?? {}, c);
+    } catch (e) {
+      if (e instanceof FieldConfigError) throw new Invalid(e.message);
+      throw e;
+    }
+    this.ctx.db.insert("field", f);
+    // A type may set config while it sets itself up (a connection's mirror column id).
+    fieldType(f).onCreated(c);
+    this.ctx.db.update("field", { config: f.config }, "id = ?", f.id);
+    if (opts.emit ?? true) {
+      publishBoardEvent(this.ctx, board, FIELD_CREATED, this.actor, { field_id: f.id });
+      const inverse = c.createdInverse;
+      if (inverse) {
+        const target = getBoard(this.ctx, inverse.board_id);
+        if (target) publishBoardEvent(this.ctx, target, FIELD_CREATED, this.actor, { field_id: inverse.id });
+      }
+    }
+    return f;
+  }
+
+  update(f: Field, changes: FieldChanges): Field {
+    const board = getBoard(this.ctx, f.board_id)!;
+    const siblings = boardFields(this.ctx, board.id);
+    if (changes.name !== null && changes.name !== undefined) {
+      const newName = this.checkName(changes.name, siblings, f.id);
+      if (newName.toLowerCase() !== f.name.trim().toLowerCase()) hooks.storeNamed(this.ctx, board.workspace_id, f.name);
+      f.name = newName;
+    }
+    if (changes.width !== null && changes.width !== undefined) f.width = Math.max(60, Math.min(800, Math.trunc(Number(changes.width))));
+    if (changes.fit_width !== null && changes.fit_width !== undefined) f.fit_width = changes.fit_width;
+    if (changes.header !== null && changes.header !== undefined) f.header = changes.header;
+    if (changes.icon !== null && changes.icon !== undefined) f.icon = changes.icon || null;
+    if (changes.position !== null && changes.position !== undefined) f.position = Number(changes.position);
+    if (changes.description !== null && changes.description !== undefined) f.description = changes.description;
+    if (changes.type && changes.type !== f.type) {
+      this.changeType(board, f, changes.type, changes.config ?? {}, siblings);
+    } else if (changes.config !== null && changes.config !== undefined) {
+      const old = { ...(f.config ?? {}) };
+      const c = this.configCtx(board, siblings, f);
+      try {
+        f.config = typeClass(f.type)!.prepareConfig({ ...old, ...changes.config }, c);
+      } catch (e) {
+        if (e instanceof FieldConfigError) throw new Invalid(e.message);
+        throw e;
+      }
+      this.save(f);
+      fieldType(f).onUpdated(old, c);
+    }
+    this.save(f);
+    publishBoardEvent(this.ctx, board, FIELD_UPDATED, this.actor, { field_id: f.id });
+    for (const tid of fieldType(f).linkedBoardIds()) {
+      const target = getBoard(this.ctx, tid);
+      if (target && target.id !== board.id) publishBoardEvent(this.ctx, target, FIELD_UPDATED, this.actor, { field_id: f.id });
+    }
+    return f;
+  }
+
+  private save(f: Field): void {
+    const { id, board_id: _b, created_at: _c, ...rest } = f;
+    this.ctx.db.update("field", { ...rest, updated_at: nowIso() }, "id = ?", id);
+  }
+
+  private changeType(board: Board, f: Field, newType: string, config: Record<string, unknown>, siblings: Field[]): void {
+    const newCls = typeClass(newType);
+    if (!newCls) throw new Invalid(`Unknown column type '${newType}'`);
+    const oldType = fieldType(f);
+    const locked = [oldType.cls, newCls].find((t) => t.typeLocked);
+    if (locked) throw new Invalid(`${locked.label} columns cannot change type; create a new column instead`);
+    if (f.is_primary && !newCls.canBePrimary) throw new Invalid(`The primary column cannot be a ${newCls.label}`);
+    const oldField: Field = { ...f, config: { ...(f.config ?? {}) } };
+    config = newCls.carryConfig(oldType.cls, { ...(f.config ?? {}) }, config ?? {});
+    let newConfig: Record<string, unknown>;
+    try {
+      newConfig = newCls.prepareConfig(config, this.configCtx(board, siblings, null));
+    } catch (e) {
+      if (e instanceof FieldConfigError) throw new Invalid(e.message);
+      throw e;
+    }
+    // Only rows holding a value change (trashed ones too: they may come back), a batch at a time: read the old value
+    // through the old type, convert it with the new one (which may add select options to the new config).
+    const convert = oldType.convertible && newCls.convertible;
+    if (!convert) oldType.onValuesDropped(this.ctx);
+    const newField: Field = { ...f, type: newType, config: newConfig };
+    const nt = fieldType(newField);
+    const storedTitle = f.is_primary && !nt.computed;
+    const rowIds = this.ctx.db.raw<{ id: string }>(
+      `SELECT id FROM "row" WHERE board_id = ? AND json_type(data, '$."' || ? || '"') IS NOT NULL ORDER BY id`, board.id, f.id).map((r) => r.id);
+    for (let i = 0; i < rowIds.length; i += TYPE_CHANGE_BATCH) {
+      const rows = this.ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS} FROM "row" WHERE id IN (SELECT value FROM json_each(?))`, ids(rowIds.slice(i, i + TYPE_CHANGE_BATCH)));
+      const g = new DataGraph(this.ctx);
+      g.load(rows, [f.id]);
+      const w: WriteContext = { ctx: this.ctx, graph: g, workspaceId: board.workspace_id, actorUserId: this.actor.user_id, sideEffects: [], actor: this.actor };
+      for (const r of rows) {
+        const v = convert ? convertValue(g, w, r, oldField, nt) : null;
+        const data = { ...(r.data ?? {}) };
+        if (isBlank(v)) delete data[f.id];
+        else data[f.id] = v;
+        const patch: Record<string, unknown> = { data };
+        if (f.is_primary) patch.title = storedTitle && typeof v === "string" ? v : null;
+        this.ctx.db.update("row", patch, "id = ?", r.id);
+      }
+    }
+    f.type = newType;
+    f.config = newField.config;
+  }
+
+  delete(f: Field): void {
+    if (f.is_primary) throw new Invalid("The primary column cannot be deleted");
+    const board = getBoard(this.ctx, f.board_id)!;
+    const siblings = boardFields(this.ctx, board.id);
+    const t = fieldType(f);
+    t.onDeleted(this.configCtx(board, siblings, f));
+    t.onValuesDropped(this.ctx);
+    this.ctx.db.run(`UPDATE "row" SET data = json_remove(data, '$."' || ? || '"') WHERE board_id = ? AND json_type(data, '$."' || ? || '"') IS NOT NULL`,
+      f.id, board.id, f.id);
+    this.ctx.db.run("DELETE FROM field WHERE id = ?", f.id);
+    publishBoardEvent(this.ctx, board, FIELD_DELETED, this.actor, { field_id: f.id });
+  }
+
+  get(fieldId: string): Field {
+    const f = this.ctx.db.get<Field>("field", fieldId);
+    if (!f) throw new NotFound("Column not found");
+    return f;
+  }
+
+  reorder(board: Board, orderedIds: string[]): void {
+    const fields = new Map(boardFields(this.ctx, board.id).map((f) => [f.id, f]));
+    orderedIds.forEach((fid, i) => {
+      if (fields.has(fid)) this.ctx.db.update("field", { position: i + 1 }, "id = ?", fid);
+    });
+    publishBoardEvent(this.ctx, board, FIELD_UPDATED, this.actor);
+  }
+}
+
+/** The row's value for `oldField`, converted through text (or a list) into the new type; null when it doesn't fit. */
+function convertValue(g: DataGraph, w: WriteContext, r: Row, oldField: Field, nt: FieldType): unknown {
+  let raw: unknown;
+  try {
+    raw = g.formulaValue(r, oldField);
+  } catch {
+    return null;
+  }
+  if (isBlank(raw)) return null;
+  try {
+    return nt.coerce(nt.fromText(raw), w);
+  } catch (e) {
+    if (e instanceof FieldValueError || e instanceof RangeError || e instanceof TypeError) return null;
+    throw e;
+  }
+}
+
+export function serializeField(f: Field, boardFieldList: Field[]): Record<string, unknown> {
+  let config: unknown = f.config;
+  let summary: unknown = { ops: ["none"], default: "none", numeric: null };
+  try {
+    const t = fieldType(f);
+    config = t.presentConfig(boardFieldList);
+    summary = t.summary();
+  } catch (e) {
+    if (!(e instanceof FieldConfigError)) throw e;
+  }
+  return {
+    id: f.id, board_id: f.board_id, name: f.name, type: f.type, config, description: f.description, position: f.position,
+    width: f.width, is_primary: f.is_primary, fit_width: Boolean(f.fit_width), header: f.header || "both", icon: f.icon, summary,
+  };
+}
+
+export { registeredTypes };

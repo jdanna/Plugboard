@@ -1,0 +1,3 @@
+# Cloudflare compresses responses itself; the build's precompressed copies are not uploaded.
+*.br
+*.gz

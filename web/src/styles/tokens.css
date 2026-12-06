@@ -1,0 +1,91 @@
+/* ─── Design tokens ─────────────────────────────────────────────────────
+   Dark-first palette: deep navy-black base,
+   layered surfaces, hairline borders and a muted teal accent with pastel option colors. */
+:root {
+  --font-ui: "Hanken Grotesk Variable", "Hanken Grotesk", system-ui, sans-serif;
+  --font-display: "Bricolage Grotesque Variable", "Bricolage Grotesque", var(--font-ui);
+
+  --bg: #080810;
+  --surface: #0f0f1a;
+  --surface-2: #14141f;
+  --surface-3: #1b1b2a;
+  --surface-raised: #171724;
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text: #e2e8f0;
+  --muted: #94a3b8;
+  --subtle: #5b6577;
+
+  --accent: #65b3a1;
+  --accent-dim: #519e8c;
+  --accent-rgb: 101, 179, 161;
+  --accent-ink: #0b1d18;
+  --danger: #d17a75;
+  --warning: #d0ad62;
+  --success: #6db086;
+  /* Ink on solid label fills (pills, status cells, avatars); label colors stay pastel so it stays readable. */
+  --on-fill: #0b0b14;
+  --on-danger: #1a0505;
+  --overlay: rgba(4, 4, 10, 0.6);
+  --switch-thumb: #ffffff;
+  --shadow-rgb: 0, 0, 0;
+
+  --shadow-pop: 0 18px 60px rgba(var(--shadow-rgb), 0.55), 0 0 0 1px var(--border-strong);
+  --shadow-card: 0 20px 60px rgba(var(--shadow-rgb), 0.35);
+  --glow: radial-gradient(ellipse, rgba(var(--accent-rgb), 0.08) 0%, transparent 70%);
+
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --row-h: 38px;
+  --sidebar-w: 264px;
+
+  /* Option colors (pills): background alpha + readable foreground */
+  /* Muted pastels: low saturation, mid lightness, so solid pills keep dark ink readable. */
+  --c-teal: 108, 183, 165;
+  --c-blue: 121, 158, 205;
+  --c-violet: 159, 142, 204;
+  --c-pink: 206, 141, 173;
+  --c-red: 209, 122, 117;
+  --c-orange: 210, 148, 106;
+  --c-amber: 208, 173, 98;
+  --c-lime: 153, 181, 105;
+  --c-green: 109, 176, 134;
+  --c-cyan: 98, 173, 188;
+  --c-slate: 139, 149, 167;
+
+  /* Chart series (widgets/ChartWidget.tsx): the color scheme's own palette, in the order that keeps neighbors furthest
+     apart for color-blind readers across the built-in schemes (checked with each scheme's labels, July 2026 method). */
+  --chart-1: rgb(var(--c-blue)); --chart-2: rgb(var(--c-red)); --chart-3: rgb(var(--c-cyan)); --chart-4: rgb(var(--c-orange));
+  --chart-5: rgb(var(--c-violet)); --chart-6: rgb(var(--c-amber)); --chart-7: rgb(var(--c-pink)); --chart-8: rgb(var(--c-lime));
+
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f6f6f9;
+  --surface: #ffffff;
+  --surface-2: #f1f1f6;
+  --surface-3: #e8e8f0;
+  --surface-raised: #ffffff;
+  --border: rgba(15, 15, 40, 0.09);
+  --border-strong: rgba(15, 15, 40, 0.18);
+  --text: #12131c;
+  --muted: #535a6b;
+  --subtle: #8a91a1;
+  --accent: #347969;
+  --accent-dim: #2b695b;
+  --accent-rgb: 52, 121, 105;
+  --danger: #b4554f;
+  --warning: #a8843a;
+  --success: #3f8a5c;
+  --accent-ink: #ffffff;
+  --on-fill: #0b0b14;
+  --on-danger: #ffffff;
+  --overlay: rgba(20, 20, 40, 0.25);
+  --switch-thumb: #ffffff;
+  --shadow-rgb: 20, 20, 50;
+  --shadow-pop: 0 18px 50px rgba(var(--shadow-rgb), 0.16), 0 0 0 1px var(--border-strong);
+  --shadow-card: 0 14px 40px rgba(var(--shadow-rgb), 0.08);
+  color-scheme: light;
+}

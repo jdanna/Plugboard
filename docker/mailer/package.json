@@ -1,0 +1,8 @@
+{
+  "name": "plugboard-mailer",
+  "private": true,
+  "description": "Self-hosted Plugboard: hands the app's email to an SMTP server (docker-compose.yml `mailer`).",
+  "type": "module",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "nodemailer": "^7.0.0" }
+}
