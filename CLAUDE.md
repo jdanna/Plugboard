@@ -62,11 +62,16 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 - First account: `POST /__setup/owner` (Bearer `SETUP_TOKEN`, only while there is no user), called by
   `scripts/create-owner.sh` inside the container. Caddy answers 404 for `/__setup/*` and `/__backup/*`.
 - There are no public sign-ups. Accounts come from the owner setup, invites and Settings → Users.
-- Backups: destinations are a list in `_meta.backup_destinations` (secrets sealed with `SECRETS_KEY`). `runner.ts` writes a
+- Backups: destinations (`s3.ts`, `sftp.ts`; `encrypt.ts` seals the objects when the owner gives a passphrase) are a list in
+  `_meta.backup_destinations` (secrets sealed with `SECRETS_KEY`). `runner.ts` writes a
   full export with every table, copies it to each destination that is on, and removes what `settings.ts` `keep` no
   longer keeps. The pass `selfhost_backup` gives `due`. `server.ts` restores the whole server: `readDump` awaits,
   `applyDump` replaces the database in one transaction. A new `_meta` key that belongs to the server and not to its data
   must go into `keepMeta` there.
+- `workspace.ts` restores one workspace from the snapshot's tables. A row belongs to a workspace when a chain of
+  `ON DELETE CASCADE` references leads to it: give a new table that hangs off a workspace such a reference.
+- A Durable Object refuses `PRAGMA foreign_key_check` and any statement that names a runtime table (`_cf_…`). The Node
+  tests do not show this: try such SQL under `wrangler dev`.
 - A new table that holds a board's content must go into `boardExport` (`backups/export.ts`) and into `backups/restore.ts`.
 
 ## Rules for code in `app/`

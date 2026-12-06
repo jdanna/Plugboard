@@ -32,6 +32,8 @@ export interface WritableStore extends ObjectStore {
   /** A large object, written in parts of the same size (the last aside), each at least 5 MiB. */
   upload(key: string, contentType?: string): Promise<{ part(data: Uint8Array): Promise<void>; finish(): Promise<void>; abort(): Promise<void> }>;
   delete(keys: string[]): Promise<void>;
+  /** Ends a connection the store holds (SFTP). */
+  close?(): void | Promise<void>;
 }
 
 export function s3Store(config: S3Config, secrets: S3Secrets, fetcher: typeof fetch = fetch): WritableStore {

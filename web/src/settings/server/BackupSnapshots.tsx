@@ -3,13 +3,14 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { openRestoreBoard } from "../../backups/restoreRequest";
 import { useSnapshotBoards } from "../../backups/snapshots";
-import { Field, Pill, Select, Spinner, SwitchRow } from "../../components/ui/primitives";
+import { Field, Pill, Segmented, Select, Spinner, SwitchRow } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/api";
 import { useApiAction } from "../../lib/hooks";
 import type { BackupDestination, BackupOverview, BackupSnapshot, BackupWorkspace } from "../../lib/types";
 import { formatBytes, formatDate } from "../../lib/util";
 import { SettingsCard } from "../Section";
 import { BACKUPS_KEY, PasswordDialog, snapshotsKey, TAGS } from "./backupShared";
+import { useInstanceWorkspaces } from "./shared";
 
 const TAG_COLORS: Record<string, string> = { nightly: "blue", manual: "violet", restore: "orange" };
 
@@ -36,7 +37,7 @@ export function SnapshotsCard({ overview }: { overview: BackupOverview }) {
   };
   return (
     <SettingsCard title="Snapshots"
-      description="Every snapshot holds the whole server. Open one to restore a board from it (in place, or as a copy beside the board), or to restore the whole server."
+      description="Every snapshot holds the whole server. Open one to restore a board or a workspace from it (in place, or as a copy), or to restore the whole server."
       actions={<>
         {dests.length > 1 && (
           <Select value={dest.id} onChange={(v) => { setChosen(v); setOpen(null); }} className="select-wide" ariaLabel="Destination"
@@ -93,6 +94,7 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
   });
   const [open, setOpen] = useState<string | null>(null);
   const [server, setServer] = useState(false);
+  const [restoring, setRestoring] = useState<BackupWorkspace | null>(null);
   const m = snap.manifest ?? manifest.data?.manifest;
   const workspaces = (m?.workspaces ?? []) as BackupWorkspace[];
   return (
@@ -110,7 +112,10 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
                 {w.files ? ` · ${plural(w.files, "file")} (${formatBytes(w.file_bytes)})` : ""}
               </div>
             </div>
-            {dest.enabled && <button className="btn sm" aria-expanded={open === w.id} onClick={() => setOpen(open === w.id ? null : w.id)}>Boards</button>}
+            <div className="list-row-end">
+              {dest.enabled && <button className="btn sm" aria-expanded={open === w.id} onClick={() => setOpen(open === w.id ? null : w.id)}>Boards</button>}
+              {!!m?.database && <button className="btn sm" onClick={() => setRestoring(w)}>Restore the workspace…</button>}
+            </div>
           </div>
           {open === w.id && <WorkspaceBoards workspaceId={w.id} snapshotId={snap.id} />}
         </div>
@@ -123,7 +128,46 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
         </div>
       )}
       {server && <RestoreServer dest={dest} snap={snap} onClose={() => setServer(false)} />}
+      {restoring && <RestoreWorkspace dest={dest} snap={snap} workspace={restoring} onClose={() => setRestoring(null)} />}
     </div>
+  );
+}
+
+function RestoreWorkspace({ dest, snap, workspace, onClose }: { dest: BackupDestination; snap: BackupSnapshot; workspace: BackupWorkspace; onClose: () => void }) {
+  const live = useInstanceWorkspaces();
+  const exists = live.data ? live.data.some((w) => w.id === workspace.id) : true;
+  const [mode, setMode] = useState<"replace" | "copy">("copy");
+  const [name, setName] = useState("");
+  const [backupFirst, setBackupFirst] = useState(dest.enabled);
+  const when = formatDate(snap.time, true);
+  return (
+    <PasswordDialog wide title={`Restore “${workspace.name}”`} confirm={mode === "copy" ? "Restore as a copy" : exists ? "Replace the workspace" : "Bring it back"}
+      danger={mode === "replace" && exists} ok="Restore started: it shows under History" onClose={onClose}
+      onSubmit={(password) => api.post("/instance/backups/restore/workspace", {
+        password, destination_id: dest.id, snapshot_id: snap.id, workspace_id: workspace.id, mode,
+        name: mode === "copy" ? name.trim() || null : null, backup_first: mode === "replace" && exists && backupFirst,
+      })}>
+      <Segmented label="How" value={mode} onChange={setMode}
+        options={[{ value: "copy", label: "As a copy" }, { value: "replace", label: exists ? "In place" : "Bring it back" }]} />
+      {mode === "copy" ? (
+        <>
+          <p className="muted">A new workspace with everything “{workspace.name}” had on {when}, beside {exists ? "the current one, which stays as it is" : "the others"}.
+            You are made its admin. Its automations and outgoing webhooks start off. Public links, forms' inbound hooks, API keys, invites
+            and connections to other services are not copied.</p>
+          <Field label="Name" hint="Optional.">
+            <input className="input" value={name} placeholder={`${workspace.name} (restored ${formatDate(snap.time)})`} onChange={(e) => setName(e.target.value)} />
+          </Field>
+        </>
+      ) : exists ? (
+        <>
+          <p className="muted">Everything in “{workspace.name}” goes back to how it was on {when}: its pages, items, comments, file records, members and
+            settings. Whatever was done in it since is lost. Other workspaces are not touched.</p>
+          <SwitchRow checked={backupFirst} onChange={setBackupFirst} label="Back up first" hint="A snapshot of the server as it is now: the way back from this restore." />
+        </>
+      ) : (
+        <p className="muted">“{workspace.name}” is not on this server any more. It comes back as it was on {when}, with the same addresses.</p>
+      )}
+    </PasswordDialog>
   );
 }
 

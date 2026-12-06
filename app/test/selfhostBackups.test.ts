@@ -7,6 +7,10 @@ import { JOB_HANDLERS } from "../src/jobs";
 import { createDestination, destination, destinationSources, testDestination } from "../src/selfhost/backups/destinations";
 import { SNAPSHOT_JOB, queueSnapshot } from "../src/selfhost/backups/runner";
 import { applyDump, readDump } from "../src/selfhost/backups/server";
+import { applyWorkspace as applyWorkspaceRaw } from "../src/selfhost/backups/workspace";
+import { CHUNK, encryptedStore, plainSize } from "../src/selfhost/backups/encrypt";
+import { s3Store } from "../src/selfhost/backups/s3";
+import { actor } from "../src/services/actor";
 import { dataTables } from "../src/backups/tables";
 import { DEFAULTS, due, keep, localParts, merge, nextRun, zonedInstant } from "../src/selfhost/backups/settings";
 import { type FakeBucket, bucket } from "./bucket";
@@ -286,5 +290,168 @@ describe("a restore of the whole server", () => {
     await expect(readDump(plain)).rejects.toThrow(/holds no database/);
     const newer = { json: async () => ({ schema_version: 9999, tables: [], sequences: [], meta: {} }) } as never;
     await expect(readDump(newer)).rejects.toThrow(/newer version/);
+  });
+});
+
+describe("encrypted snapshots", () => {
+  const base = () => s3Store({ endpoint: "https://s3.example.com", bucket: "backups" }, { access_key_id: "a", secret_access_key: "b" });
+
+  it("seal every object, and read any range of one back", async () => {
+    const { s3 } = world();
+    const store = encryptedStore(base(), "correct horse battery");
+    const plain = new Uint8Array(3 * CHUNK + 1234).map((_, i) => (i * 31 + (i >> 8)) & 255);
+    const up = await store.upload("manual/x/a.tar");
+    await up.part(plain.subarray(0, 2 * CHUNK));
+    await up.part(plain.subarray(2 * CHUNK));
+    await up.finish();
+    await store.put("manual/x/a.tar.index.json", JSON.stringify({ hello: "world" }));
+
+    const sealed = s3.objects.get("manual/x/a.tar")!;
+    expect(plainSize(sealed.length)).toBe(plain.length);
+    // Nothing of the content is there in the clear.
+    expect(new TextDecoder().decode(s3.objects.get("manual/x/a.tar.index.json")!)).not.toContain("hello");
+    expect(JSON.parse(new TextDecoder().decode(s3.objects.get("plugboard-key.json")!))).toMatchObject({ v: 1, rounds: 100000 });
+
+    expect((await store.list("manual/")).map((o) => [o.key, o.size])).toEqual([["manual/x/a.tar", plain.length], ["manual/x/a.tar.index.json", 17]]);
+    expect(await store.json("manual/x/a.tar.index.json")).toEqual({ hello: "world" });
+    expect(await store.json("manual/x/none.json")).toBeNull();
+    for (const [offset, length] of [[0, 10], [CHUNK - 5, 10], [CHUNK, CHUNK], [2 * CHUNK + 100, CHUNK + 1134], [0, plain.length], [plain.length - 1, 1]]) {
+      expect([...(await store.range("manual/x/a.tar", offset, length))]).toEqual([...plain.subarray(offset, offset + length)]);
+    }
+
+    // Another server with the same passphrase reads it; a wrong passphrase is refused; a changed byte is noticed.
+    expect(await encryptedStore(base(), "correct horse battery").json("manual/x/a.tar.index.json")).toEqual({ hello: "world" });
+    await expect(encryptedStore(base(), "wrong passphrase!").list("manual/")).rejects.toThrow(/passphrase is not the one/);
+    sealed[32 + CHUNK + 16 + 8] ^= 1;
+    await expect(encryptedStore(base(), "correct horse battery").range("manual/x/a.tar", CHUNK, 10)).rejects.toThrow(/damaged/);
+  });
+
+  it("are written by a snapshot to a destination with a passphrase, and a board is read back", async () => {
+    const { w, s3 } = world();
+    const d = await createDestination(ctx, { name: "Sealed", kind: "s3", config: { endpoint: "https://s3.example.com", bucket: "backups" },
+      secrets: { access_key_id: "a", secret_access_key: "b", passphrase: "correct horse battery" } });
+    expect((await snapshot()).status).toBe("done");
+    const tar = [...s3.objects.keys()].find((k) => k.endsWith(".tar"))!;
+    expect(new TextDecoder().decode(s3.objects.get(tar)!.subarray(0, 6))).toBe("PBENC1");
+    expect(new TextDecoder("latin1").decode(s3.objects.get(tar)!)).not.toContain("manifest.json");
+    const sources = destinationSources(ctx, destination(ctx, d.id));
+    const listed = (await Promise.all(sources.map((x) => x.list()))).flat()[0];
+    const archive = (await sources.find((x) => x.name === listed.source)!.open(listed.id.split(".")[1]))!;
+    expect((await readBoard(archive, w.ws, w.main.id)).main.items.length).toBeGreaterThan(0);
+    expect((await readDump(archive)).info.tables.length).toBeGreaterThan(10);
+  });
+
+  it("refuse a short passphrase, and a storage that holds plain snapshots", async () => {
+    const { s3 } = world();
+    await expect(createDestination(ctx, { name: "X", kind: "s3", config: { endpoint: "https://s3.example.com", bucket: "backups" },
+      secrets: { access_key_id: "a", secret_access_key: "b", passphrase: "short" } })).rejects.toThrow(/12 characters/);
+    s3.objects.set("nightly/20200101T020000-0000abcd/plugboard.tar", new Uint8Array(4));
+    await expect(encryptedStore(base(), "correct horse battery").list("nightly/")).rejects.toThrow(/not encrypted/);
+  });
+});
+
+describe("a workspace restored from a snapshot", () => {
+  const tables = () => dataTables(db).filter((t) => !["session", "job", "seq", "row_dirty", "board_dirty"].includes(t));
+  /** Every table's rows as text, in an order that does not depend on when a row was written. */
+  const everything = () => Object.fromEntries(tables().map((t) => [t, db.raw(`SELECT * FROM "${t}"`).map((r) => JSON.stringify(r)).sort().join("\n")]));
+  const me = (w: { users: string[] }) => actor({ type: "user", user_id: w.users[0], label: "Ana" });
+  /** The restore in a transaction, as the Durable Object runs it (the test database has none of its own). */
+  const applyWorkspace: typeof applyWorkspaceRaw = (...args) => {
+    db.run("BEGIN");
+    try {
+      const r = applyWorkspaceRaw(...args);
+      db.run("COMMIT");
+      return r;
+    } catch (e) {
+      db.run("ROLLBACK");
+      throw e;
+    }
+  };
+
+  async function taken(d: { id: string }) {
+    expect((await snapshot()).status).toBe("done");
+    const sources = destinationSources(ctx, destination(ctx, d.id));
+    const listed = (await Promise.all(sources.map((x) => x.list()))).flat()[0];
+    return readDump((await sources.find((x) => x.name === listed.source)!.open(listed.id.split(".")[1]))!);
+  }
+
+  it("in place: everything of the workspace is as it was, and another workspace is not touched", async () => {
+    const { w } = world();
+    db.run("PRAGMA foreign_keys = ON");
+    const d = await add();
+    // A second workspace with a board and an item, made before the snapshot and changed after it.
+    db.insert("workspace", { id: "0b000000-0000-4000-8000-000000000001", name: "Other", created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z" });
+    db.insert("board", { ...db.get<Record<string, unknown>>("board", w.clients.id)!, id: "0b000000-0000-4000-8000-000000000002", workspace_id: "0b000000-0000-4000-8000-000000000001", name: "Theirs" });
+    const before = everything();
+    const dump = await taken(d);
+
+    db.run("UPDATE board SET name = 'Changed' WHERE id = ?", w.main.id);
+    db.run('DELETE FROM "row" WHERE board_id = ?', w.clients.id);
+    db.run("DELETE FROM board WHERE id = ?", w.sub.id);
+    db.run("UPDATE board SET name = 'Theirs, renamed' WHERE id = '0b000000-0000-4000-8000-000000000002'");
+    const r = applyWorkspace(ctx, me(w), dump, w.ws, "replace");
+
+    expect(r).toMatchObject({ workspace_id: w.ws, copy: false, dropped: 0 });
+    const after = everything();
+    expect(db.value("SELECT name FROM board WHERE id = '0b000000-0000-4000-8000-000000000002'")).toBe("Theirs, renamed");
+    db.run("UPDATE board SET name = 'Theirs' WHERE id = '0b000000-0000-4000-8000-000000000002'");
+    for (const t of tables()) {
+      // Numbered logs get new numbers; everything else is the same text.
+      if (["row_activity", "automation_run", "webhook_delivery", "external_record", "board"].includes(t)) continue;
+      expect(after[t], t).toBe(before[t]);
+    }
+    expect(db.value("SELECT COUNT(*) FROM board")).toBe(before.board.split("\n").length);
+    expect(db.raw("PRAGMA foreign_key_check")).toEqual([]);
+    db.run("PRAGMA foreign_keys = OFF");
+  });
+
+  it("in place: a reference to an account that is gone is emptied, and its membership is left out", async () => {
+    const { w } = world();
+    db.run("PRAGMA foreign_keys = ON");
+    const d = await add();
+    const dump = await taken(d);
+    const gone = w.users[1];
+    const members = db.value<number>("SELECT COUNT(*) FROM workspace_member WHERE workspace_id = ?", w.ws)!;
+    db.run('DELETE FROM "user" WHERE id = ?', gone);
+    const r = applyWorkspace(ctx, me(w), dump, w.ws, "replace");
+    expect(r.dropped).toBeGreaterThan(0);
+    expect(db.value("SELECT COUNT(*) FROM workspace_member WHERE workspace_id = ?", w.ws)).toBe(members - 1);
+    expect(db.value('SELECT COUNT(*) FROM "row" WHERE created_by = ?', gone)).toBe(0);
+    expect(db.raw("PRAGMA foreign_key_check")).toEqual([]);
+    db.run("PRAGMA foreign_keys = OFF");
+  });
+
+  it("as a copy: a new workspace with new ids and the same content, links inside it kept, and the first one as it is", async () => {
+    const { w } = world();
+    db.run("PRAGMA foreign_keys = ON");
+    const d = await add();
+    db.insert("public_link", { id: "0c000000-0000-4000-8000-000000000001", workspace_id: w.ws, board_id: w.main.id, kind: "board", token: "tok-1", created_by: w.users[0], created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z" });
+    const before = everything();
+    const count = (ws: string, sql: string) => db.value<number>(sql, ws)!;
+    const ROWS = 'SELECT COUNT(*) FROM "row" r JOIN board b ON b.id = r.board_id WHERE b.workspace_id = ?';
+    const LINKS = 'SELECT COUNT(*) FROM row_link l JOIN "row" r ON r.id = l.source_row_id JOIN "row" t ON t.id = l.target_row_id JOIN board b ON b.id = r.board_id JOIN board tb ON tb.id = t.board_id WHERE b.workspace_id = ? AND tb.workspace_id = b.workspace_id';
+    const dump = await taken(d);
+    const r = applyWorkspace(ctx, me(w), dump, w.ws, "copy", { name: "Second" });
+
+    expect(r).toMatchObject({ copy: true, name: "Second" });
+    expect(r.workspace_id).not.toBe(w.ws);
+    expect(count(r.workspace_id, ROWS)).toBe(count(w.ws, ROWS));
+    expect(count(r.workspace_id, LINKS)).toBe(count(w.ws, LINKS));
+    expect(count(r.workspace_id, LINKS)).toBeGreaterThan(0);
+    expect(count(r.workspace_id, "SELECT COUNT(*) FROM field f JOIN board b ON b.id = f.board_id WHERE b.workspace_id = ?")).toBe(count(w.ws, "SELECT COUNT(*) FROM field f JOIN board b ON b.id = f.board_id WHERE b.workspace_id = ?"));
+    // Values are keyed by column id: the copy's items carry the copy's column ids.
+    const row = db.raw<{ data: string; board_id: string }>('SELECT r.data, r.board_id FROM "row" r JOIN board b ON b.id = r.board_id WHERE b.workspace_id = ? AND r.data != \'{}\' LIMIT 1', r.workspace_id)[0];
+    const own = new Set(db.raw<{ id: string }>("SELECT id FROM field WHERE board_id = ?", row.board_id).map((f) => f.id));
+    expect(Object.keys(JSON.parse(row.data)).every((k) => own.has(k))).toBe(true);
+    // One of a kind stays out; the restorer is the copy's admin; item numbers are new.
+    expect(db.value("SELECT COUNT(*) FROM public_link WHERE workspace_id = ?", r.workspace_id)).toBe(0);
+    expect(db.value("SELECT role FROM workspace_member WHERE workspace_id = ? AND user_id = ?", r.workspace_id, w.users[0])).toBe("admin");
+    expect(db.value('SELECT COUNT(*) FROM (SELECT number FROM "row" GROUP BY number HAVING COUNT(*) > 1)')).toBe(0);
+    expect(db.raw("PRAGMA foreign_key_check")).toEqual([]);
+    // The first workspace did not change.
+    db.run("DELETE FROM workspace WHERE id = ?", r.workspace_id);
+    const after = everything();
+    for (const t of tables()) expect(after[t], t).toBe(before[t]);
+    db.run("PRAGMA foreign_keys = OFF");
   });
 });

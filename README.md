@@ -165,8 +165,9 @@ Owners run the server, admins manage a workspace, members edit and viewers read.
 One Docker volume (`plugboard-data`) holds the database, the uploaded files and the settings. Nothing goes to a service
 that you did not connect.
 
-The server backs itself up to S3-compatible storage that you add (Amazon S3, Cloudflare R2, Backblaze B2, MinIO): a
-snapshot every night, kept by day, week and month. From any snapshot, restore one board (as a copy or in place) or the
+The server backs itself up to storage that you add: S3-compatible storage (Amazon S3, Cloudflare R2, Backblaze B2,
+MinIO) or a folder over SFTP. It writes a snapshot every night, keeps snapshots by day, week and month, and encrypts
+them when you give a passphrase. From any snapshot, restore one board, one workspace (as a copy or in place) or the
 whole server. [INSTALL.md](INSTALL.md) has the steps.
 
 **Also:** any page as your home, your own sidebar order, private pages and folders, per-board and per-view access, trash,

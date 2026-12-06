@@ -111,8 +111,15 @@ Database changes apply on their own when the server starts using the new version
 
 The server backs itself up to storage that you add. Open Settings → Backups as an owner.
 
-1. Select "Add destination". Give the address, the bucket and the keys of an S3-compatible storage service
-   (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO). Use a bucket that holds nothing else, away from this server.
+1. Select "Add destination". There are two kinds:
+   - S3-compatible storage (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO): give the address, the bucket and
+     the keys. Use a bucket that holds nothing else.
+   - SFTP: a folder on another machine that you reach over SSH. Give the host, the user name, and a password or a
+     private key. The server remembers the host's key at the first connection.
+
+   Give an encryption passphrase (12 characters or more) to encrypt the snapshots before they leave the server.
+   You cannot change the passphrase later. Without the passphrase, nobody can read the snapshots: keep it in a
+   safe place that is not this server.
 2. Select "Test". The server writes a small object, reads it and deletes it.
 3. Set "Back up every night" to on, and set the time and the time zone.
 4. Select "Back up now" to make the first snapshot.
@@ -121,8 +128,10 @@ A snapshot is one archive of the whole server: every table of the database, ever
 (when "Include files" is on). After each snapshot the server removes the old ones. It keeps the newest snapshot of
 each of the last 7 days, 4 weeks and 12 months (you can change these counts).
 
-- A snapshot is not encrypted. It holds password hashes and sealed credentials. Use a private bucket, and turn on the
-  encryption of the storage service.
+- A snapshot holds password hashes and sealed credentials. Without a passphrase it is stored as it is: then use a
+  private bucket or folder.
+- With a passphrase, each object is encrypted with AES-256-GCM. The key comes from the passphrase (PBKDF2). The file
+  `plugboard-key.json` at the destination holds the salt, not the key. Do not delete it.
 - The server holds a snapshot's database in memory when it makes and restores one.
 - Owners get an email when a backup fails (when email is set up).
 
@@ -134,6 +143,16 @@ board as it is.
 
 A snapshot without files cannot bring back a file that was deleted for good. The server deletes a file that no item
 has used for longer than the file retention (Settings → Retention).
+
+### Restore a workspace
+
+An owner opens a snapshot on the Backups page and selects "Restore the workspace…".
+
+- "In place": everything in the workspace goes back to the time of the snapshot. Other workspaces do not change.
+- "As a copy": a new workspace with new ids. Its automations and webhooks start off. Public links, inbound hooks,
+  API keys, invites and connections to other services are not copied.
+
+A reference to an account that was deleted after the snapshot is emptied, or its row is left out.
 
 ### Restore the whole server
 
@@ -147,7 +166,8 @@ makes a snapshot of its current state.
 1. Install Plugboard on the new machine with the same `SECRETS_KEY` as the old server. Without that key, the
    credentials of integrations cannot be read, and you must connect the integrations again.
 2. Create the first account (`scripts/create-owner.sh`).
-3. Add the same storage as a destination. The Backups page lists the snapshots that are there.
+3. Add the same storage as a destination, with the same passphrase if the snapshots are encrypted. The Backups page
+   lists the snapshots that are there.
 4. Restore the whole server from a snapshot. Sign in with an account of the old server.
 
 Keep `.env` (it holds `SECRETS_KEY`) in a safe place that is not this server.

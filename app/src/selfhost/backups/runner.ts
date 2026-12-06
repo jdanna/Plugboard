@@ -128,8 +128,9 @@ export async function takeSnapshot(ctx: Ctx, tag: Tag, wanted: string[] | null, 
     const index = await (await ctx.env.FILES.get(r2Key(ctx, out.key + INDEX_SUFFIX)))?.text();
     result = { snapshot: name.replace(/\/$/, ""), size: out.bytes, include_files: s.include_files, workspaces: (out.manifest.workspaces as unknown[]).length };
     for (const d of targets) {
+      let store: WritableStore | null = null;
       try {
-        const store = await storeOf(ctx, d);
+        store = await storeOf(ctx, d);
         const to = `${tag}/${name}${out.filename}`;
         await copyOut(ctx, out.key, out.bytes, store, to, (pct) => say(`Copying to ${d.name}: ${pct}`));
         // The index goes last, as in the files bucket: an archive without one is still whole.
@@ -142,6 +143,8 @@ export async function takeSnapshot(ctx: Ctx, tag: Tag, wanted: string[] | null, 
         failures[d.name] = message;
         outcome[d.id] = { name: d.name, ok: false, error: message };
         patchDestination(ctx, d.id, { last_error: message });
+      } finally {
+        await Promise.resolve(store?.close?.()).catch(() => undefined);
       }
     }
   } catch (e) {

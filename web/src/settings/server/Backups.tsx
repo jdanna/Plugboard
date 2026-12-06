@@ -25,7 +25,7 @@ export function BackupsSection() {
   const backingUp = d?.runs.some((r) => r.kind === "backup" && active(r));
   return (
     <SettingsSection title="Backups"
-      description="A snapshot of the whole server, its data and files, written every night to storage you add, away from this server. Restore a board or the whole server from any snapshot."
+      description="A snapshot of the whole server, its data and files, written every night to storage you add, away from this server. Restore a board, a workspace or the whole server from any snapshot."
       actions={
         <button className="btn sm primary" disabled={!d?.destinations.some((x) => x.enabled) || backingUp}
           onClick={() => run(() => api.post("/instance/backups/run"), { failed: "Couldn't start a backup", ok: "Backup started", invalidate: [BACKUPS_KEY] })}>
@@ -85,7 +85,7 @@ function DestinationsCard({ overview: d }: { overview: BackupOverview }) {
   const [editing, setEditing] = useState<BackupDestination | "new" | null>(null);
   return (
     <SettingsCard title="Destinations"
-      description="Each night's snapshot goes to every destination that is on. Keep at least one away from this server. Snapshots are stored as they are, not encrypted: use a bucket that only you can read."
+      description="Each night's snapshot goes to every destination that is on. Keep at least one away from this server. Give a destination a passphrase to encrypt its snapshots; without one they are stored as they are."
       actions={<button className="btn sm" onClick={() => setEditing("new")}><PlusIcon /> Add destination</button>}>
       {!d.destinations.length && <p className="hint">No destinations yet.</p>}
       {d.destinations.map((x) => <DestinationRow key={x.id} dest={x} kinds={d.kinds} onEdit={() => setEditing(x)} />)}
@@ -118,7 +118,7 @@ function DestinationRow({ dest, kinds, onEdit }: { dest: BackupDestination; kind
       <div className="grow stack tight">
         <div className="row">
           <span className="strong">{dest.name}</span>
-          <span className="hint">{kind?.label ?? dest.kind}</span>
+          <span className="hint">{kind?.label ?? dest.kind}{(dest as BackupDestination & { encrypted?: boolean }).encrypted ? " · encrypted" : " · not encrypted"}</span>
         </div>
         <div className="mono hint backup-repo">{dest.repository}</div>
         {dest.last_error ? <div className="error-text backup-repo">{dest.last_error}</div>
@@ -191,11 +191,17 @@ function DestinationDialog({ dest, kinds, onClose }: { dest: BackupDestination |
           </Field>
         )}
         <Field label="Name"><input className="input" value={name} placeholder={kind?.label} onChange={(e) => setName(e.target.value)} /></Field>
-        {kind?.fields.map((f) => f.secret ? (
-          <Field key={f.key} label={f.label} hint={f.help || undefined}>
-            <input className="input" type="password" autoComplete="off" value={secrets[f.key] ?? ""}
-              placeholder={dest?.secrets_set.includes(f.key) ? "Saved: type to replace it" : f.placeholder}
-              onChange={(e) => setSecrets({ ...secrets, [f.key]: e.target.value })} />
+        {kind?.fields.filter((f) => !(dest && f.key === "passphrase")).map((f) => f.secret ? (
+          <Field key={f.key} label={f.label + (f.required ? "" : " (optional)")} hint={f.help || undefined}>
+            {(f.type as string) === "textarea" ? (
+              <textarea className="input mono" rows={4} autoComplete="off" spellCheck={false} value={secrets[f.key] ?? ""}
+                placeholder={dest?.secrets_set.includes(f.key) ? "Saved: paste another to replace it" : "-----BEGIN OPENSSH PRIVATE KEY-----"}
+                onChange={(e) => setSecrets({ ...secrets, [f.key]: e.target.value })} />
+            ) : (
+              <input className="input" type="password" autoComplete="new-password" value={secrets[f.key] ?? ""}
+                placeholder={dest?.secrets_set.includes(f.key) ? "Saved: type to replace it" : f.placeholder}
+                onChange={(e) => setSecrets({ ...secrets, [f.key]: e.target.value })} />
+            )}
           </Field>
         ) : (
           <Field key={f.key} label={f.label + (f.required ? "" : " (optional)")} hint={f.help || undefined}>
@@ -369,6 +375,7 @@ function RunOutcome({ run: r }: { run: BackupRun }) {
     else failed.push(`${o.name}: ${o.error ?? "failed"}`);
   }
   if (r.kind === "restore_board" && res.name) parts.unshift(res.copy ? `Copied as “${res.name}”` : `Restored “${res.name}”`);
+  if (r.kind === "restore_workspace" && res.dropped) parts.push(`${count(res.dropped, "reference")} to things that are gone left out`);
   if (r.kind === "restore_workspace" && res.name) parts.unshift(res.copy ? `Copied as “${res.name}”` : `Restored “${res.name}”`);
   if (r.kind === "restore_server" && res.workspaces != null) parts.unshift(`${count(res.workspaces, "workspace")}, ${count(res.files_restored ?? 0, "file")} put back${res.files_missing ? `, ${count(res.files_missing, "file")} not in the snapshot` : ""}`);
   if (r.kind === "download" && res.size) parts.push(formatBytes(Number(res.size)) + (res.expired ? ", deleted since" : ""));

@@ -1,5 +1,6 @@
 /** Where a self-hosted server keeps its snapshots: storage the admin adds on the Backups page (backups/destinations.py of
- *  the original, without restic). Destinations are a list in `_meta` (`backup_destinations`); their secret fields are
+ *  the original, without restic): S3-compatible storage (s3.ts) or a folder over SFTP (sftp.ts), with the snapshots
+ *  encrypted when the owner gives a passphrase (encrypt.ts). Destinations are a list in `_meta` (`backup_destinations`); their secret fields are
  *  sealed with SECRETS_KEY (integrations/crypto.ts). Sealing is async: do it outside `ctx.db.tx`.
  *
  *  A destination holds archives in three folders, by what made them: `nightly/`, `manual/`, `restore/`. */
@@ -8,7 +9,9 @@ import type { Ctx } from "../../ctx";
 import { nowIso, uuid } from "../../db/sql";
 import { seal, unseal } from "../../integrations/crypto";
 import { Conflict, Invalid, NotFound } from "../../services/errors";
+import { encryptedStore } from "./encrypt";
 import { type WritableStore, s3Store } from "./s3";
+import { sftpStore } from "./sftp";
 
 interface FieldSpec {
   key: string;
@@ -17,10 +20,13 @@ interface FieldSpec {
   required: boolean;
   placeholder: string;
   help: string;
-  type: "text" | "number";
+  type: "text" | "number" | "textarea";
 }
 
 const f = (key: string, label: string, o: Partial<FieldSpec> = {}): FieldSpec => ({ key, label, secret: false, required: true, placeholder: "", help: "", type: "text", ...o });
+
+const PASSPHRASE = f("passphrase", "Encryption passphrase", { secret: true, required: false,
+  help: "Optional. Snapshots are encrypted with it before they leave this server. Keep it somewhere safe: without it the snapshots cannot be read, and it cannot be changed later." });
 
 /** The kinds of destination, and the form the page builds for each. */
 export const KINDS: { key: string; label: string; help: string; fields: FieldSpec[] }[] = [
@@ -33,6 +39,20 @@ export const KINDS: { key: string; label: string; help: string; fields: FieldSpe
       f("region", "Region", { required: false, placeholder: "auto", help: "Needed by Amazon S3; most others accept “auto”." }),
       f("access_key_id", "Access key ID", { secret: true }),
       f("secret_access_key", "Secret access key", { secret: true }),
+      PASSPHRASE,
+    ] },
+  { key: "sftp", label: "SFTP (a host you reach over SSH)",
+    help: "A folder on another machine, written over SFTP. Give a password or a private key. The host's key is remembered the first time Plugboard reaches it.",
+    fields: [
+      f("host", "Host", { placeholder: "backup.example.com" }),
+      f("port", "Port", { required: false, placeholder: "22" }),
+      f("username", "User name"),
+      f("path", "Folder", { required: false, placeholder: "plugboard-backups", help: "Absolute, or under the account's home folder." }),
+      f("host_key", "Host key fingerprint", { required: false, placeholder: "SHA256:…", help: "Filled in at the first connection. Clear it when the host was rebuilt." }),
+      f("password", "Password", { secret: true, required: false }),
+      f("private_key", "Private key", { secret: true, required: false, type: "textarea", help: "The whole file (OpenSSH or PEM), in place of a password." }),
+      f("key_passphrase", "Private key's passphrase", { secret: true, required: false }),
+      PASSPHRASE,
     ] },
 ];
 
@@ -101,6 +121,8 @@ function clean(kind: string, config: Record<string, unknown>, secrets: Record<st
     }
     if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password || url.search) errors.endpoint = "Give an address such as https://s3.example.com";
   }
+  if (kind === "sftp" && !existing && !out.secrets.password && !out.secrets.private_key) errors.password = "Enter a password or a private key";
+  if (out.secrets.passphrase && out.secrets.passphrase.length < 12) errors.passphrase = "Use at least 12 characters";
   if (Object.keys(errors).length) throw new Invalid(Object.values(errors)[0], { details: { fields: errors } });
   return out;
 }
@@ -124,6 +146,8 @@ export async function updateDestination(ctx: Ctx, id: string, input: { name?: st
   if (input.config || input.secrets) {
     const old = await unseal(ctx, current.secrets);
     const c = clean(current.kind, { ...current.config, ...(input.config ?? {}) }, input.secrets ?? {}, true);
+    // The snapshots there are sealed with the first passphrase, or with none.
+    if (c.secrets.passphrase && c.secrets.passphrase !== old.passphrase) throw new Invalid("The encryption passphrase cannot be changed. Add another destination with the new one", { details: { fields: { passphrase: "It cannot be changed" } } });
     const secrets = { ...old, ...c.secrets };
     patch.config = c.config;
     patch.secrets = await seal(ctx, secrets);
@@ -143,8 +167,13 @@ export function removeDestination(ctx: Ctx, id: string, busy: boolean): void {
 
 export async function storeOf(ctx: Ctx, d: Destination): Promise<WritableStore> {
   const secrets = await unseal(ctx, d.secrets);
-  if (d.kind === "s3") return s3Store(d.config as never, secrets as never);
-  throw new Invalid("Unknown kind of destination");
+  let base: WritableStore;
+  if (d.kind === "s3") base = s3Store(d.config as never, secrets as never);
+  else if (d.kind === "sftp") {
+    // The host's key, pinned at the first connection.
+    base = sftpStore(d.config as never, secrets as never, (seen) => patchDestination(ctx, d.id, { config: { ...destination(ctx, d.id).config, host_key: seen } }));
+  } else throw new Invalid("Unknown kind of destination");
+  return secrets.passphrase ? encryptedStore(base, String(secrets.passphrase)) : base;
 }
 
 /** Write a small object, read it back and delete it. The result is kept on the destination. */
@@ -158,6 +187,7 @@ export async function testDestination(ctx: Ctx, id: string): Promise<{ ok: boole
     const back = new TextDecoder().decode(await store.range(key, 0, 9));
     if (back !== "Plugboard") error = "What was written did not read back the same";
     await store.delete([key]);
+    await store.close?.();
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
   }
@@ -168,8 +198,9 @@ export async function testDestination(ctx: Ctx, id: string): Promise<{ ok: boole
 /** The `BackupDestination` shape of shared-cases/openapi.json. */
 export function destinationOut(d: Destination): Record<string, unknown> {
   const c = d.config;
-  return { id: d.id, name: d.name, kind: d.kind, config: d.config, enabled: d.enabled, secrets_set: d.secrets_set,
-    repository: d.kind === "s3" ? `${c.endpoint?.replace(/\/+$/, "")}/${c.bucket}${c.path ? `/${c.path.replace(/^\/+|\/+$/g, "")}` : ""}` : "",
+  return { id: d.id, name: d.name, kind: d.kind, config: d.config, enabled: d.enabled, secrets_set: d.secrets_set, encrypted: d.secrets_set.includes("passphrase"),
+    repository: d.kind === "s3" ? `${c.endpoint?.replace(/\/+$/, "")}/${c.bucket}${c.path ? `/${c.path.replace(/^\/+|\/+$/g, "")}` : ""}`
+      : `sftp://${c.username}@${c.host}${c.port && c.port !== "22" ? `:${c.port}` : ""}/${c.path || "plugboard-backups"}`,
     initialized: d.last_ok_at !== null, existing: false, public_key: null, host_key_fingerprints: [], last_ok_at: d.last_ok_at, last_error: d.last_error,
     created_at: d.created_at, snapshots: d.snapshots };
 }
