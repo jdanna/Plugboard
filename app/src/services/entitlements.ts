@@ -15,6 +15,19 @@ export interface Lifecycle {
   updated_at: string;
 }
 
+/** An OAuth app of the platform, as a customer sees it (the hosted service). It holds no secret: the platform keeps the
+ *  client secret and makes the token calls (src/edition.ts `oauthApps`). */
+export interface PublicApp {
+  client_id: string;
+  /** The platform's fixed callback address for this provider. */
+  redirect_uri: string;
+  /** QuickBooks only. */
+  environment?: "sandbox" | "production";
+  /** Google Drive: the project number and the browser API key of the file picker. */
+  app_id?: string;
+  api_key?: string;
+}
+
 export interface Entitlements {
   plan: string;
   seats: number;
@@ -23,6 +36,8 @@ export interface Entitlements {
   api_requests_per_minute: number;
   features: Record<string, boolean>;
   flags: Record<string, unknown>;
+  /** The platform's OAuth apps this customer may use, by provider key. Absent or empty: none. */
+  apps?: Partial<Record<string, PublicApp>>;
   updated_at: string;
 }
 

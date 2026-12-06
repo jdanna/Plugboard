@@ -12,9 +12,11 @@
  *  (uploads) and `ReadableStream`s (downloads): a Worker has no file objects. HMACs come from WebCrypto, so
  *  `verifyWebhook` may return a promise. */
 import type { Ctx } from "../ctx";
+import { edition } from "../edition";
 import { DateTime, toDate } from "../formula/values";
 import type { Env } from "../env";
 import type { IntegrationConnection } from "../models";
+import type { PublicApp } from "../services/entitlements";
 import { Invalid } from "../services/errors";
 import type { Api, ApiResponse } from "./http";
 
@@ -23,7 +25,13 @@ export const FIELD_TYPES = ["text", "number", "money", "bytes", "date", "bool", 
 /** Fields that can name items (imports, `record_item` steps). */
 export const NAME_KINDS = ["text", "email", "url"];
 /** Connection settings Plugboard keeps beside a provider's plain credentials: no credential may use them. */
-export const RESERVED_SETTINGS = ["usable_by", "poll_minutes", "read_only", "writable", "webhook_error", "webhook"];
+export const RESERVED_SETTINGS = ["usable_by", "poll_minutes", "read_only", "writable", "webhook_error", "webhook", "app", "limited"];
+
+/** Whether the connection uses the server's OAuth app (`settings.app`, set when it is made: src/edition.ts `oauthApps`).
+ *  It has no client id and no client secret of its own: the server makes its token calls. */
+export function usesPlatformApp(conn: Pick<IntegrationConnection, "settings">): boolean {
+  return (conn.settings ?? {}).app === "platform";
+}
 /** Every entity's events; `EntitySpec.events` adds named transitions ("paid", "overdue"…). */
 export const BASE_EVENTS: Record<string, string> = { created: "Created", updated: "Changed", deleted: "Deleted" };
 
@@ -110,8 +118,9 @@ export class EntitySpec {
   }
 }
 
-/** `folder`: records in one folder of the service, for file records. */
-export const IMPORT_FILTERS = ["statuses", "since", "active", "folder"];
+/** `folder`: records in one folder of the service, for file records. `ids`: only the records the person chose in the
+ *  service's own picker (`Provider.pickerConfig`), read by id. */
+export const IMPORT_FILTERS = ["statuses", "since", "active", "folder", "ids"];
 
 /** Subitems an import can add: records of `entity` whose field `parentField` holds the parent record's id. */
 export interface ImportChild {
@@ -225,6 +234,10 @@ export interface OAuth2 {
   accountParam?: string | null;
 }
 
+/** What the service's own file picker needs in the browser (Google's: the project number, the browser API key and the
+ *  OAuth client id). It holds no secret. */
+export type PickerConfig = Record<string, string>;
+
 export type Snapshot = { display?: string; status?: string | null; fields?: Record<string, any>; deleted?: boolean };
 export type CredentialField = Record<string, any> & { key: string; label: string };
 
@@ -268,6 +281,10 @@ export class Provider {
   /** What steps without a record column change, for `writeAccess` to name beside entity keys: key → label. */
   writeTargets: Record<string, string> = {};
 
+  /** Credential fields that a connection on the server's OAuth app (`usesPlatformApp`) does not have: the app supplies
+   *  them, or the server does their work (QuickBooks' webhook verifier). */
+  platformFields: string[] = ["client_id", "client_secret"];
+
   /** SaaS addition: an OAuth app shared by every customer, from the Worker's variables (`<KEY>_CLIENT_ID`,
    *  `<KEY>_CLIENT_SECRET`). A connection's own client id and secret win when entered; with these set, they may be left
    *  empty. */
@@ -279,13 +296,18 @@ export class Provider {
     return typeof id === "string" && id && typeof secret === "string" && secret ? { client_id: id, client_secret: secret } : {};
   }
 
-  /** `env`: credential fields the Worker's variables supply stop being required. */
-  describe(env?: Env): Record<string, unknown> {
+  /** `env`: credential fields the Worker's variables supply stop being required. `app`: the server's OAuth app for
+   *  this customer (src/edition.ts `oauthApps`), which does the same for `platformFields`. `server_app`: a connection
+   *  needs no app keys of its own. */
+  describe(env?: Env, app: PublicApp | null = null): Record<string, unknown> {
     const supplied = env ? this.envCredentials(env) : {};
+    const platform = this.oauth !== null && Boolean(app) && !supplied.client_id; // the Worker's own variables win
+    const given = (k: string) => Boolean(supplied[k]) || (platform && this.platformFields.includes(k));
     return {
       key: this.key, label: this.label, description: this.description, icon: this.icon, logo: this.logo, docs_url: this.docsUrl,
       setup_help: this.setupHelp,
-      credential_fields: this.credentialFields.map((f) => (supplied[f.key] ? { ...f, required: false } : f)),
+      credential_fields: this.credentialFields.map((f) => (given(f.key) ? { ...f, required: false } : f)),
+      server_app: this.oauth !== null && (platform || Boolean(supplied.client_id)),
       oauth: this.oauth !== null, webhooks: this.webhooks, registers_webhooks: this.registersWebhooks,
       multiple_connections: this.multipleConnections,
       write_targets: Object.entries(this.writeTargets).map(([key, label]) => ({ key, label })),
@@ -339,7 +361,9 @@ export class Provider {
 
   async revoke(api: Api): Promise<void> {
     const token = api.tokens.refresh_token || api.tokens.access_token;
-    if (this.oauth?.revokeUrl && token) {
+    if (this.oauth?.revokeUrl && token && api.platform) {
+      await edition.oauthApps?.revoke(api.ctx, this.key, String(token)); // the server holds the client secret
+    } else if (this.oauth?.revokeUrl && token) {
       await api.request("POST", this.oauth.revokeUrl, { json: { token }, auth: false, headers: this.clientAuth(api) });
     }
   }
@@ -350,8 +374,13 @@ export class Provider {
 
   async tokenRequest(api: Api, form: Record<string, string>): Promise<Record<string, any>> {
     if (!this.oauth) throw new IntegrationError(`${this.label} has no sign-in`);
-    const r = await api.request("POST", this.oauth.tokenUrl, { data: form, auth: false, headers: this.clientAuth(api) });
-    const body = (r.jsonOr({}) ?? {}) as Record<string, any>;
+    let r: { status: number; body: Record<string, any> };
+    if (api.platform) r = await this.platformToken(api, form);
+    else {
+      const answer = await api.request("POST", this.oauth.tokenUrl, { data: form, auth: false, headers: this.clientAuth(api) });
+      r = { status: answer.status, body: (answer.jsonOr({}) ?? {}) as Record<string, any> };
+    }
+    const body = r.body;
     if (r.status >= 400 || !body.access_token) {
       // Most services send the code alone; Dropbox sends "invalid_client: <why>".
       const error = String(body.error ?? "");
@@ -371,6 +400,42 @@ export class Provider {
     return out;
   }
 
+  /** `tokenRequest` for a connection on the server's OAuth app: the server adds the client id, the secret and its
+   *  redirect address, and gives the provider's answer back unchanged. Only that answer can be an OAuthError. When the
+   *  server refuses or cannot be asked, the failure passes (IntegrationError): the connection stays connected, and a
+   *  sync tries again later. */
+  private async platformToken(api: Api, form: Record<string, string>): Promise<{ status: number; body: Record<string, any> }> {
+    const apps = edition.oauthApps;
+    const gone = () => new IntegrationError(`Plugboard's ${this.label} app is not available for this workspace now. ` +
+      "The connection works again when the app is back. To use your own app keys, add a new connection");
+    if (!apps || !apps.app(api.ctx, this.key)) throw gone();
+    let r: Response | null;
+    let text: string;
+    try {
+      r = await apps.token(api.ctx, this.key, form.grant_type === "refresh_token"
+        ? { grant: "refresh_token", refresh_token: String(form.refresh_token ?? "") } : { grant: "authorization_code", code: String(form.code ?? "") });
+      text = r ? await r.text() : "";
+    } catch (e) {
+      throw new IntegrationError(`Couldn't reach Plugboard's sign-in service for ${this.label}: ${e instanceof Error ? e.name : "Error"}`);
+    }
+    if (!r) throw new IntegrationError(`Plugboard's sign-in service for ${this.label} is not set up on this server`);
+    let body: Record<string, any> = {};
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object") body = parsed;
+    } catch {
+      // not JSON: the status decides
+    }
+    const error = body.error;
+    if (error === "app_unavailable") throw gone();
+    if (error === "rate_limited") throw new IntegrationError(`Too many sign-in requests for ${this.label}: try again in a minute`);
+    // Any other answer of the server itself (not the provider's): a failure that passes too.
+    if (r.status >= 500 || (r.status >= 400 && typeof error !== "string")) {
+      throw new IntegrationError(`Plugboard's sign-in service for ${this.label} did not answer (HTTP ${r.status}): try again in a minute`);
+    }
+    return { status: r.status, body };
+  }
+
   /** The account connected (id, name), once tokens exist (OAuth; `params` are the callback's) or once credentials are
    *  entered (throw IntegrationError when they don't work). A connection never switches account, and record columns whose
    *  connection was removed carry on with a new one for the same account, so return a stable id when there is one. */
@@ -381,6 +446,20 @@ export class Provider {
   /** What these credentials may change in the service: entity keys and `writeTargets` keys, asked once signed in and kept
    *  on the connection (`settings.writable`). null: whatever the provider can change. */
   async writeAccess(_api: Api): Promise<Set<string> | null> {
+    return null;
+  }
+
+  /** Whether these tokens reach only a part of the account: the files that Plugboard made, and the files that the
+   *  person chose in the service's own picker (Google's `drive.file`). null: the provider has no such limit, or the
+   *  tokens do not say. Kept on the connection at each sign-in (`settings.limited`). */
+  limitedAccess(_tokens: Record<string, any>): boolean | null {
+    return null;
+  }
+
+  /** The values the service's own file picker needs in the browser, for this connection. null: the provider has no
+   *  picker, or the server does not have the values. The picker gives a limited connection (`limitedAccess`) its
+   *  access to more files. */
+  pickerConfig(_ctx: Ctx, _conn: Pick<IntegrationConnection, "settings">): PickerConfig | null {
     return null;
   }
 

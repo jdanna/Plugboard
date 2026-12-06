@@ -120,6 +120,11 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 
 - Build every R2 key with `r2Key(ctx, key)`.
 - Seal integration credentials with `integrations/crypto.ts`. Sealing is async, so keep it out of `ctx.db.tx`.
+- Google Drive asks for the scope `drive.file`: Plugboard reads only files it made or files a person chose in
+  Google's picker (`integrations/picker.ts`, `web/src/integrations/`). The picker needs a project number and an API
+  key: the connection's fields, or `GDRIVE_APP_ID` and `GDRIVE_API_KEY`. The picker route gives the browser a token
+  only for a `drive.file` connection.
+- `edition.oauthApps` is a hook for a server that supplies the OAuth app. A self-hosted server leaves it empty.
 - Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
 - Do not put secrets in the repository. `.env` is git-ignored.
 

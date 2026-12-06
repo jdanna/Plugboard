@@ -11,8 +11,10 @@
  *  never sent again. */
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
+import { edition } from "../edition";
 import type { IntegrationConnection } from "../models";
-import { IntegrationError, OAuthError, type Provider } from "./base";
+import type { PublicApp } from "../services/entitlements";
+import { IntegrationError, OAuthError, type Provider, usesPlatformApp } from "./base";
 import * as crypto from "./crypto";
 
 export const TIMEOUT = 30_000;
@@ -89,6 +91,24 @@ function retryAfter(r: ApiResponse, attempt: number): number {
   return (Number.isFinite(n) ? Math.min(60, n) : 0) || 2 ** attempt;
 }
 
+/** What a connection signs requests and checks webhooks with: its settings and its sealed secrets (`sealed`, opened).
+ *  The Worker's own OAuth app (`Provider.envCredentials`) fills what the connection does not name. A connection on the
+ *  server's app (`usesPlatformApp`) gets that app's public values and no client secret: `app` is null when the server
+ *  gives this customer no app now. */
+export function credsOf(ctx: Ctx, conn: Pick<IntegrationConnection, "settings">, provider: Provider, sealed: Record<string, any>): { creds: Record<string, any>;
+  platform: boolean; app: PublicApp | null } {
+  const creds: Record<string, any> = { ...(conn.settings ?? {}), ...sealed };
+  if (usesPlatformApp(conn)) {
+    const app = edition.oauthApps?.app(ctx, provider.key) ?? null;
+    delete creds.client_secret;
+    creds.client_id = app?.client_id ?? "";
+    if (app?.environment) creds.environment = app.environment;
+    return { creds, platform: true, app };
+  }
+  for (const [k, v] of Object.entries(provider.envCredentials(ctx.env))) if (!creds[k]) creds[k] = v;
+  return { creds, platform: false, app: null };
+}
+
 /** `await Api.open(ctx, conn, provider)`: `api.creds` (the connection's settings plus its sealed secrets), `api.tokens`,
  *  `api.accountId`, and `request()`. `detached`: the tokens aren't stored yet (signing in), so a refresh stays in memory
  *  and a refusal isn't written to the connection. */
@@ -99,6 +119,11 @@ export class Api {
   settings: Record<string, any>;
   readonly readOnly: boolean;
   creds: Record<string, any>;
+  /** The connection uses the server's OAuth app (`usesPlatformApp`): `creds` hold no client secret, and the server
+   *  makes the token calls (`Provider.tokenRequest`). */
+  readonly platform: boolean;
+  /** That app, for a connection that uses it. Null when the server gives this customer none now. */
+  readonly app: PublicApp | null;
   tokens: Record<string, any>;
   detached = false;
   /** Set by a sync before it asks for changes: the kinds of record whose records no row links still matter to it. null:
@@ -114,9 +139,10 @@ export class Api {
     this.accountId = conn.account_id;
     this.settings = { ...(conn.settings ?? {}) };
     this.readOnly = Boolean(this.settings.read_only);
-    this.creds = { ...this.settings, ...sealed };
-    // The Worker's own OAuth app, where the connection names none.
-    for (const [k, v] of Object.entries(provider.envCredentials(ctx.env))) if (!this.creds[k]) this.creds[k] = v;
+    const own = credsOf(ctx, conn, provider, sealed);
+    this.creds = own.creds;
+    this.platform = own.platform;
+    this.app = own.app;
     this.tokens = tokens;
   }
 

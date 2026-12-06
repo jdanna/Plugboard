@@ -10,7 +10,7 @@ import { TypeIcon } from "../fields/icons";
 import { filterInput, hasValue, isTypeLocked, linksBoards, linksRecords } from "../fields/types";
 import { api, errorMessage } from "../lib/api";
 import { invalidateBoardData, useBoards, useConnections, useMeta } from "../lib/hooks";
-import { canWrite, entityOfColumn, holdsRecords, providerOf, readableFields } from "../lib/integrations";
+import { canWrite, entityOfColumn, holdsRecords, limitedAccess, limitedFolderHint, providerOf, readableFields } from "../lib/integrations";
 import { HEADER_STYLES, type Board, type Field, type FieldTypeMeta, type HeaderStyle } from "../lib/types";
 import { COLORS, colorStyle, cx } from "../lib/util";
 
@@ -418,6 +418,9 @@ function FileStorageConfig({ board, config, set }: { board: Board; config: Recor
           New uploads go to this folder in {service}, under the connection's folder for uploads. Files already in the column stay
           where they are. Plugboard's backups don't include files kept in {service}, and public links never show them.
         </p>
+      )}
+      {storage && limitedAccess(chosen) && (
+        <p className="hint">{limitedFolderHint(chosen, service)} Plugboard makes this folder at the first upload, also when a folder of that name exists already.</p>
       )}
       {storage && (
         <SwitchRow label={`Delete files from ${service} when they're removed from the column`}

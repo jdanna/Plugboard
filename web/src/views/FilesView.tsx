@@ -20,12 +20,14 @@ import { fileSource } from "../fields/files";
 import { MdiIcon } from "../fields/icons";
 import { isEditableType, remoteFiles } from "../fields/types";
 import { useRemoteUploadFields, useUpload, useUploadItems } from "../fields/upload";
+import { pickRecords, useFilePicker, usePickerFields } from "../integrations/GooglePicker";
+import { MAX_PICK, fileCount, itemValues } from "../integrations/picker";
 import { api, isPublic } from "../lib/api";
 import { fileExt, fileKind, isPdf, kindDef, type FileKind } from "../lib/fileKinds";
 import { downloadFile, type ViewedFile } from "../lib/files";
-import { rowsQuery, useRows, useUpdateRow } from "../lib/hooks";
+import { rowsQuery, useApiAction, useRows, useUpdateRow } from "../lib/hooks";
 import { lazyNamed, useOpenedOnce } from "../lib/lazy";
-import { NONE_COLUMN, type Board, type Field, type FileRef, type FilesConfig, type FilesLayout, type FilesOrder, type Row, type ViewConfig } from "../lib/types";
+import { NONE_COLUMN, type Board, type Connection, type Field, type FileRef, type FilesConfig, type FilesLayout, type FilesOrder, type Row, type ViewConfig } from "../lib/types";
 import { colorStyle, cx, formatBytes, formatDate } from "../lib/util";
 import { byGroup } from "../widgets/ganttLayout";
 import { CardCounts, CardField } from "./Kanban";
@@ -132,6 +134,8 @@ export function FilesView({ board, rows, config, setConfig, viewId }: {
   // Where files dropped on a card go: Files columns, and record columns of a service's files this member can upload to.
   const remoteTargets = useRemoteUploadFields(useMemo(() => fields.filter((x) => x.source === "record").map((x) => x.field), [fields]));
   const remoteKey = remoteTargets.map((x) => x.id).join();
+  // Record columns whose files this member can choose in the service's own picker (Google Drive's).
+  const pickTargets = usePickerFields(useMemo(() => fields.filter((x) => x.source === "record").map((x) => x.field), [fields]));
   const targets = useMemo(() => (ctx.canEdit ? [...fields.filter((x) => x.source === "column" && isEditableType(x.field.type)).map((x) => x.field), ...remoteTargets] : []),
     [fields, ctx.canEdit, remoteKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const details = useMemo(() => cardFields(board, config), [board, config.hidden]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -148,6 +152,7 @@ export function FilesView({ board, rows, config, setConfig, viewId }: {
       <div className="files-view">
         <div className="files-bar">
           <span className="files-summary truncate">{shownCount.toLocaleString()} {shownCount === 1 ? "file" : "files"}{f.types?.length ? ` · ${typesLabel(f.types)}` : ""}</span>
+          {pickTargets.length > 0 && board.kind === "board" && <ChooseItems board={board} targets={pickTargets} />}
           {remoteTargets.length > 0 && <UploadItems board={board} fields={remoteTargets} />}
           <Segmented label="Layout" value={layout} onChange={(v) => set({ layout: v })} options={LAYOUTS} />
         </div>
@@ -167,6 +172,37 @@ export function FilesView({ board, rows, config, setConfig, viewId }: {
       {viewer.element}
     </CellEditProvider>
   );
+}
+
+/** Choose files in the service's own picker (Google Drive's): a new item for each, in the board's first group, linking
+ *  it. The way to add files that the connection cannot find by itself (its access is limited to chosen files). */
+function ChooseItems({ board, targets }: { board: Board; targets: { field: Field; connection: Connection }[] }) {
+  const pick = useFilePicker();
+  const run = useApiAction();
+  const [busy, setBusy] = useState(false);
+  const service = (f: Field) => remoteFiles(f)?.service ?? f.name;
+  const label = (f: Field) => (targets.filter((x) => service(x.field) === service(f)).length > 1 ? `${service(f)} · ${f.name}` : service(f));
+  const choose = async ({ field, connection }: { field: Field; connection: Connection }) => {
+    const files = await pick(connection.id, { multi: true, max: MAX_PICK, title: `Choose files for ${board.name}` });
+    if (!files) return;
+    setBusy(true);
+    const primary = board.fields.find((x) => x.is_primary);
+    await run(async () => {
+      const found = await pickRecords(field.id, files);
+      if (!found.length) throw new Error(`${service(field)} did not give Plugboard these files. Choose them again.`);
+      // One after another: the items keep the order the files were chosen in.
+      for (const o of found) await api.post(`/boards/${board.id}/rows`, { values: itemValues(field, primary, !!primary && isEditableType(primary.type), o) });
+      return found.length;
+    }, { failed: `Couldn't add the files from ${service(field)}`, ok: (n) => `${fileCount(n)} added`, invalidate: [["rows", board.id]] });
+    setBusy(false);
+  };
+  const button = (
+    <button className="btn sm" disabled={busy} onClick={targets.length === 1 ? () => void choose(targets[0]) : undefined}
+      title={targets.length === 1 ? `A new item for each file you choose, linking it in ${targets[0].field.name}` : undefined}>
+      {busy ? <Spinner /> : <MdiIcon name="folder-search-outline" size={15} />} {targets.length === 1 ? `Choose from ${label(targets[0].field)}` : "Choose from…"}
+    </button>
+  );
+  return targets.length > 1 ? <ActionMenu items={targets.map((t) => ({ label: label(t.field), onSelect: () => void choose(t) }))}>{button}</ActionMenu> : button;
 }
 
 /** Upload files to a service (Dropbox, Google Drive): a new item for each, in the board's first group, linking it. */

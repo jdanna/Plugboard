@@ -2,8 +2,15 @@
  *  show its folder, size, dates and owner, Files views show it with Drive's thumbnail, and members upload files to it
  *  (into the connection's upload folder, in My Drive). Each workspace registers its own Google Cloud app (OAuth client),
  *  or uses the Worker's (`GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`); signing in asks for offline access, so Google gives
- *  a refresh token. The scope is all of Drive, or only reading it for a read-only connection; the granted scope says
- *  whether Plugboard may write (`writeAccess`).
+ *  a refresh token.
+ *
+ *  A sign-in asks for the scope `drive.file`: Plugboard reads and changes only the files it made and the files the
+ *  person chose in Google's file picker (`pickerConfig`; the web app opens it, src/integrations/picker.ts). A read-only
+ *  connection asks for the same scope, and its `Api` refuses the writes. A connection signed in earlier keeps the scope
+ *  Google granted then (all of Drive, or all of it read-only) until its next sign-in: `limitedAccess` tells the two
+ *  apart from the stored tokens. On a limited connection a folder made outside Plugboard is not visible. So the upload
+ *  folder is always one that Plugboard made: when the person's Drive has a folder of the same name already, Plugboard
+ *  makes a second one beside it.
  *
  *  Drive has no paths: a file names its parent folders by id, so a record's `path` is worked out by walking its parents
  *  (each folder read once while one `Api` lives, `Folders`); a file in a folder shared with the account but outside My
@@ -11,15 +18,22 @@
  *  (`changes.list` after a page token, shared drives included). Google Docs, Sheets, Slides and Drawings have no bytes of
  *  their own: they're read as PDFs (`files.export`, up to 10 MB). Folders and shortcuts aren't records. */
 import type { IntegrationConnection } from "../../models";
-import { type ChangeSet, EntitySpec, IntegrationError, OAuthError, Provider, type RecordData, type RemoteChange, type RemoteContent, cleanPath,
-  importSpec, quote, recordData, remoteField as f, streamed, uploadPath } from "../base";
+import type { Ctx } from "../../ctx";
+import { edition } from "../../edition";
+import { type ChangeSet, EntitySpec, IntegrationError, OAuthError, type PickerConfig, Provider, type RecordData, type RemoteChange, type RemoteContent,
+  cleanPath, importSpec, quote, recordData, remoteField as f, streamed, uploadPath, usesPlatformApp } from "../base";
 import { type Api, ApiResponse } from "../http";
 import { register } from "../registry";
 
 const API = "https://www.googleapis.com/drive/v3";
 const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
-export const SCOPE = "https://www.googleapis.com/auth/drive";
-export const READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+/** What a sign-in asks for: the files Plugboard made, and the files chosen in the picker. */
+export const SCOPE = "https://www.googleapis.com/auth/drive.file";
+/** What sign-ins asked for before: all of Drive, or all of it read-only. Connections that hold them keep them. */
+export const FULL_SCOPE = "https://www.googleapis.com/auth/drive";
+export const FULL_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+/** What a limited connection is told when it asks for a folder it cannot see. */
+export const LIMITED_HELP = "Plugboard can read only files it made or files you chose. Choose the files with the picker.";
 const FOLDER = "application/vnd.google-apps.folder";
 const SHORTCUT = "application/vnd.google-apps.shortcut";
 const NATIVE = "application/vnd.google-apps.";
@@ -33,15 +47,23 @@ const THUMB_SIZES: Record<string, string> = { tile: "s256", large: "s1600" };
 const THUMB_HOSTS = [".googleusercontent.com", ".google.com", ".googleapis.com"];
 const ALL_DRIVES = { supportsAllDrives: "true" };
 const LISTS = { ...ALL_DRIVES, includeItemsFromAllDrives: "true" };
+/** `listRecords`: no folder, every file the connection can see. Never a Drive id (`ID`). */
+const EVERYWHERE = "*";
 const NOT_FILES = `mimeType != '${FOLDER}' and mimeType != '${SHORTCUT}' and trashed = false`;
 
 const SETUP = `1. In the [Google Cloud console](https://console.cloud.google.com/apis/library/drive.googleapis.com), pick or create a
-   project and **enable the Google Drive API**.
+   project and **enable the Google Drive API and the Google Picker API**.
 2. Under *Google Auth Platform* set up the consent screen (*Internal* for a Google Workspace organization; otherwise
-   *External* in *Testing*, adding the accounts that will connect as test users), and add the scope \`…/auth/drive\`.
+   *External* in *Testing*, adding the accounts that will connect as test users), and add the scope \`…/auth/drive.file\`.
 3. Under *Clients* create an **OAuth client** of type *Web application* with this **authorized redirect URI**: \`{redirect_uri}\`
 4. Copy the **Client ID** and **Client secret** here. Optionally name the folder in My Drive that files uploaded from Plugboard
-   go to.`;
+   go to. Plugboard makes this folder itself, also when My Drive has a folder of that name already.
+5. For the file picker ("Choose from Google Drive"): under *Credentials* create an **API key**, restricted to the
+   *Google Picker API* and to two websites: the address of this Plugboard with \`/*\` after it, and \`https://docs.google.com/*\`.
+   After you connect, enter the key and the **project number** (on the project's *Welcome* page) in the connection's settings.
+
+With the scope \`drive.file\`, Plugboard reads only the files it made and the files you choose in the picker. It does not
+see the other files and folders in your Drive.`;
 
 const FILE = new EntitySpec("file", "File", {
   fields: [
@@ -78,6 +100,9 @@ function idOf(externalId: string): string {
   if (!ID.test(externalId || "")) throw new DriveError("Google Drive has no such file", "notFound", 404);
   return externalId;
 }
+
+/** The scopes Google granted with these tokens. */
+const scopes = (tokens: Record<string, any>): string[] => String(tokens.scope ?? "").split(/\s+/).filter(Boolean);
 
 /** Text inside a Drive query's quotes. */
 const q = (value: string): string => value.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
@@ -117,14 +142,20 @@ export class GoogleDrive extends Provider {
     { key: "client_id", type: "text", label: "Client ID", required: true },
     { key: "client_secret", type: "password", label: "Client secret", required: true, secret: true },
     { key: "upload_folder", type: "text", label: "Folder for uploads",
-      help: "A folder path in My Drive, such as Plugboard/Uploads, made when needed. Empty: My Drive itself." },
+      help: "A folder path in My Drive, such as Plugboard/Uploads. Plugboard makes it, also when a folder of that name exists already. Empty: My Drive itself." },
+    { key: "app_id", type: "text", label: "Project number", after_connect: true, max_length: 40,
+      help: "The number of the Google Cloud project, for the file picker. Empty: no picker." },
+    { key: "api_key", type: "text", label: "Browser API key", after_connect: true, max_length: 200,
+      help: "An API key of the same project, restricted to the Google Picker API and to this site, for the file picker." },
   ];
+  /** The server's app brings the picker's values too (`PublicApp.app_id`, `api_key`). */
+  platformFields = ["client_id", "client_secret", "app_id", "api_key"];
   oauth = { authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth", tokenUrl: "https://oauth2.googleapis.com/token",
     revokeUrl: "https://oauth2.googleapis.com/revoke", scopes: [SCOPE] };
   entities = { file: FILE };
   imports = [
     importSpec("files", "Files in a folder", "An item for each file in a folder of My Drive (and its subfolders, if you like), with its size, dates and owner",
-      "file", { fields: ["size", "modified", "owner"], groupBy: ["folder", "content_type", "owner"], filters: ["folder"] }),
+      "file", { fields: ["size", "modified", "owner"], groupBy: ["folder", "content_type", "owner"], filters: ["folder", "ids"] }),
   ];
   multipleConnections = true;
 
@@ -154,6 +185,9 @@ export class GoogleDrive extends Provider {
     if (reason === "insufficientPermissions" || reason === "ACCESS_TOKEN_SCOPE_INSUFFICIENT") {
       throw new DriveError("Google Drive: the connection may only read Drive; reconnect it allowing changes", reason, 403);
     }
+    if (reason === "appNotAuthorizedToFile" || reason === "appNotAuthorizedToChild") {
+      throw new DriveError(`Google Drive: ${LIMITED_HELP}`, reason, 403);
+    }
     if (reason === "exportSizeLimitExceeded") {
       throw new DriveError("Google Drive can't send this document as a PDF: it's over 10 MB. Open it in Drive instead", reason, 403);
     }
@@ -174,7 +208,7 @@ export class GoogleDrive extends Provider {
   }
 
   authorizeParams(api: Api, redirectUri: string, state: string): Record<string, string> {
-    return { ...super.authorizeParams(api, redirectUri, state), scope: api.readOnly ? READ_SCOPE : SCOPE, access_type: "offline", prompt: "consent",
+    return { ...super.authorizeParams(api, redirectUri, state), scope: SCOPE, access_type: "offline", prompt: "consent",
       include_granted_scopes: "false" };
   }
 
@@ -200,8 +234,33 @@ export class GoogleDrive extends Provider {
   }
 
   async writeAccess(api: Api): Promise<Set<string> | null> {
-    const granted = String(api.tokens.scope ?? "").split(/\s+/).filter(Boolean);
-    return !granted.length ? null : new Set(granted.includes(SCOPE) ? ["file"] : []);
+    const granted = scopes(api.tokens);
+    return !granted.length ? null : new Set(granted.includes(SCOPE) || granted.includes(FULL_SCOPE) ? ["file"] : []);
+  }
+
+  /** `drive.file` without a scope for all of Drive. Tokens that name no scope do not say (null). */
+  limitedAccess(tokens: Record<string, any>): boolean | null {
+    const granted = scopes(tokens);
+    if (!granted.length) return null;
+    return granted.includes(SCOPE) && !granted.includes(FULL_SCOPE) && !granted.includes(FULL_READ_SCOPE);
+  }
+
+  private limited(api: Api): boolean {
+    return this.limitedAccess(api.tokens) === true;
+  }
+
+  /** Google's picker needs the project number (it gives the chosen files to this app), a browser API key and the
+   *  OAuth client id. They come from the server's app, from the connection's own settings, or from the Worker's
+   *  variables. The Worker's variables count only for a connection that uses the Worker's OAuth client: the project
+   *  number must be that of the client that signed in. */
+  pickerConfig(ctx: Ctx, conn: Pick<IntegrationConnection, "settings">): PickerConfig | null {
+    const settings = conn.settings ?? {};
+    let from: Record<string, unknown>;
+    if (usesPlatformApp(conn)) from = { ...(edition.oauthApps?.app(ctx, this.key) ?? {}) };
+    else if (settings.client_id) from = settings;
+    else from = { client_id: this.envCredentials(ctx.env).client_id, app_id: ctx.env.GDRIVE_APP_ID, api_key: ctx.env.GDRIVE_API_KEY };
+    const [client_id, app_id, api_key] = ["client_id", "app_id", "api_key"].map((k) => String(from[k] ?? "").trim());
+    return client_id && /^\d{1,40}$/.test(app_id) && api_key ? { client_id, app_id, api_key } : null;
   }
 
   // ── records ──
@@ -214,7 +273,13 @@ export class GoogleDrive extends Provider {
   private async root(api: Api): Promise<string> {
     const folders = this.folders(api);
     if (folders.root === null) {
-      const root = (await this.call(api, "GET", "/files/root", { params: { fields: "id" } })) ?? {};
+      let root: Record<string, any> = {};
+      try {
+        root = (await this.call(api, "GET", "/files/root", { params: { fields: "id" }, missingOk: true })) ?? {};
+      } catch (e) {
+        // A limited connection may not read My Drive's own folder. Its alias works in queries and as a parent.
+        if (!(e instanceof DriveError && e.remoteStatus === 403 && this.limited(api))) throw e;
+      }
       folders.root = String(root.id || "root");
     }
     return folders.root;
@@ -313,7 +378,9 @@ export class GoogleDrive extends Provider {
     return { changes: out, cursor: { page: next || page.newStartPageToken || cursor.page }, more: Boolean(next) };
   }
 
-  /** The folder of My Drive at `path` (by names, as typed or in any case), made when `create`. */
+  /** The folder of My Drive at `path` (by names, as typed or in any case), made when `create`. A limited connection
+   *  finds only the folders Plugboard made: it makes its own beside a folder of the same name that it cannot see, and
+   *  without `create` it says that it cannot see the folder. */
   private async folderId(api: Api, path: string, create = false): Promise<string> {
     let current = await this.root(api);
     for (const name of path.replaceAll("\\", "/").split("/").map((p) => p.trim()).filter(Boolean)) {
@@ -324,18 +391,23 @@ export class GoogleDrive extends Provider {
       else if (create) {
         const made = (await this.call(api, "POST", "/files", { params: { ...ALL_DRIVES, fields: "id" }, json: { name, mimeType: FOLDER, parents: [current] } })) ?? {};
         current = String(made.id);
-      } else throw new IntegrationError(`My Drive has no folder ${path}`);
+      } else throw new IntegrationError(this.limited(api) ? `Plugboard can't see a folder ${path} in My Drive. ${LIMITED_HELP}` : `My Drive has no folder ${path}`);
     }
     return current;
   }
 
-  /** A page of one folder's files at a time; with `recursive`, its subfolders are queued as each folder starts. */
+  /** A page of one folder's files at a time; with `recursive`, its subfolders are queued as each folder starts. A
+   *  limited connection asked for every folder gets every file it can see in one list (`EVERYWHERE`): a file chosen
+   *  in the picker is often in a folder that the connection cannot see, so a walk through the folders never finds it. */
   async listRecords(api: Api, _entity: string, where: Record<string, any>, after: any = null): Promise<[RecordData[], any]> {
+    const folder = cleanPath(String(where.folder ?? ""));
+    const recursive = Boolean(where.recursive ?? true);
     let state: { todo: string[]; page: string | null } = after && typeof after === "object" ? { ...after }
-      : { todo: [await this.folderId(api, cleanPath(String(where.folder ?? "")))], page: null };
+      : { todo: [!folder && recursive && this.limited(api) ? EVERYWHERE : await this.folderId(api, folder)], page: null };
     const fid = state.todo[0];
-    if ((where.recursive ?? true) && state.page === null) state.todo = [...state.todo, ...(await this.subfolders(api, fid))];
-    const page = (await this.call(api, "GET", "/files", { params: { q: `'${fid}' in parents and ${NOT_FILES}`, pageSize: PAGE, orderBy: "modifiedTime desc",
+    if (recursive && state.page === null && fid !== EVERYWHERE) state.todo = [...state.todo, ...(await this.subfolders(api, fid))];
+    const within = fid === EVERYWHERE ? "" : `'${fid}' in parents and `;
+    const page = (await this.call(api, "GET", "/files", { params: { q: `${within}${NOT_FILES}`, pageSize: PAGE, orderBy: "modifiedTime desc",
       fields: `nextPageToken,files(${FILE_FIELDS})`, ...(state.page ? { pageToken: state.page } : {}), ...LISTS } })) ?? {};
     const recs = await this.records(api, page.files ?? []);
     if (page.nextPageToken) state.page = page.nextPageToken;
@@ -359,7 +431,7 @@ export class GoogleDrive extends Provider {
   async download(api: Api, _entity: string, externalId: string, range: string | null = null): Promise<RemoteContent> {
     externalId = idOf(externalId);
     const meta = await this.call(api, "GET", `/files/${externalId}`, { params: { fields: "name,mimeType", ...ALL_DRIVES }, missingOk: true });
-    if (!meta) throw new DriveError("Google Drive has no such file any more", "notFound", 404);
+    if (!meta) throw new DriveError(this.limited(api) ? `Google Drive has no such file, or Plugboard may not read it. ${LIMITED_HELP}` : "Google Drive has no such file any more", "notFound", 404);
     let mime = String(meta.mimeType ?? "");
     const name = String(meta.name || "file");
     let r: Response;

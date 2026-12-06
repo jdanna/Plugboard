@@ -666,6 +666,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connections/{connection_id}/picker": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Picker Grant
+         * @description What the web app opens the service's own file picker with. Only for a signed-in person (never an API key) who may use the
+         *     connection, and only for a connected connection with limited access (`Connection.picker`): 403 for one that reads the whole account.
+         *     Never cached.
+         */
+        post: operations["picker_grant_api_v1_connections__connection_id__picker_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connections/{connection_id}/sync": {
         parameters: {
             query?: never;
@@ -732,6 +754,27 @@ export interface paths {
         get: operations["connection_options_api_v1_fields__field_id__options_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fields/{field_id}/records/pick": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pick Records
+         * @description The records with these ids, read from the service and cached, so that a cell can link them: the files a person chose in the
+         *     service's own file picker, which no search of a limited connection finds. Ids the service does not show to the connection are left out.
+         */
+        post: operations["pick_records_api_v1_fields__field_id__records_pick_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4203,7 +4246,8 @@ export interface components {
          *     Plugboard never changes anything in the service through it (steps that would are refused). `writable`: what its
          *     credentials may change (entity keys and the provider's `write_targets` keys), read when it signed in; null: everything.
          *     `webhook_registered`: the service calls `webhook_url` because Plugboard registered it there (null: an admin pastes it there
-         *     instead); `webhook_error`: why Plugboard couldn't, so changes arrive by polling.
+         *     instead); `webhook_error`: why Plugboard couldn't, so changes arrive by polling. `platform_app`: the connection uses the server's OAuth app, not the workspace's own app keys;
+         *     its `webhook_url` is null, because the server receives that app's webhooks. `limited`: it reads only the files Plugboard made there and the files a person chose in the service's own file picker (Google Drive's `drive.file`), so it sees no other folder. `picker`: that picker can open for it now (`POST /connections/{id}/picker`).
          */
         Connection: {
             /** Account Name */
@@ -4220,8 +4264,14 @@ export interface components {
             last_error?: string | null;
             /** Last Sync At */
             last_sync_at?: string | null;
+            /** Limited */
+            limited: boolean;
             /** Name */
             name: string;
+            /** Picker */
+            picker: boolean;
+            /** Platform App */
+            platform_app: boolean;
             /** Poll Minutes */
             poll_minutes?: number | null;
             /** Provider */
@@ -5092,7 +5142,7 @@ export interface components {
             /** Fields */
             fields: string[];
             /** Filters */
-            filters: ("statuses" | "since" | "active" | "folder")[];
+            filters: ("statuses" | "since" | "active" | "folder" | "ids")[];
             /** Group By */
             group_by: string[];
             /** Key */
@@ -5266,6 +5316,8 @@ export interface components {
          *     `group_by`: one of the import's; `child` (and `child_fields`): subitems; `related`: record columns for
          *     the related records the import offers (their `field` keys). `add_new` adds an automation that adds an item per new record,
          *     `keep_groups` (status groups) one that moves items to their status's group.
+         *     `ids` (an import whose `filters` name it): only these records, read by id, in place of `folder`: the files a person chose in the
+         *     service's own file picker. `add_new` does not apply to them.
          */
         IntegrationImportIn: {
             /**
@@ -5297,6 +5349,8 @@ export interface components {
             folder?: string | null;
             /** Group By */
             group_by?: string | null;
+            /** Ids */
+            ids?: string[] | null;
             /** Import */
             import: string;
             /**
@@ -6206,6 +6260,23 @@ export interface components {
             email: string;
         };
         /**
+         * PickerGrant
+         * @description What the web app opens a service's own file picker with (Google's): a short-lived access token of the connection and the
+         *     picker's public values. `expires_at`: epoch seconds. `app_id`: the Google Cloud project number; `api_key`: the browser API key.
+         */
+        PickerGrant: {
+            /** Access Token */
+            access_token: string;
+            /** Api Key */
+            api_key: string;
+            /** App Id */
+            app_id: string;
+            /** Client Id */
+            client_id: string;
+            /** Expires At */
+            expires_at: number;
+        };
+        /**
          * Preset
          * @description A starting point for new items (or subitems): `subitem_count` subitems come with each.
          */
@@ -6248,7 +6319,8 @@ export interface components {
          *     otherwise one, and connecting another means disconnecting it first. `registers_webhooks`: Plugboard registers the
          *     connection's webhook URL with the service when it signs in. `icon`: a Material Design Icons name, in one color;
          *     `logo`: the service's own mark, a one-color SVG the web app serves at `/integrations/<logo>` and draws like `icon` (empty: none). `write_targets`: what its steps without a record
-         *     column change, which a connection's `writable` may name beside entity keys (an `integration` setting's `writes_to`).
+         *     column change, which a connection's `writable` may name beside entity keys (an `integration` setting's `writes_to`). `server_app`: the server supplies the OAuth app, so a connection
+         *     needs no client ID and secret of its own (their `credential_fields` are then not `required`).
          */
         ProviderMeta: {
             /** Credential Fields */
@@ -6275,6 +6347,8 @@ export interface components {
             oauth: boolean;
             /** Registers Webhooks */
             registers_webhooks: boolean;
+            /** Server App */
+            server_app: boolean;
             /** Setup Help */
             setup_help: string;
             /** Webhooks */
@@ -6339,6 +6413,11 @@ export interface components {
             status: string | null;
             /** Url */
             url: string | null;
+        };
+        /** RecordPickIn */
+        RecordPickIn: {
+            /** Ids */
+            ids: string[];
         };
         /**
          * RecordSample
@@ -8906,6 +8985,37 @@ export interface operations {
             };
         };
     };
+    picker_grant_api_v1_connections__connection_id__picker_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PickerGrant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     sync_now_api_v1_connections__connection_id__sync_post: {
         parameters: {
             query?: never;
@@ -9044,6 +9154,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pick_records_api_v1_fields__field_id__records_pick_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                field_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordPickIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordOption"][];
                 };
             };
             /** @description Validation Error */

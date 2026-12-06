@@ -52,6 +52,61 @@ export function stepAvailable(step: StepMeta, connections: Connection[] | undefi
   });
 }
 
+/** The providers a workspace can connect now. A provider connects one account per workspace unless it says otherwise: then
+ *  it leaves the list once connected (one that may connect several, Slack, stays, offering another). */
+export const availableProviders = (meta: Meta | undefined, connections: Connection[] | undefined) =>
+  (meta?.integrations ?? []).filter((p) => p.multiple_connections || !(connections ?? []).some((c) => c.provider === p.key));
+
+/** The provider `?connect=<key>` opens the connect dialog for: only one the workspace can connect now, only for an admin. */
+export const providerToConnect = (key: string | null, meta: Meta | undefined, connections: Connection[] | undefined, admin: boolean) =>
+  key && admin ? availableProviders(meta, connections).find((p) => p.key === key) ?? null : null;
+
+// An older server leaves `server_app`, `platform_app`, `limited` and `picker` out: absent means false.
+/** The server supplies the provider's OAuth app (a platform app, or the Worker's `<KEY>_CLIENT_ID`): no own keys needed. */
+export const serverApp = (p: ProviderMeta | undefined) => !!p?.oauth && !!p.server_app;
+/** The connection signs in through the platform's app: it has no own keys, and no webhook address of its own. */
+export const platformApp = (c: Connection | undefined) => !!c?.platform_app;
+
+/** The connection reads only the files Plugboard made in the service and the files a person chose in the service's own
+ *  picker (Google Drive's `drive.file`): it sees no other folder. */
+export const limitedAccess = (c: Connection | undefined) => !!c?.limited;
+
+/** The service's own file picker can open for this member: the server has what it needs (`picker`), and the member
+ *  may use the connection. The picker is how a limited connection reaches a file that Plugboard did not make. */
+export const canPick = (c: Connection | undefined) => !!c && !!c.picker && c.usable && c.status === "connected";
+
+/** The hint under a folder field of a limited connection; undefined for any other connection. */
+export const limitedFolderHint = (c: Connection | undefined, service: string) =>
+  limitedAccess(c) ? `Plugboard sees only the folders that it made in ${service}. It does not find a folder that you made there.` : undefined;
+
+/** Credential fields that belong to an OAuth app: its keys, the environment its keys are for (QuickBooks), the
+ *  token that checks its webhooks, and the values of its file picker (Google Drive). The server's app brings all of them. */
+const APP_FIELDS = new Set(["client_id", "client_secret", "environment", "webhook_verifier", "app_id", "api_key"]);
+
+const APP_KEYS = new Set(["client_id", "client_secret"]);
+
+/** The credential fields the connect dialog asks for: never the `after_connect` ones (they need the connection first). When
+ *  the connection is to use the server's app (`ownApp` false), none of the app's keys, and none of its other fields that
+ *  the server no longer requires (the platform's app sets QuickBooks' environment; the Worker's own keys do not). */
+export function connectFields(p: ProviderMeta, ownApp: boolean): SettingMeta[] {
+  const simple = serverApp(p) && !ownApp;
+  return p.credential_fields.filter((f) => !f.after_connect && !(simple && APP_FIELDS.has(f.key) && (APP_KEYS.has(f.key) || !f.required)));
+}
+
+/** The credential fields a connection's settings show: all of them, less the app's on a connection through the platform's app. */
+export function settingsFields(p: ProviderMeta | undefined, c: Connection): SettingMeta[] {
+  const fields = p?.credential_fields ?? [];
+  return platformApp(c) ? fields.filter((f) => !APP_FIELDS.has(f.key)) : fields;
+}
+
+/** A required field among `fields` (the ones shown) that is still empty. */
+export const missingCredential = (fields: SettingMeta[], values: Record<string, string>) =>
+  fields.some((f) => f.required && !values[f.key]?.trim());
+
+/** Only the values of the fields shown: a hidden field's value (a select's default) must not reach the server. */
+export const shownValues = (fields: SettingMeta[], values: Record<string, string>) =>
+  Object.fromEntries(fields.filter((f) => f.key in values).map((f) => [f.key, values[f.key]]));
+
 /** What a connection may change in its service, for its settings: null when it can change whatever its provider can (or
  *  holds no records); otherwise the labels of the kinds of record and write targets its credentials allow. */
 export function writableLabels(p: ProviderMeta | undefined, c: Connection): string[] | null {

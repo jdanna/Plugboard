@@ -10,12 +10,17 @@
  *  names the connection, the admin and a nonce kept on the connection until it's used, so a code can't be replayed or
  *  spent on someone else's connection.
  *
+ *  A connection on the server's OAuth app (`usesPlatformApp`: the hosted platform's app, src/edition.ts `oauthApps`) has
+ *  no client id or secret of its own. The provider redirects to the server's fixed address, which sends the browser on
+ *  to this customer: `state` starts with `<slug>~` for that. The server spends the code and refreshes the tokens.
+ *
  *  Port notes: the original held one transaction over a sign-in. Here the service is asked first, with the connection
  *  in memory (`Api` detached), and the result is written in one synchronous stretch after it (`ctx.db.tx`), so a refused
  *  sign-in writes nothing. That stretch writes only the columns the operation owns, into the row as it is then: a token
  *  refresh or a sync during the awaits stays. Sealing is async (WebCrypto), so `serialize` is too. */
 import type { Ctx } from "../ctx";
 import { ids, nowIso, uuid } from "../db/sql";
+import { edition } from "../edition";
 import { typesWith } from "../fields/base";
 import type { Field, IntegrationConnection } from "../models";
 import { requireWorkspace } from "../services/access";
@@ -24,9 +29,9 @@ import { Conflict, Forbidden, Invalid, NotFound } from "../services/errors";
 import { FIELD_UPDATED, domainEvent, publish } from "../services/events";
 import { ROLE_RANK } from "../services/instance";
 import { tokenUrlsafe } from "../services/validation";
-import { IntegrationError, type Provider } from "./base";
+import { IntegrationError, type Provider, usesPlatformApp } from "./base";
 import * as crypto from "./crypto";
-import { Api } from "./http";
+import { Api, credsOf } from "./http";
 import { getProvider } from "./registry";
 
 export const USABLE_BY = ["admins", "members"];
@@ -34,26 +39,37 @@ export const STATE_TTL = 600;
 export const POLL_MINUTES: [number, number] = [1, 1440];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** OAuth redirect URIs use the customer's own address. */
-export function redirectUri(ctx: Ctx): string {
-  return `${ctx.tenant.origin.replace(/\/+$/, "")}/integrations/callback`;
+/** OAuth redirect URIs use the customer's own address. A connection on the server's OAuth app uses that app's fixed
+ *  address. */
+export function redirectUri(ctx: Ctx, conn?: IntegrationConnection): string {
+  const app = conn && usesPlatformApp(conn) ? edition.oauthApps?.app(ctx, conn.provider) : null;
+  return app?.redirect_uri || `${ctx.tenant.origin.replace(/\/+$/, "")}/integrations/callback`;
 }
 
 export function webhookUrl(ctx: Ctx, conn: IntegrationConnection): string {
   return `${ctx.tenant.origin.replace(/\/+$/, "")}/api/integrations/hooks/${conn.webhook_token}`;
 }
 
+/** What a webhook's signature is checked with (`Provider.verifyWebhook`): the same values as the connection's `Api`
+ *  has, the Worker's own OAuth app included. A connection on the server's app has no key here: the server receives that
+ *  app's webhooks. */
+export async function webhookCreds(ctx: Ctx, conn: IntegrationConnection, provider: Provider): Promise<Record<string, any>> {
+  return credsOf(ctx, conn, provider, await crypto.unseal(ctx, conn.credentials)).creds;
+}
+
 /** Split what an admin entered into the connection's plain settings and its sealed secrets. Editing (`plain`/`sealed`:
  *  what's stored) keeps a value left out, or a secret left empty. `fixed` fields can't change once `signedIn`
  *  (QuickBooks' environment: its tokens and company belong to one). `supplied`: fields the Worker's variables give
- *  (`Provider.envCredentials`), which needn't be entered. */
+ *  (`Provider.envCredentials`), which needn't be entered. `skip`: fields a connection on the server's OAuth app does
+ *  not have (`Provider.platformFields`); what is entered for them is dropped. */
 function credentials(provider: Provider, values: Record<string, any>, opts: { plain?: Record<string, any> | null; sealed?: Record<string, any> | null;
-  signedIn?: boolean; supplied?: Record<string, string> } = {}): [Record<string, any>, Record<string, any>] {
+  signedIn?: boolean; supplied?: Record<string, string>; skip?: string[] } = {}): [Record<string, any>, Record<string, any>] {
   const editing = opts.plain !== undefined && opts.plain !== null;
   const outPlain = { ...(opts.plain ?? {}) };
   const outSealed = { ...(opts.sealed ?? {}) };
   for (const f of provider.credentialFields) {
     const k = f.key;
+    if (opts.skip?.includes(k)) continue;
     const secret = Boolean(f.secret);
     const required = Boolean(f.required) && !opts.supplied?.[k];
     const target = secret ? outSealed : outPlain;
@@ -103,8 +119,12 @@ export async function serialize(ctx: Ctx, conn: IntegrationConnection, opts: { a
   const out: Record<string, unknown> = {
     id: conn.id, workspace_id: conn.workspace_id, provider: conn.provider, name: conn.name, status: conn.status,
     account_name: conn.account_name, usable: opts.usable ?? true, usable_by: settings.usable_by ?? "admins", read_only: readOnly(conn),
-    writable: w === null ? null : [...w].sort(),
+    writable: w === null ? null : [...w].sort(), platform_app: usesPlatformApp(conn),
   };
+  // `limited`: it reads only the files Plugboard made and the files chosen in the service's picker. `picker`: that
+  // picker can open now (integrations/picker.ts gives its token only for a limited connection).
+  out.limited = await limited(ctx, conn);
+  out.picker = pickerReady(ctx, conn, out.limited as boolean);
   if (opts.admin) {
     let stored: Record<string, any> = {};
     try {
@@ -116,13 +136,33 @@ export async function serialize(ctx: Ctx, conn: IntegrationConnection, opts: { a
       credentials: Object.fromEntries([...plainKeys(provider)].map((k) => [k, settings[k] ?? ""])),
       secrets_set: provider.credentialFields.filter((f) => f.secret && stored[f.key]).map((f) => f.key),
       poll_minutes: settings.poll_minutes ?? provider.pollMinutes,
-      webhook_url: provider.webhooks ? webhookUrl(ctx, conn) : null,
+      webhook_url: provider.webhooks && !usesPlatformApp(conn) ? webhookUrl(ctx, conn) : null, // the server receives its app's webhooks
       webhook_registered: provider.registersWebhooks ? Boolean(stored.webhook) && !settings.webhook_error : null,
       webhook_error: provider.registersWebhooks ? settings.webhook_error ?? null : null,
       last_sync_at: conn.last_sync_at, last_error: conn.last_error, created_at: conn.created_at,
     });
   }
   return out;
+}
+
+/** Whether the connection reads only a part of its account (`Provider.limitedAccess`). The sign-in keeps the answer in
+ *  `settings.limited`. A connection signed in before that record existed is asked through its stored tokens. */
+export async function limited(ctx: Ctx, conn: IntegrationConnection): Promise<boolean> {
+  const kept = (conn.settings ?? {}).limited;
+  if (typeof kept === "boolean") return kept;
+  if (!conn.tokens) return false;
+  try {
+    return getProvider(conn.provider).limitedAccess(await crypto.unseal(ctx, conn.tokens)) ?? false;
+  } catch (e) {
+    if (e instanceof crypto.SecretsError) return false;
+    throw e;
+  }
+}
+
+/** Whether the service's own file picker can open for the connection: it is signed in, its access is limited (a token
+ *  that reads the whole account never goes to a browser), and the server has the picker's values. */
+export function pickerReady(ctx: Ctx, conn: IntegrationConnection, isLimited: boolean): boolean {
+  return conn.status === "connected" && isLimited && getProvider(conn.provider).pickerConfig(ctx, conn) !== null;
 }
 
 /** Whether the service calls the connection's webhook URL (null: an admin sets that up in the service). */
@@ -200,12 +240,17 @@ export async function create(ctx: Ctx, workspaceId: string, providerKey: string,
   settings: Record<string, any>, actor: Actor): Promise<IntegrationConnection> {
   const provider = getProvider(providerKey);
   ctx.db.tx(() => checkFree(ctx, workspaceId, provider));
-  const [plain, sealed] = credentials(provider, creds, { supplied: provider.envCredentials(ctx.env) });
+  // Whose OAuth app: the admin's own (a client id was entered), else the Worker's variables, else the server's app.
+  const supplied = provider.envCredentials(ctx.env);
+  const app = provider.oauth && !String(creds.client_id ?? "").trim() && !supplied.client_id ? edition.oauthApps?.app(ctx, provider.key) ?? null : null;
+  const [plain, sealed] = credentials(provider, creds, app ? { skip: provider.platformFields } : { supplied });
+  // The app's environment is kept, so that links to the service work without the app (`Provider.webUrl`).
+  const fromApp = app ? { app: "platform", ...(app.environment ? { environment: app.environment } : {}) } : {};
   const now = nowIso();
   const conn: IntegrationConnection = {
     id: uuid(), workspace_id: workspaceId, provider: provider.key, name: (name || "").trim().slice(0, 200) || provider.label,
     status: "pending", credentials: await crypto.seal(ctx, sealed), tokens: "", account_id: null, account_name: null,
-    settings: { ...settingsOf(provider, settings), ...plain }, cursor: {}, oauth_nonce: null,
+    settings: { ...settingsOf(provider, settings), ...plain, ...fromApp }, cursor: {}, oauth_nonce: null,
     webhook_token: "ih_" + tokenUrlsafe(24), last_sync_at: null, next_sync_at: null, last_error: null,
     created_by: actor.user_id, created_at: now, updated_at: now,
   };
@@ -233,7 +278,7 @@ export async function update(ctx: Ctx, conn: IntegrationConnection, changes: { n
     const oldSealed = await crypto.unseal(ctx, conn.credentials);
     const oldPlain = Object.fromEntries(Object.entries(current).filter(([k]) => keys.has(k)));
     const [plain, sealed] = credentials(provider, changes.credentials, { plain: oldPlain, sealed: oldSealed, signedIn: Boolean(conn.account_id),
-      supplied: provider.envCredentials(ctx.env) });
+      ...(usesPlatformApp(conn) ? { skip: provider.platformFields } : { supplied: provider.envCredentials(ctx.env) }) });
     changed = !sameJson(plain, oldPlain) || !sameJson(sealed, oldSealed);
     Object.assign(current, plain);
     conn.credentials = await crypto.seal(ctx, sealed);
@@ -291,10 +336,15 @@ export async function authorizeUrl(ctx: Ctx, conn: IntegrationConnection, actor:
   if (!provider.oauth) return null;
   const nonce = tokenUrlsafe(16);
   const payload = encode({ c: conn.id, u: actor.user_id, n: nonce, e: Math.floor(Date.now() / 1000) + STATE_TTL });
-  const state = `${payload}.${await crypto.mac(ctx, payload)}`;
+  const signed = `${payload}.${await crypto.mac(ctx, payload)}`;
   const api = await Api.open(ctx, conn, provider, { detached: true });
+  if (api.platform && !api.app) {
+    throw new Invalid(`Plugboard's ${provider.label} app is not available for this workspace now. To use your own app keys, add a new connection`);
+  }
   if (!api.creds.client_id) throw new Invalid(`${provider.label}: enter the app's client ID before signing in`);
-  const params = provider.authorizeParams(api, redirectUri(ctx), state);
+  // The server's fixed callback reads the slug to find this customer (`readState` takes it off again).
+  const state = api.platform ? `${ctx.tenant.slug}~${signed}` : signed;
+  const params = provider.authorizeParams(api, redirectUri(ctx, conn), state);
   conn.oauth_nonce = nonce;
   if (!ctx.db.run("UPDATE integration_connection SET oauth_nonce = ?, updated_at = ? WHERE id = ?", nonce, nowIso(), conn.id)) {
     throw new NotFound("Connection not found");
@@ -304,6 +354,12 @@ export async function authorizeUrl(ctx: Ctx, conn: IntegrationConnection, actor:
 
 async function readState(ctx: Ctx, state: string): Promise<Record<string, any>> {
   const expired = () => new Invalid("This sign-in has expired or was already used; connect again");
+  // `<slug>~`: the sign-in went through the server's fixed callback. The signed part never holds a `~`.
+  const tilde = (state || "").indexOf("~");
+  if (tilde >= 0) {
+    if (state.slice(0, tilde) !== ctx.tenant.slug) throw new Invalid("This sign-in belongs to another workspace; connect again");
+    state = state.slice(tilde + 1);
+  }
   const i = (state || "").indexOf(".");
   const payload = i < 0 ? state || "" : state.slice(0, i);
   const sig = i < 0 ? "" : state.slice(i + 1);
@@ -339,7 +395,8 @@ export async function complete(ctx: Ctx, state: string, code: string, params: Re
   conn.oauth_nonce = null;
   const api = await Api.open(ctx, conn, provider, { detached: true }); // the tokens aren't stored yet: a refresh stays in memory
   const before = { ...(conn.settings ?? {}) };
-  api.tokens = await provider.exchangeCode(api, code, redirectUri(ctx));
+  if (api.app?.environment) conn.settings = { ...before, environment: api.app.environment };
+  api.tokens = await provider.exchangeCode(api, code, redirectUri(ctx, conn));
   const [accountId, accountName] = await provider.accountInfo(api, params);
   await signedIn(ctx, conn, provider, api, accountId, accountName);
   conn.tokens = await crypto.seal(ctx, api.tokens);
@@ -354,6 +411,8 @@ export async function complete(ctx: Ctx, state: string, code: string, params: Re
     Object.assign(conn, ctx.db.get<IntegrationConnection>("integration_connection", conn.id));
     if (conn.account_id) adopt(ctx, conn, actor);
   });
+  // The server learns which account this connection has (its webhooks name the account). Every sign-in says it again.
+  if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, conn, true);
   return conn;
 }
 
@@ -365,6 +424,7 @@ async function signedIn(ctx: Ctx, conn: IntegrationConnection, provider: Provide
   api.accountId = accountId;
   if (!Object.keys(providerCursor(conn.cursor)).length) conn.cursor = await provider.startCursor(api);
   await writeAccess(conn, provider, api);
+  limitRecord(conn, provider, api);
   await registerWebhook(ctx, conn, provider, api);
   conn.account_id = accountId;
   conn.account_name = accountName;
@@ -379,6 +439,15 @@ async function writeAccess(conn: IntegrationConnection, provider: Provider, api:
   const access = await provider.writeAccess(api);
   const settings = Object.fromEntries(Object.entries(conn.settings ?? {}).filter(([k]) => k !== "writable"));
   if (access !== null) settings.writable = [...access].filter((k) => k in provider.entities || k in provider.writeTargets).sort();
+  conn.settings = settings;
+}
+
+/** Whether the tokens just signed in with reach only a part of the account (`Provider.limitedAccess`), kept with the
+ *  settings as `limited`. Nothing is kept when the provider cannot say. */
+function limitRecord(conn: IntegrationConnection, provider: Provider, api: Api): void {
+  const answer = provider.limitedAccess(api.tokens);
+  const settings = Object.fromEntries(Object.entries(conn.settings ?? {}).filter(([k]) => k !== "limited"));
+  if (answer !== null) settings.limited = answer;
   conn.settings = settings;
 }
 
@@ -464,6 +533,7 @@ export async function disconnect(ctx: Ctx, conn: IntegrationConnection, actor: A
     ctx.db.run("DELETE FROM integration_connection WHERE id = ?", conn.id);
     columnsChanged(ctx, conn, cols, actor);
   });
+  if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, conn, false);
 }
 
 export function getConnection(ctx: Ctx, connectionId: unknown): IntegrationConnection | undefined {

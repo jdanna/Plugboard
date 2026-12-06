@@ -230,6 +230,8 @@ export class QuickBooks extends Provider {
     { key: "income_account", type: "text", label: "Income account for new services", after_connect: true,
       help: "The income account (name or id) of products/services automations create. Empty: “Services”, else “Sales”, else the first income account." },
   ];
+  /** The server's app names the environment, and the server receives the app's webhooks. */
+  platformFields = ["client_id", "client_secret", "environment", "webhook_verifier"];
   createSettings = [{ key: "create_items", type: "toggle", label: "Create products/services that don't exist (as services)", default: false,
     entities: [...NEW_SERVICES] }];
   oauth = { authorizeUrl: "https://appcenter.intuit.com/connect/oauth2", tokenUrl: "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",

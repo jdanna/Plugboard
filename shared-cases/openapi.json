@@ -2660,7 +2660,7 @@
    },
    "Connection": {
     "additionalProperties": false,
-    "description": "A workspace's connection to an outside service. Secrets never come back: `secrets_set` names those stored.\nAdmins get every field; other members get the connections they may build on, without the admin-only ones. `read_only`:\nPlugboard never changes anything in the service through it (steps that would are refused). `writable`: what its\ncredentials may change (entity keys and the provider's `write_targets` keys), read when it signed in; null: everything.\n`webhook_registered`: the service calls `webhook_url` because Plugboard registered it there (null: an admin pastes it there\ninstead); `webhook_error`: why Plugboard couldn't, so changes arrive by polling.",
+    "description": "A workspace's connection to an outside service. Secrets never come back: `secrets_set` names those stored.\nAdmins get every field; other members get the connections they may build on, without the admin-only ones. `read_only`:\nPlugboard never changes anything in the service through it (steps that would are refused). `writable`: what its\ncredentials may change (entity keys and the provider's `write_targets` keys), read when it signed in; null: everything.\n`webhook_registered`: the service calls `webhook_url` because Plugboard registered it there (null: an admin pastes it there\ninstead); `webhook_error`: why Plugboard couldn't, so changes arrive by polling. `platform_app`: the connection uses the server's OAuth app, not the workspace's own app keys;\nits `webhook_url` is null, because the server receives that app's webhooks. `limited`: it reads only the files Plugboard made there and the files a person chose in the service's own file picker (Google Drive's `drive.file`), so it sees no other folder. `picker`: that picker can open for it now (`POST /connections/{id}/picker`).",
     "properties": {
      "account_name": {
       "anyOf": [
@@ -2724,9 +2724,21 @@
       ],
       "title": "Last Sync At"
      },
+     "limited": {
+      "title": "Limited",
+      "type": "boolean"
+     },
      "name": {
       "title": "Name",
       "type": "string"
+     },
+     "picker": {
+      "title": "Picker",
+      "type": "boolean"
+     },
+     "platform_app": {
+      "title": "Platform App",
+      "type": "boolean"
      },
      "poll_minutes": {
       "anyOf": [
@@ -2844,7 +2856,10 @@
      "usable",
      "usable_by",
      "read_only",
-     "writable"
+     "writable",
+     "platform_app",
+     "limited",
+     "picker"
     ],
     "title": "Connection",
     "type": "object"
@@ -5018,7 +5033,8 @@
         "statuses",
         "since",
         "active",
-        "folder"
+        "folder",
+        "ids"
        ],
        "type": "string"
       },
@@ -5447,7 +5463,7 @@
     "type": "object"
    },
    "IntegrationImportIn": {
-    "description": "An import from a connection (`import`: one of its provider's `imports` in /meta), into a new board (`board`) or an\nexisting one (`board_id`) with a column linking the same kind of record. Filters apply as the import offers them:\n`statuses` (labels of the entity's statuses), `since` (a day), `active` (leave inactive or archived ones out), `folder` (file\nrecords in this folder path, and its subfolders unless `recursive` is false). `fields`:\nlookup columns; `name_field`: the text field naming each item (null: the record's own name, which also stands in where it's empty);\n`group_by`: one of the import's; `child` (and `child_fields`): subitems; `related`: record columns for\nthe related records the import offers (their `field` keys). `add_new` adds an automation that adds an item per new record,\n`keep_groups` (status groups) one that moves items to their status's group.",
+    "description": "An import from a connection (`import`: one of its provider's `imports` in /meta), into a new board (`board`) or an\nexisting one (`board_id`) with a column linking the same kind of record. Filters apply as the import offers them:\n`statuses` (labels of the entity's statuses), `since` (a day), `active` (leave inactive or archived ones out), `folder` (file\nrecords in this folder path, and its subfolders unless `recursive` is false). `fields`:\nlookup columns; `name_field`: the text field naming each item (null: the record's own name, which also stands in where it's empty);\n`group_by`: one of the import's; `child` (and `child_fields`): subitems; `related`: record columns for\nthe related records the import offers (their `field` keys). `add_new` adds an automation that adds an item per new record,\n`keep_groups` (status groups) one that moves items to their status's group.\n`ids` (an import whose `filters` name it): only these records, read by id, in place of `folder`: the files a person chose in the\nservice's own file picker. `add_new` does not apply to them.",
     "properties": {
      "active": {
       "default": false,
@@ -5536,6 +5552,24 @@
        }
       ],
       "title": "Group By"
+     },
+     "ids": {
+      "anyOf": [
+       {
+        "items": {
+         "maxLength": 200,
+         "minLength": 1,
+         "type": "string"
+        },
+        "maxItems": 200,
+        "minItems": 1,
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Ids"
      },
      "import": {
       "maxLength": 100,
@@ -7876,6 +7910,41 @@
     "title": "PasswordResetLink",
     "type": "object"
    },
+   "PickerGrant": {
+    "additionalProperties": false,
+    "description": "What the web app opens a service's own file picker with (Google's): a short-lived access token of the connection and the\npicker's public values. `expires_at`: epoch seconds. `app_id`: the Google Cloud project number; `api_key`: the browser API key.",
+    "properties": {
+     "access_token": {
+      "title": "Access Token",
+      "type": "string"
+     },
+     "api_key": {
+      "title": "Api Key",
+      "type": "string"
+     },
+     "app_id": {
+      "title": "App Id",
+      "type": "string"
+     },
+     "client_id": {
+      "title": "Client Id",
+      "type": "string"
+     },
+     "expires_at": {
+      "title": "Expires At",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "access_token",
+     "expires_at",
+     "app_id",
+     "api_key",
+     "client_id"
+    ],
+    "title": "PickerGrant",
+    "type": "object"
+   },
    "Preset": {
     "additionalProperties": false,
     "description": "A starting point for new items (or subitems): `subitem_count` subitems come with each.",
@@ -7956,7 +8025,7 @@
    },
    "ProviderMeta": {
     "additionalProperties": false,
-    "description": "An integration (app/integrations/). `setup_help`: numbered steps in a little Markdown, with `{redirect_uri}` to fill in;\n`credential_fields` are settings (`secret` ones are never sent back). `oauth`: connecting signs in to the service (else\nthe credentials are the sign-in, checked when saved). `multiple_connections`: a workspace may connect several accounts;\notherwise one, and connecting another means disconnecting it first. `registers_webhooks`: Plugboard registers the\nconnection's webhook URL with the service when it signs in. `icon`: a Material Design Icons name, in one color;\n`logo`: the service's own mark, a one-color SVG the web app serves at `/integrations/<logo>` and draws like `icon` (empty: none). `write_targets`: what its steps without a record\ncolumn change, which a connection's `writable` may name beside entity keys (an `integration` setting's `writes_to`).",
+    "description": "An integration (app/integrations/). `setup_help`: numbered steps in a little Markdown, with `{redirect_uri}` to fill in;\n`credential_fields` are settings (`secret` ones are never sent back). `oauth`: connecting signs in to the service (else\nthe credentials are the sign-in, checked when saved). `multiple_connections`: a workspace may connect several accounts;\notherwise one, and connecting another means disconnecting it first. `registers_webhooks`: Plugboard registers the\nconnection's webhook URL with the service when it signs in. `icon`: a Material Design Icons name, in one color;\n`logo`: the service's own mark, a one-color SVG the web app serves at `/integrations/<logo>` and draws like `icon` (empty: none). `write_targets`: what its steps without a record\ncolumn change, which a connection's `writable` may name beside entity keys (an `integration` setting's `writes_to`). `server_app`: the server supplies the OAuth app, so a connection\nneeds no client ID and secret of its own (their `credential_fields` are then not `required`).",
     "properties": {
      "credential_fields": {
       "items": {
@@ -8015,6 +8084,10 @@
       "title": "Registers Webhooks",
       "type": "boolean"
      },
+     "server_app": {
+      "title": "Server App",
+      "type": "boolean"
+     },
      "setup_help": {
       "title": "Setup Help",
       "type": "string"
@@ -8041,6 +8114,7 @@
      "setup_help",
      "credential_fields",
      "oauth",
+     "server_app",
      "webhooks",
      "registers_webhooks",
      "multiple_connections",
@@ -8245,6 +8319,26 @@
      "missing"
     ],
     "title": "RecordOption",
+    "type": "object"
+   },
+   "RecordPickIn": {
+    "properties": {
+     "ids": {
+      "items": {
+       "maxLength": 200,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 50,
+      "minItems": 1,
+      "title": "Ids",
+      "type": "array"
+     }
+    },
+    "required": [
+     "ids"
+    ],
+    "title": "RecordPickIn",
     "type": "object"
    },
    "RecordSample": {
@@ -13096,6 +13190,50 @@
     ]
    }
   },
+  "/api/v1/connections/{connection_id}/picker": {
+   "post": {
+    "description": "What the web app opens the service's own file picker with. Only for a signed-in person (never an API key) who may use the\nconnection, and only for a connected connection with limited access (`Connection.picker`): 403 for one that reads the whole account.\nNever cached.",
+    "operationId": "picker_grant_api_v1_connections__connection_id__picker_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "connection_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Connection Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PickerGrant"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Picker Grant",
+    "tags": [
+     "integrations"
+    ]
+   }
+  },
   "/api/v1/connections/{connection_id}/sync": {
    "post": {
     "operationId": "sync_now_api_v1_connections__connection_id__sync_post",
@@ -13307,6 +13445,64 @@
     "summary": "Connection Options",
     "tags": [
      "boards"
+    ]
+   }
+  },
+  "/api/v1/fields/{field_id}/records/pick": {
+   "post": {
+    "description": "The records with these ids, read from the service and cached, so that a cell can link them: the files a person chose in the\nservice's own file picker, which no search of a limited connection finds. Ids the service does not show to the connection are left out.",
+    "operationId": "pick_records_api_v1_fields__field_id__records_pick_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "field_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Field Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RecordPickIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "items": {
+          "$ref": "#/components/schemas/RecordOption"
+         },
+         "title": "Response 200 Pick Records Api V1 Fields  Field Id  Records Pick Post",
+         "type": "array"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Pick Records",
+    "tags": [
+     "integrations"
     ]
    }
   },

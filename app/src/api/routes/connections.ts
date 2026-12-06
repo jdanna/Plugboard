@@ -7,9 +7,10 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { Ctx } from "../../ctx";
 import { fieldType } from "../../fields/base";
-import { IntegrationError } from "../../integrations/base";
+import { type EntitySpec, IntegrationError, type Provider } from "../../integrations/base";
 import * as connections from "../../integrations/connections";
 import * as crypto from "../../integrations/crypto";
+import * as picker from "../../integrations/picker";
 import * as records from "../../integrations/records";
 import { PROVIDERS, getProvider } from "../../integrations/registry";
 import * as sync from "../../integrations/sync";
@@ -36,6 +37,8 @@ const ConnectionPatch = z.object({ name: z.string().nullable().optional(), crede
 const OAuthCompleteIn = z.object({ state: z.string(), code: z.string().default(""), error: z.string().nullable().optional(),
   params: z.record(z.string(), z.string()).default({}) });
 const RecordSearchIn = z.object({ q: z.string().default(""), limit: z.number().int().min(1).max(50).default(20) });
+const RecordPickIn = z.object({ ids: z.array(z.string().min(1).max(200)).min(1).max(picker.MAX_PICKED) });
+const PICKERS_PER_MINUTE = 20;
 
 /** Credentials and sign-ins go through the web app, not API keys. */
 function browserOnly(act: Actor): void {
@@ -153,14 +156,11 @@ router.get("/connections/:connection_id/choices/:kind", async (c) => {
   return c.json(found.map((x) => ({ value: x.value, label: x.label, hint: x.hint })));
 });
 
-/** Records a record column can link, from the service (a POST: what it finds is cached, so picking one can link it). When
- *  the service can't be asked (signed out, unreachable), records already cached whose names match, if any. */
-router.post("/fields/:field_id/records/search", async (c) => {
+/** The record column of the request, for a member who may write on its board: its connection, provider and kind of
+ *  record. Counts against the member's record requests. */
+function recordColumn(c: C, act: Actor): { conn: IntegrationConnection; provider: Provider; entity: EntitySpec } {
   const ctx = c.get("ctx");
-  const act = actorOf(c);
-  const fieldId = uuidParam(c, "field_id");
-  const b = await body(c, RecordSearchIn);
-  const f = ctx.db.get<Field>("field", fieldId);
+  const f = ctx.db.get<Field>("field", uuidParam(c, "field_id"));
   if (!f) throw new NotFound("Column not found");
   const board = requireBoard(ctx, f.board_id, act, { write: true });
   if (!fieldType(f).cls.linksRecords) throw new NotFound("Column not found");
@@ -175,6 +175,21 @@ router.post("/fields/:field_id/records/search", async (c) => {
   const provider = getProvider(conn.provider);
   const entity = provider.entity(String(cfg.entity));
   ratelimit.check(ctx, `records:${act.user_id}`, 120);
+  return { conn, provider, entity };
+}
+
+function options(conn: IntegrationConnection, provider: Provider, entity: EntitySpec, stored: ExternalRecord[]): Record<string, unknown>[] {
+  return stored.filter((r) => !r.deleted).map((r) => ({ id: r.external_id, name: r.display, status: r.status,
+    url: provider.webUrl(conn, entity.key, r.external_id, r.fields), missing: Boolean(r.deleted) }));
+}
+
+/** Records a record column can link, from the service (a POST: what it finds is cached, so picking one can link it). When
+ *  the service can't be asked (signed out, unreachable), records already cached whose names match, if any. */
+router.post("/fields/:field_id/records/search", async (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const b = await body(c, RecordSearchIn);
+  const { conn, provider, entity } = recordColumn(c, act);
   const q = b.q.trim().slice(0, 200);
   let stored: ExternalRecord[];
   try {
@@ -186,8 +201,32 @@ router.post("/fields/:field_id/records/search", async (c) => {
     stored = records.searchCached(ctx, conn.id, entity.key, q, b.limit);
     if (!stored.length) throw e;
   }
-  return c.json(stored.filter((r) => !r.deleted).map((r) => ({ id: r.external_id, name: r.display, status: r.status,
-    url: provider.webUrl(conn, entity.key, r.external_id, r.fields), missing: Boolean(r.deleted) })));
+  return c.json(options(conn, provider, entity, stored));
+});
+
+/** The records with these ids, read from the service and cached, so that a cell can link them: the files a person
+ *  chose in the service's own picker (`/connections/:id/picker`), which no search of a limited connection finds. Ids the
+ *  service does not show to the connection are left out. */
+router.post("/fields/:field_id/records/pick", async (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const b = await body(c, RecordPickIn);
+  const { conn, provider, entity } = recordColumn(c, act);
+  return c.json(options(conn, provider, entity, await picker.pick(ctx, conn, entity.key, b.ids)));
+});
+
+/** What the web app opens the service's own file picker with (Google's): a short-lived access token of the connection
+ *  and the picker's public values. Only for a person in the web app who may use the connection, and only for a
+ *  connection with limited access: integrations/picker.ts says why a token may go to the browser then. */
+router.post("/connections/:connection_id/picker", async (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  browserOnly(act);
+  const conn = getConn(ctx, uuidParam(c, "connection_id"));
+  connections.checkUsable(ctx, conn, act);
+  ratelimit.check(ctx, `picker:${act.user_id}`, PICKERS_PER_MINUTE);
+  c.header("Cache-Control", "no-store");
+  return c.json(await picker.pickerGrant(ctx, conn, act));
 });
 
 async function readBody(req: Request): Promise<Uint8Array> {
@@ -225,7 +264,7 @@ publicRouter.post("/integrations/hooks/:token", async (c) => {
   const raw = await readBody(c.req.raw);
   const conn = hookConn(ctx, token);
   const provider = getProvider(conn.provider);
-  const creds = { ...(conn.settings ?? {}), ...(await crypto.unseal(ctx, conn.credentials)) };
+  const creds = await connections.webhookCreds(ctx, conn, provider);
   const headers: Record<string, string> = {};
   c.req.raw.headers.forEach((v, k) => (headers[k.toLowerCase()] = v));
   if (!provider.webhooks || !(await provider.verifyWebhook(creds, headers, raw))) throw new Forbidden("Bad signature");

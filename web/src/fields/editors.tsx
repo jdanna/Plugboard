@@ -27,6 +27,7 @@ import { dayValue, fromDateParts, joinRange, splitRange, toDateParts, type DateP
 import { formatClock, formatDuration, parseDuration, timerOf, totalSeconds, useNow } from "./durations";
 import { isEmptyValue, isMultiValued, referenceElement, remoteFiles } from "./types";
 import { useRemoteUploadFields, useUpload } from "./upload";
+import { pickRecords, useFilePicker, usePickerFields } from "../integrations/GooglePicker";
 import { optionOf, viewFor } from "./views";
 import { markdownPreview, memberNames } from "./markdownText";
 import { MdiIcon } from "./icons";
@@ -898,6 +899,7 @@ export function RecordEditor({ field, value, onChange, mode, row }: EditorProps)
   const picker = (
     <>
       <RecordPicker field={field} selected={selected} onPick={(o) => { setOpen(false); void onChange(o?.id ?? null, o ?? null); }} />
+      {service && <RecordChoose field={field} service={service.service} onOpen={() => setOpen(false)} onPick={(o) => void onChange(o.id, o)} />}
       {service?.uploads && <RecordUpload field={field} row={row} service={service.service} replaces={!!selected && !selected.missing} onDone={() => setOpen(false)} />}
     </>
   );
@@ -905,6 +907,31 @@ export function RecordEditor({ field, value, onChange, mode, row }: EditorProps)
     <PopoverCell mode={mode} label={field.name} content={picker} open={open} onOpenChange={setOpen}>
       {selected ? <View field={field} value={selected} /> : <Placeholder>{mode === "panel" ? "Link a record…" : ""}</Placeholder>}
     </PopoverCell>
+  );
+}
+
+/** "Choose from Google Drive": the service's own file picker, for a file that the search does not find (a connection
+ *  with limited access reads only the files Plugboard made and the files chosen here). Shown only when this member can
+ *  open it (`usePickerFields`). The popover closes first: the picker is a window of its own over the page. */
+function RecordChoose({ field, service, onOpen, onPick }: { field: Field; service: string; onOpen: () => void; onPick: (o: RecordOption) => void }) {
+  const target = usePickerFields([field])[0];
+  const pick = useFilePicker();
+  const run = useApiAction();
+  if (!target) return null;
+  const choose = async () => {
+    onOpen();
+    const files = await pick(target.connection.id, { title: `Choose a file for ${field.name}` });
+    if (!files) return;
+    const found = await run(() => pickRecords(field.id, files).then((list) => {
+      if (!list.length) throw new Error(`${service} did not give Plugboard this file. Choose it again.`);
+      return list[0];
+    }), { failed: `Couldn't link the file from ${service}` });
+    if (found) onPick(found);
+  };
+  return (
+    <div className="record-upload">
+      <button className="btn ghost sm" onClick={() => void choose()}><MdiIcon name="folder-search-outline" size={15} /> Choose from {service}</button>
+    </div>
   );
 }
 

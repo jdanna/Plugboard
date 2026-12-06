@@ -5,6 +5,7 @@ import { z } from "zod";
 import { ACTIONS, TRIGGERS } from "../../automations";
 import { EXTRA_TOKENS, SUBITEM_TOKENS } from "../../automations/tokens";
 import type { Ctx } from "../../ctx";
+import { edition } from "../../edition";
 import { ROW_COLUMNS, type Board, type Field, type Row, type View } from "../../models";
 import { FieldConfigError, registeredTypes, typeClass } from "../../fields/base";
 import { normalizeExpression } from "../../fields/computed";
@@ -12,13 +13,14 @@ import { Evaluator } from "../../formula/evaluator";
 import { DOCS } from "../../formula/functions";
 import { parse } from "../../formula/parser";
 import { FormulaError, toJson } from "../../formula/values";
-import { redirectUri } from "../../integrations/connections";
+import { canonical, redirectUri } from "../../integrations/connections";
 // NEEDS(integrations): the provider modules register themselves when `integrations/providers.ts` is imported (by the
 // module that mounts the integrations); /meta lists the providers registered by then.
 import { PROVIDERS } from "../../integrations/registry";
 import { canSeeBoard, getBoard, requireBoard, requireRow, requireWorkspace, rowGate, visibleViews } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import { describeTemplates } from "../../services/boardDefaults";
+import { entitlements } from "../../services/entitlements";
 import { BoardService } from "../../services/boards";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
 import { EVENT_TYPES, describeEventType } from "../../services/events";
@@ -37,18 +39,21 @@ import { body, query, uuidParam } from "../validate";
 
 export const router = new Hono<HonoEnv>();
 
-// /meta's body per public address (its only input besides the code): built once per isolate, it's the same for everyone.
-const META = new Map<string, { body: string; etag: string }>();
+// /meta's body per public address, built once per isolate: it's the same for everyone. Its inputs besides the code are
+// the address and the server's OAuth apps for this customer (the entitlements record): `key` changes with them, so a
+// rollout of an app shows without a restart.
+const META = new Map<string, { key: string; body: string; etag: string }>();
 
 /** Catalog of column types, formula functions, automation triggers/actions, tokens and event types. */
 router.get("/meta", async (c) => {
   const ctx = c.get("ctx");
-  const key = ctx.tenant.origin;
-  let cached = META.get(key);
-  if (!cached) {
+  const e = entitlements(ctx.db);
+  const key = `${e?.updated_at ?? ""}|${canonical(e?.apps ?? {})}`;
+  let cached = META.get(ctx.tenant.origin);
+  if (!cached || cached.key !== key) {
     const text = JSON.stringify(meta(ctx));
-    cached = { body: text, etag: `"${(await sha256Hex(text)).slice(0, 32)}"` };
-    META.set(key, cached);
+    cached = { key, body: text, etag: `"${(await sha256Hex(text)).slice(0, 32)}"` };
+    META.set(ctx.tenant.origin, cached);
   }
   const headers = { ETag: cached.etag, "Cache-Control": "no-cache" }; // the browser asks again each time; a deploy changes the tag
   // The tag's digest, not its exact form: a compressing proxy may mark it weak (W/) or add a suffix.
@@ -71,7 +76,7 @@ function meta(ctx: Ctx): Record<string, unknown> {
     limits: { rows_per_board: MAX_BOARD_ROWS },
     events: Object.fromEntries(Object.entries(EVENT_TYPES).map(([k, t]) => [k, describeEventType(t)])),
     board_templates: describeTemplates(),
-    integrations: [...PROVIDERS.values()].map((p) => p.describe(ctx.env)),
+    integrations: [...PROVIDERS.values()].map((p) => p.describe(ctx.env, edition.oauthApps?.app(ctx, p.key) ?? null)),
     oauth_redirect_uri: redirectUri(ctx),
   };
 }

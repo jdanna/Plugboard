@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { canWrite, stepAvailable, writableConnection, writableLabels } from "./integrations";
-import type { Connection, ProviderMeta, SettingMeta, StepMeta } from "./types";
+import {
+  availableProviders, canPick, canWrite, connectFields, limitedAccess, limitedFolderHint, missingCredential, platformApp, providerToConnect, serverApp,
+  settingsFields, shownValues,
+  stepAvailable, writableConnection, writableLabels,
+} from "./integrations";
+import type { Connection, Meta, ProviderMeta, SettingMeta, StepMeta } from "./types";
 
 const conn = (provider: string, read_only: boolean, more: Partial<Connection> = {}) =>
   ({ id: provider + read_only, provider, read_only, status: "connected", usable: true, ...more }) as Connection;
@@ -74,5 +78,107 @@ describe("steps offered by connections", () => {
     expect(writableLabels(p, contactsOnly({ writable: ["Contact", "notes"] }))).toEqual(["Contact", "Notes"]);
     expect(writableLabels(p, contactsOnly({ writable: [] }))).toEqual([]);
     expect(writableLabels(p, conn("scope", false, { writable: null }))).toBeNull();
+  });
+});
+
+describe("the server's OAuth app", () => {
+  const field = (key: string, more: Partial<SettingMeta> = {}) => ({ key, type: "text", label: key, ...more }) as SettingMeta;
+  const qbo = (more: Record<string, unknown> = {}) => ({
+    key: "quickbooks", label: "QuickBooks", oauth: true, multiple_connections: false, entities: [], write_targets: [],
+    credential_fields: [
+      field("client_id", { required: true }), field("client_secret", { required: true, secret: true }),
+      field("environment", { type: "select", options: ["sandbox", "production"], required: true }),
+      field("webhook_verifier", { secret: true, after_connect: true }), field("income_account", { after_connect: true }),
+    ], ...more,
+  }) as unknown as ProviderMeta;
+  const dropbox = (more: Record<string, unknown> = {}) => ({
+    key: "dropbox", label: "Dropbox", oauth: true, multiple_connections: true, entities: [], write_targets: [],
+    credential_fields: [field("client_id", { required: true }), field("client_secret", { required: true, secret: true }), field("upload_folder")],
+    ...more,
+  }) as unknown as ProviderMeta;
+  const keys = (fields: SettingMeta[]) => fields.map((f) => f.key);
+
+  it("treats an absent flag as false (an older server)", () => {
+    expect(serverApp(qbo())).toBe(false);
+    expect(serverApp(qbo({ server_app: true }))).toBe(true);
+    expect(serverApp(qbo({ server_app: true, oauth: false }))).toBe(false);
+    expect(serverApp(undefined)).toBe(false);
+    expect(platformApp(conn("quickbooks", false))).toBe(false);
+    expect(platformApp(conn("quickbooks", false, { platform_app: true } as Partial<Connection>))).toBe(true);
+    expect(platformApp(undefined)).toBe(false);
+  });
+  // What /meta sends with the platform's app: the app's fields stop being required.
+  const optional = (p: ProviderMeta) => ({ ...p, credential_fields: p.credential_fields.map((f) => ({ ...f, required: false })) });
+  it("asks only for what applies before the sign-in, and none of the app's fields with the server's app", () => {
+    expect(keys(connectFields(qbo(), false))).toEqual(["client_id", "client_secret", "environment"]);
+    expect(keys(connectFields(optional(qbo({ server_app: true })), false))).toEqual([]);
+    expect(keys(connectFields(optional(qbo({ server_app: true })), true))).toEqual(["client_id", "client_secret", "environment"]);
+    // The Worker's own keys (self-hosted) give no environment: the admin still picks it.
+    expect(keys(connectFields(qbo({ server_app: true }), false))).toEqual(["environment"]);
+    expect(keys(connectFields(dropbox({ server_app: true }), false))).toEqual(["upload_folder"]);
+    expect(keys(connectFields(dropbox(), false))).toEqual(["client_id", "client_secret", "upload_folder"]);
+  });
+  it("checks and sends only the fields shown", () => {
+    const simple = connectFields(optional(qbo({ server_app: true })), false);
+    const defaults = { environment: "sandbox" };
+    expect(missingCredential(simple, defaults)).toBe(false);
+    expect(shownValues(simple, defaults)).toEqual({});
+    expect(missingCredential(connectFields(qbo({ server_app: true }), false), {})).toBe(true);  // the environment
+    const own = connectFields(qbo({ server_app: true }), true);
+    expect(missingCredential(own, defaults)).toBe(true);
+    expect(missingCredential(own, { ...defaults, client_id: "a", client_secret: " " })).toBe(true);
+    expect(missingCredential(own, { ...defaults, client_id: "a", client_secret: "b" })).toBe(false);
+    const box = connectFields(dropbox({ server_app: true }), false);
+    expect(shownValues(box, { upload_folder: "/Up", client_id: "x" })).toEqual({ upload_folder: "/Up" });
+  });
+  it("hides the app's fields in the settings of a connection on the platform's app", () => {
+    const own = conn("quickbooks", false);
+    const platform = conn("quickbooks", false, { platform_app: true } as Partial<Connection>);
+    expect(keys(settingsFields(qbo({ server_app: true }), own))).toEqual(["client_id", "client_secret", "environment", "webhook_verifier", "income_account"]);
+    expect(keys(settingsFields(qbo({ server_app: true }), platform))).toEqual(["income_account"]);
+    expect(keys(settingsFields(dropbox(), conn("dropbox", false, { platform_app: true } as Partial<Connection>)))).toEqual(["upload_folder"]);
+    expect(settingsFields(undefined, platform)).toEqual([]);
+  });
+  it("opens ?connect= only for a provider the workspace can connect now, and only for an admin", () => {
+    const meta = { integrations: [qbo(), dropbox()] } as unknown as Meta;
+    expect(providerToConnect("quickbooks", meta, [], true)?.key).toBe("quickbooks");
+    expect(providerToConnect("quickbooks", meta, [], false)).toBeNull();
+    expect(providerToConnect("quickbooks", meta, [conn("quickbooks", false)], true)).toBeNull();  // one per workspace
+    expect(providerToConnect("dropbox", meta, [conn("dropbox", false)], true)?.key).toBe("dropbox");  // may connect several
+    expect(providerToConnect("nope", meta, [], true)).toBeNull();
+    expect(providerToConnect(null, meta, [], true)).toBeNull();
+    expect(availableProviders(meta, [conn("quickbooks", false)]).map((p) => p.key)).toEqual(["dropbox"]);
+  });
+});
+
+describe("a connection with limited access, and the service's file picker", () => {
+  const drive = (more: Partial<Connection> = {}) => conn("gdrive", false, more);
+  it("limited: only what the server says; an older server says nothing", () => {
+    expect(limitedAccess(drive({ limited: true }))).toBe(true);
+    expect(limitedAccess(drive({ limited: false }))).toBe(false);
+    expect(limitedAccess(drive())).toBe(false);
+    expect(limitedAccess(undefined)).toBe(false);
+  });
+  it("the picker opens only for a connected connection that has one and that the member may use", () => {
+    expect(canPick(drive({ picker: true }))).toBe(true);
+    expect(canPick(drive({ picker: true, read_only: true }))).toBe(true); // choosing a file changes nothing in the service
+    expect(canPick(drive({ picker: false }))).toBe(false);
+    expect(canPick(drive())).toBe(false);
+    expect(canPick(drive({ picker: true, usable: false }))).toBe(false);
+    expect(canPick(drive({ picker: true, status: "needs_reauth" }))).toBe(false);
+    expect(canPick(undefined)).toBe(false);
+  });
+  it("a folder field gets a hint only on a limited connection", () => {
+    expect(limitedFolderHint(drive({ limited: true }), "Google Drive")).toMatch(/only the folders that it made in Google Drive/);
+    expect(limitedFolderHint(drive(), "Google Drive")).toBeUndefined();
+    expect(limitedFolderHint(undefined, "Google Drive")).toBeUndefined();
+  });
+  it("the picker's values are app fields: a connection on the platform's app does not show them", () => {
+    const p = { credential_fields: [{ key: "client_id" }, { key: "client_secret" }, { key: "upload_folder" }, { key: "app_id", after_connect: true },
+      { key: "api_key", after_connect: true }], oauth: true, server_app: true } as unknown as ProviderMeta;
+    expect(settingsFields(p, drive({ platform_app: true } as Partial<Connection>)).map((f) => f.key)).toEqual(["upload_folder"]);
+    expect(settingsFields(p, drive()).map((f) => f.key)).toEqual(["client_id", "client_secret", "upload_folder", "app_id", "api_key"]);
+    expect(connectFields(p, true).map((f) => f.key)).toEqual(["client_id", "client_secret", "upload_folder"]);
+    expect(connectFields(p, false).map((f) => f.key)).toEqual(["upload_folder"]);
   });
 });

@@ -4,7 +4,7 @@
 import { CopyIcon, DownloadIcon, ReloadIcon, TrashIcon } from "@radix-ui/react-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { useConfirm } from "../../components/ui/confirm";
 import { Checkbox, Field, Modal, Pill, Select, Spinner } from "../../components/ui/primitives";
 import { useToast } from "../../components/ui/toast";
@@ -12,8 +12,11 @@ import { ProviderIcon } from "../../fields/icons";
 import { useWorkspace } from "../../layout/workspace";
 import { api, errorMessage } from "../../lib/api";
 import { useApiAction, useConnections, useMeta } from "../../lib/hooks";
-import { holdsRecords, providerOf, writableLabels } from "../../lib/integrations";
-import type { Connection, ConnectionCreated, ProviderMeta, SettingMeta } from "../../lib/types";
+import {
+  availableProviders, connectFields, holdsRecords, missingCredential, platformApp, providerOf, providerToConnect, serverApp,
+  settingsFields, shownValues, writableLabels,
+} from "../../lib/integrations";
+import { isAdmin, type Connection, type ConnectionCreated, type ProviderMeta, type SettingMeta } from "../../lib/types";
 import { copy, timeAgo } from "../../lib/util";
 import { SettingsCard, SettingsSection } from "../Section";
 
@@ -66,11 +69,17 @@ export function IntegrationsSection() {
   const confirm = useConfirm();
   const [connecting, setConnecting] = useState<ProviderMeta | null>(null);
   const [editing, setEditing] = useState<Connection | null>(null);
+  const [params, setParams] = useSearchParams();
   const invalidate = [["connections", ws.id]];
-  // A provider connects one account per workspace unless it says otherwise: then it leaves Available once connected
-  // (one that may connect several, Slack, stays, offering another).
-  const providers = (meta.data?.integrations ?? []).filter((p) =>
-    p.multiple_connections || !(connections.data ?? []).some((c) => c.provider === p.key));
+  const providers = availableProviders(meta.data, connections.data);
+  // "?connect=<provider key>" (links from a service's own pages, such as Intuit's): opens its connect dialog, once.
+  useEffect(() => {
+    const key = params.get("connect");
+    if (!key || !meta.data || !connections.data) return;
+    setParams((p) => { p.delete("connect"); return p; }, { replace: true });
+    const p = providerToConnect(key, meta.data, connections.data, isAdmin(ws.role));
+    if (p) setConnecting(p);
+  }, [params, setParams, meta.data, connections.data, ws.role]);
   const signIn = (c: Connection) => run(async () => {
     const r = await api.post<{ authorize_url: string }>(`/connections/${c.id}/authorize`);
     window.location.assign(r.authorize_url);
@@ -152,6 +161,7 @@ function ConnectDialog({ workspaceId, provider, onClose }: { workspaceId: string
   const [values, setValues] = useState<Record<string, string>>({});
   const [usableBy, setUsableBy] = useState("admins");
   const [readOnly, setReadOnly] = useState(false);
+  const [ownApp, setOwnApp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!provider) return;
@@ -159,11 +169,16 @@ function ConnectDialog({ workspaceId, provider, onClose }: { workspaceId: string
     setValues(Object.fromEntries(provider.credential_fields.filter((f) => f.options?.length).map((f) => [f.key, f.options![0]])));
     setUsableBy("admins");
     setReadOnly(false);
+    setOwnApp(false);
     setError(null);
   }, [provider]);
+  // With the server's app, the admin only signs in. "Use your own app" brings back the keys and the setup steps.
+  const offersApp = serverApp(provider ?? undefined);
+  const simple = offersApp && !ownApp;
+  const fields = provider ? connectFields(provider, ownApp) : [];
   const create = useMutation({
     mutationFn: () => api.post<ConnectionCreated>(`/workspaces/${workspaceId}/connections`, {
-      provider: provider!.key, name, credentials: values, settings: { usable_by: usableBy, read_only: readOnly },
+      provider: provider!.key, name, credentials: simple ? shownValues(fields, values) : values, settings: { usable_by: usableBy, read_only: readOnly },
     }),
     onSuccess: (r) => {
       if (r.authorize_url) return window.location.assign(r.authorize_url);
@@ -173,7 +188,7 @@ function ConnectDialog({ workspaceId, provider, onClose }: { workspaceId: string
     },
     onError: (e) => setError(errorMessage(e)),
   });
-  const missing = provider?.credential_fields.some((f) => f.required && !f.after_connect && !values[f.key]?.trim());
+  const missing = missingCredential(fields, values);
   return (
     <Modal open={!!provider} onOpenChange={(o) => !o && onClose()} wide title={`Connect ${provider?.label ?? ""}`}
       description={provider?.oauth === false ? `Plugboard checks the credentials with ${provider.label} when you connect.`
@@ -183,22 +198,29 @@ function ConnectDialog({ workspaceId, provider, onClose }: { workspaceId: string
           {error && <span className="error-text" style={{ marginRight: "auto" }}>{error}</span>}
           <button className="btn ghost" onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={missing || create.isPending} onClick={() => create.mutate()}>
-            {provider?.oauth === false ? "Connect" : "Continue to sign in"}
+            {provider?.oauth === false ? "Connect" : simple ? `Sign in with ${provider?.label}` : "Continue to sign in"}
           </button>
         </>
       }>
       {provider && (
         <div className="stack">
-          <HelpText text={provider.setup_help} values={{ redirect_uri: meta.data?.oauth_redirect_uri ?? "" }} />
+          {!simple && <HelpText text={provider.setup_help} values={{ redirect_uri: meta.data?.oauth_redirect_uri ?? "" }} />}
           <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></Field>
           {/* Fields marked `after_connect` (a webhook's verifier) need the connection first: its Settings ask for them. */}
-          {provider.credential_fields.filter((f) => !f.after_connect).map((f) => (
+          {fields.map((f) => (
             <CredentialInput key={f.key} setting={f} value={values[f.key] ?? ""} onChange={(v) => setValues({ ...values, [f.key]: v })} />
           ))}
           <Field label="Who can use it" hint="In record columns and automations. Admins always can.">
             <Select value={usableBy} onChange={setUsableBy} options={USABLE_BY} />
           </Field>
           {holdsRecords(provider) && <ReadOnlyToggle value={readOnly} onChange={setReadOnly} provider={provider.label} />}
+          {offersApp && (
+            <p className="hint">
+              {simple
+                ? <>No setup needed. <button type="button" className="link-btn" onClick={() => setOwnApp(true)}>Use your own app</button> instead.</>
+                : <>Or skip the setup: <button type="button" className="link-btn" onClick={() => setOwnApp(false)}>sign in without your own app</button>.</>}
+            </p>
+          )}
         </div>
       )}
     </Modal>
@@ -222,11 +244,15 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
     setPoll(String(connection.poll_minutes ?? 5));
   }, [connection]);
   if (!connection) return null;
+  // On the platform's app the app's keys, its environment and its webhooks are the platform's: none of them show here.
+  const ownKeys = !platformApp(connection);
+  const fields = settingsFields(provider, connection);
   // The credential the service gives back for its webhooks (Intuit's verifier token, Paddle's secret key).
-  const webhookField = provider?.credential_fields.find((f) => f.after_connect && f.secret);
+  const webhookField = fields.find((f) => f.after_connect && f.secret);
   const save = async () => {
     const r = await run(() => api.patch(`/connections/${connection.id}`, {
-      name, credentials: values, settings: { usable_by: usableBy, poll_minutes: Number(poll) || 5, read_only: readOnly },
+      name, credentials: ownKeys ? values : shownValues(fields, values),
+      settings: { usable_by: usableBy, poll_minutes: Number(poll) || 5, read_only: readOnly },
     }), { failed: "Couldn't save", ok: "Saved", invalidate: [["connections", connection.workspace_id]] });
     if (r) onClose();
   };
@@ -235,7 +261,7 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
       footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn primary" onClick={save}>Save</button></>}>
       <div className="stack">
         <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></Field>
-        {provider?.credential_fields.map((f) => (
+        {fields.map((f) => (
           <CredentialInput key={f.key} setting={f} value={values[f.key] ?? ""} onChange={(v) => setValues({ ...values, [f.key]: v })}
             stored={connection.secrets_set?.includes(f.key)} />
         ))}
@@ -254,7 +280,7 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
             <div><Pill color={connection.webhook_registered ? "green" : "slate"}>{connection.webhook_registered ? "Registered" : "Not registered"}</Pill></div>
           </Field>
         )}
-        {connection.webhook_url && !provider?.registers_webhooks && (
+        {ownKeys && connection.webhook_url && !provider?.registers_webhooks && (
           <Field label="Webhook URL" hint={`Paste it into the webhook settings in ${provider?.label ?? "the service"}${webhookField
             ? `, then enter the ${webhookField.label.toLowerCase()} it gives you in ${webhookField.label} above` : ""}.`}>
             <div className="row">
@@ -263,7 +289,7 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
             </div>
           </Field>
         )}
-        {provider && <HelpText text={provider.setup_help} values={{ redirect_uri: meta.data?.oauth_redirect_uri ?? "" }} />}
+        {provider && ownKeys && <HelpText text={provider.setup_help} values={{ redirect_uri: meta.data?.oauth_redirect_uri ?? "" }} />}
       </div>
     </Modal>
   );

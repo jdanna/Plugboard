@@ -66,9 +66,34 @@ To make someone else an owner, open their menu under *Settings → Organization 
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_SECURITY` | , `587`, , , `starttls` | Email: invites, password reset links, notifications. Empty `SMTP_HOST`: no email (create accounts yourself). `SMTP_SECURITY`: `starttls`, `ssl` or `none` |
 | `GITHUB_*`, `GOOGLE_*` | | Sign-in with GitHub or Google for existing accounts; callback `$PUBLIC_URL/api/auth/callback/<provider>` |
 | `QUICKBOOKS_*`, `DROPBOX_*`, `GDRIVE_*` | | OAuth apps for integrations; redirect `$PUBLIC_URL/integrations/callback`. Empty: each connection gives its own |
+| `GDRIVE_APP_ID`, `GDRIVE_API_KEY` | | Google's file picker for connections on `GDRIVE_CLIENT_ID`: the project number and a browser API key (see "Google Drive"). Empty: no picker |
 | `SECRETS_KEY` | generated | A spare key that can open sealed credentials. The server seals with its own secret, which is in the database. A restore does not need this key. |
 | `MAILER_TOKEN` | generated | Between the app and its mailer container |
 | `SETUP_TOKEN` | generated | Lets `scripts/create-owner.sh` make the first account |
+
+### Google Drive
+
+A Google Drive connection uses the scope `drive.file`. Plugboard reads and changes only the files it made in Drive and
+the files a person chooses in Google's file picker ("Choose from Google Drive"). It does not see the other files and
+folders. Plugboard makes its upload folder itself, also when Drive has a folder of that name already.
+
+1. In the Google Cloud console, create a project. Enable the **Google Drive API** and the **Google Picker API**.
+2. Set up the consent screen and add the scope `.../auth/drive.file`.
+3. Create an OAuth client of type *Web application* with the redirect URI `$PUBLIC_URL/integrations/callback`.
+4. Create an API key. Restrict it to the Google Picker API and to the websites `$PUBLIC_URL/*` and
+   `https://docs.google.com/*`.
+5. Copy the project number from the project's *Welcome* page.
+
+Give these values to the server or to one connection:
+
+- The server: set `GDRIVE_CLIENT_ID`, `GDRIVE_CLIENT_SECRET`, `GDRIVE_APP_ID` (the project number) and `GDRIVE_API_KEY`
+  in `.env`. Then run `docker compose up -d`.
+- One connection: enter the client ID and the client secret when you connect (Settings → Integrations). Then enter the
+  project number and the API key in the connection's settings.
+
+Without the project number and the API key, the connection works, but it has no file picker: it links only the files
+that Plugboard uploaded. A connection made by an earlier version keeps its access to all of Drive, and has no picker,
+until its next sign-in.
 
 ## HTTPS
 

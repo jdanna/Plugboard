@@ -26,6 +26,7 @@ import { RowService } from "../services/rows";
 import { freeName } from "../services/validation";
 import { type EntitySpec, type ImportChild, type ImportRelated, type ImportSpec, NAME_KINDS, type Provider, type RecordData, type RemoteField, cleanPath } from "./base";
 import * as connections from "./connections";
+import type { Api } from "./http";
 import { getProvider } from "./registry";
 import * as sync from "./sync";
 
@@ -63,7 +64,12 @@ export interface Choice {
   /** File records in this folder only (a path; "": the top), with its subfolders when `recursive`. */
   folder: string | null;
   recursive: boolean;
+  /** Only these records, read by id (the files a person chose in the service's own picker). null: the filters decide. */
+  ids: string[] | null;
 }
+
+/** The records an import of chosen ids may name. Each one is a request to the service. */
+export const MAX_IDS = 200;
 
 export function whereOfChoice(c: Choice): Record<string, any> {
   const out: Record<string, any> = {};
@@ -82,7 +88,7 @@ export function itemName(r: RecordData, nameField: string | null | undefined): s
 
 export function choose(provider: Provider, kind: string, opts: { statuses?: string[] | null; since?: string | null; active?: boolean;
   fields?: string[] | null; groupBy?: string | null; child?: string | null; childFields?: string[] | null; related?: string[] | null;
-  addNew?: boolean; keepGroups?: boolean; nameField?: string | null; folder?: string | null; recursive?: boolean } = {}): Choice {
+  addNew?: boolean; keepGroups?: boolean; nameField?: string | null; folder?: string | null; recursive?: boolean; ids?: string[] | null } = {}): Choice {
   const spec = provider.importSpec(kind);
   const entity = provider.entity(spec.entity);
   known(entity, opts.fields ?? []);
@@ -102,13 +108,21 @@ export function choose(provider: Provider, kind: string, opts: { statuses?: stri
   const named = opts.nameField ? entity.readField(opts.nameField) : null;
   if (opts.nameField && (!named || !NAME_KINDS.includes(named.kind))) throw new Invalid(`${entity.label} items can't be named by ${opts.nameField}`);
   const grouped = opts.groupBy ? entity.readField(opts.groupBy) : null;
+  let chosen: string[] | null = null;
+  if (opts.ids !== null && opts.ids !== undefined) {
+    if (!spec.filters.includes("ids")) throw new Invalid(`${spec.label} can't be chosen one by one`);
+    chosen = [...new Set(opts.ids.map((i) => String(i).trim()).filter(Boolean))];
+    if (!chosen.length) throw new Invalid(`Choose at least one of the ${spec.label.toLowerCase()}`);
+    if (chosen.length > MAX_IDS) throw new Invalid(`Choose up to ${MAX_IDS} at a time`);
+  }
   return {
     spec, statuses: spec.filters.includes("statuses") ? statuses : null, since: spec.filters.includes("since") ? opts.since ?? null : null,
     active: Boolean(opts.active) && spec.filters.includes("active"), fields: [...new Set(opts.fields ?? [])], groupBy: opts.groupBy || null,
-    child: kid, childFields: kid ? [...new Set(opts.childFields ?? [])] : [], related: rels, addNew: Boolean(opts.addNew),
+    child: kid, childFields: kid ? [...new Set(opts.childFields ?? [])] : [], related: rels,
+    addNew: Boolean(opts.addNew) && chosen === null, // "new ones" has no meaning for a list of chosen records
     keepGroups: Boolean(opts.keepGroups) && grouped !== null && grouped.kind === "status", nameField: opts.nameField || null,
-    folder: opts.folder !== null && opts.folder !== undefined && spec.filters.includes("folder") ? cleanPath(opts.folder || "") : null,
-    recursive: opts.recursive ?? true,
+    folder: chosen === null && opts.folder !== null && opts.folder !== undefined && spec.filters.includes("folder") ? cleanPath(opts.folder || "") : null,
+    recursive: opts.recursive ?? true, ids: chosen,
   };
 }
 
@@ -118,14 +132,28 @@ function known(entity: EntitySpec, keys: string[]): void {
 }
 
 // ── reading ──
-/** How many records would come in (about: null when the service can't say) and the first few. */
+/** One page of the import's records, and where the next page starts: the chosen ones by id (one page), else the
+ *  provider's list under the filters. */
+async function recordsPage(provider: Provider, api: Api, choice: Choice, after: any = null): Promise<[RecordData[], any]> {
+  if (choice.ids !== null) return [await provider.fetch(api, choice.spec.entity, choice.ids), null];
+  return provider.listRecords(api, choice.spec.entity, whereOfChoice(choice), after);
+}
+
+/** How many records would come in (about: null when the service can't say) and the first few. Of chosen records only
+ *  the first few are read (each one is a request): the count is the number chosen, less those of the few that the
+ *  service did not give. */
 export async function preview(ctx: Ctx, conn: IntegrationConnection, choice: Choice): Promise<Record<string, unknown>> {
   const provider = getProvider(conn.provider);
   const api = await connections.api(ctx, conn);
+  if (choice.ids !== null) {
+    const asked = choice.ids.slice(0, SAMPLE);
+    const got = (await provider.fetch(api, choice.spec.entity, asked)).filter((r) => !r.deleted);
+    return { count: choice.ids.length - (asked.length - got.length), sample: got.map((r) => ({ id: r.id, name: r.display, status: r.status, fields: r.fields })) };
+  }
   let count = await provider.countRecords(api, choice.spec.entity, whereOfChoice(choice));
-  const [page, more] = await provider.listRecords(api, choice.spec.entity, whereOfChoice(choice));
-  if (count === null && (more === null || more === undefined)) count = page.length;
-  return { count, sample: page.slice(0, SAMPLE).map((r) => ({ id: r.id, name: r.display, status: r.status, fields: r.fields })) };
+  const [first, more] = await recordsPage(provider, api, choice);
+  if (count === null && (more === null || more === undefined)) count = first.length;
+  return { count, sample: first.slice(0, SAMPLE).map((r) => ({ id: r.id, name: r.display, status: r.status, fields: r.fields })) };
 }
 
 export interface Read {
@@ -153,9 +181,9 @@ export async function read(ctx: Ctx, conn: IntegrationConnection, choice: Choice
   const api = await connections.api(ctx, conn);
   let after: any = null;
   for (;;) {
-    const [page, next] = await provider.listRecords(api, spec.entity, whereOfChoice(choice), after);
+    const [recs, next] = await recordsPage(provider, api, choice, after);
     after = next;
-    for (const r of page) {
+    for (const r of recs) {
       if (!seen.has(r.id) && !skip.has(r.id) && !r.deleted) {
         seen.add(r.id);
         main.push(r);

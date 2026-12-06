@@ -12,7 +12,9 @@ import { Checkbox, Pill, Segmented, Select, Spinner } from "../components/ui/pri
 import { linksRecords } from "../fields/types";
 import { api, errorMessage } from "../lib/api";
 import { useApiAction, useBoard, useBoards, useDebounced, useMeta } from "../lib/hooks";
-import { providerOf, readableFields, statusColor } from "../lib/integrations";
+import { useFilePicker } from "../integrations/GooglePicker";
+import { MAX_IMPORT_PICK, type PickedFile, addPicked, fileCount } from "../integrations/picker";
+import { canPick, limitedAccess, limitedFolderHint, providerOf, readableFields, statusColor } from "../lib/integrations";
 import type {
   Connection, EntityMeta, ImportSpecMeta, IntegrationImportEvent, IntegrationImportPreview, IntegrationImportResult, ProviderMeta, RemoteFieldMeta,
 } from "../lib/types";
@@ -72,6 +74,17 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
   // A folder of a file service (Dropbox, Google Drive): its upload folder to start with, when the admin's view shows it.
   const [dir, setDir] = useState(() => connection.credentials?.upload_folder ?? "");
   const [recursive, setRecursive] = useState(true);
+  // Files chosen in the service's own picker, in place of a folder (an import with the `ids` filter, a connection with a
+  // picker). A connection with limited access starts there: it finds no folder that Plugboard did not make.
+  const canChoose = has("ids") && canPick(connection);
+  const [which, setWhich] = useState<"folder" | "chosen">(() => (canChoose && limitedAccess(connection) ? "chosen" : "folder"));
+  const [chosen, setChosen] = useState<PickedFile[]>([]);
+  const pick = useFilePicker();
+  const byIds = canChoose && which === "chosen";
+  const chooseFiles = async () => {
+    const files = await pick(connection.id, { multi: true, max: MAX_IMPORT_PICK, title: `Choose files to import from ${provider.label}` });
+    if (files) setChosen((have) => addPicked(have, files));
+  };
   const [fields, setFields] = useState<Set<string>>(() => new Set(spec.fields));
   const nameable = readableFields(entity).filter((f) => NAME_KINDS.includes(f.kind));
   const [nameField, setNameField] = useState(() => nameable.find((f) => f.key === "name")?.key ?? LISTED);
@@ -99,27 +112,27 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
     ...(has("statuses") ? { statuses: entity.statuses.map((s) => s.label).filter((s) => statuses.has(s)) } : {}),
     ...(has("since") && since ? { since } : {}),
     ...(has("active") ? { active } : {}),
-    ...(has("folder") ? { folder: dir.trim(), recursive } : {}),
-  }), [spec, statuses, since, active, dir, recursive]); // eslint-disable-line react-hooks/exhaustive-deps
+    ...(byIds ? { ids: chosen.map((f) => f.id) } : has("folder") ? { folder: dir.trim(), recursive } : {}),
+  }), [spec, statuses, since, active, dir, recursive, byIds, chosen]); // eslint-disable-line react-hooks/exhaustive-deps
   const settled = useDebounced(where, 400);
   const preview = useQuery({
     queryKey: ["integration-import-preview", connection.id, settled],
     queryFn: () => api.post<IntegrationImportPreview>(`/workspaces/${workspaceId}/import/integrations/${connection.id}/preview`, settled),
-    enabled: !has("statuses") || !!settled.statuses?.length,
+    enabled: (!has("statuses") || !!settled.statuses?.length) && (!("ids" in settled) || !!settled.ids?.length),
     staleTime: 60_000, retry: false,
   });
   // An existing board takes these records only through a column linking them from this connection.
   const linked = board.data?.fields.some((f) => linksRecords(f.type) && f.config.connection_id === connection.id && f.config.entity === spec.entity);
   const statusesOk = !has("statuses") || statuses.size > 0;
   const destOk = dest === "new" ? !!name.trim() : !!linked;
-  const canImport = statusesOk && destOk && !busy && preview.data?.count !== 0;
+  const canImport = statusesOk && destOk && !busy && preview.data?.count !== 0 && (!byIds || chosen.length > 0);
 
   const submit = async () => {
     setBusy(true);
     setStep(null);
     const body = {
       ...where, name_field: nameField === LISTED ? null : nameField, fields: [...fields], group_by: groupBy === ONE_GROUP ? null : groupBy, keep_groups: byStatus && keepGroups,
-      child: kid?.key ?? null, child_fields: kid ? [...childFields] : [], related: [...related], add_new: addNew,
+      child: kid?.key ?? null, child_fields: kid ? [...childFields] : [], related: [...related], add_new: addNew && !byIds,
       ...(dest === "new" ? { board: { name: name.trim(), folder_id: folder === NO_FOLDER ? null : folder } } : { board_id: boardId }),
     };
     const res = await run(() => streamImport<IntegrationImportEvent, IntegrationImportResult>(
@@ -145,7 +158,7 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
 
   return (
     <>
-      {(has("statuses") || has("since") || has("active") || has("folder")) && (
+      {(has("statuses") || has("since") || has("active") || has("folder") || canChoose) && (
         <SettingsCard title="Which ones">
           <div className="stack tight">
             {has("statuses") && (
@@ -163,11 +176,28 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
               <label className="field import-since"><span>{spec.since_label}</span>
                 <input className="input" type="date" value={since} onChange={(e) => setSince(e.target.value)} aria-label={spec.since_label} /></label>
             )}
-            {has("folder") && (
+            {canChoose && (
+              <Segmented label="Which files" value={which} onChange={setWhich}
+                options={[{ value: "chosen", label: "Files I choose" }, { value: "folder", label: "A folder" }]} />
+            )}
+            {byIds && (
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <button className="btn" onClick={() => void chooseFiles()} disabled={busy || chosen.length >= MAX_IMPORT_PICK}>
+                  {chosen.length ? "Choose more files" : "Choose files"}
+                </button>
+                {chosen.length > 0 && <span>{fileCount(chosen.length)} chosen</span>}
+                {chosen.length > 0 && <button className="btn ghost sm" onClick={() => setChosen([])} disabled={busy}>Clear</button>}
+                <span className="hint">Up to {MAX_IMPORT_PICK} at a time. Each file becomes one item.</span>
+              </div>
+            )}
+            {has("folder") && !byIds && (
               <>
                 <label className="field import-since"><span>Folder</span>
                   <input className="input" value={dir} onChange={(e) => setDir(e.target.value)} placeholder="/Clients/Acme (empty: every folder)" maxLength={1000}
                     aria-label="Folder" {...nativeContextMenu} /></label>
+                {limitedAccess(connection) && (
+                  <p className="hint">{limitedFolderHint(connection, provider.label)} Empty: every file that Plugboard can read there.</p>
+                )}
                 <label className="row import-toggle">
                   <Checkbox checked={recursive} onChange={setRecursive} label="And its subfolders" />
                   <span>And its subfolders <span className="hint">· new files there come in too when new items are added</span></span>
@@ -243,14 +273,18 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
               {board.data && linked && <p className="hint import-dest-hint">Only {what} no item there links yet come in.</p>}
             </div>
           )}
-          <label className="row import-toggle">
-            <Checkbox checked={addNew} onChange={setAddNew} label={`Add new ${what} as they appear`} />
-            <span>Add new {what} as they appear <span className="hint">· an automation adds an item for each new {entity.label.toLowerCase()} in {provider.label}</span></span>
-          </label>
+          {!byIds && (
+            <label className="row import-toggle">
+              <Checkbox checked={addNew} onChange={setAddNew} label={`Add new ${what} as they appear`} />
+              <span>Add new {what} as they appear <span className="hint">· an automation adds an item for each new {entity.label.toLowerCase()} in {provider.label}</span></span>
+            </label>
+          )}
         </div>
       </SettingsCard>
-      <PreviewCard preview={preview.data} loading={preview.isFetching} error={preview.error} fields={shown} entity={entity} what={what}
-        nameField={nameField === LISTED ? null : nameField} />
+      {(!byIds || chosen.length > 0) && (
+        <PreviewCard preview={preview.data} loading={preview.isFetching} error={preview.error} fields={shown} entity={entity} what={what}
+          nameField={nameField === LISTED ? null : nameField} />
+      )}
       <div className="row transfer-actions">
         <button className="btn primary" onClick={submit} disabled={!canImport}>
           {busy && <Spinner />} Import {preview.data?.count != null ? countOf(preview.data.count, entity.label.toLowerCase()) : what}

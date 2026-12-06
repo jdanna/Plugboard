@@ -55,6 +55,8 @@ DROPBOX_CLIENT_ID=
 DROPBOX_CLIENT_SECRET=
 GDRIVE_CLIENT_ID=
 GDRIVE_CLIENT_SECRET=
+GDRIVE_APP_ID=
+GDRIVE_API_KEY=
 ENV
 chmod 600 .env
 echo "Wrote .env — now run: docker compose up -d --build"

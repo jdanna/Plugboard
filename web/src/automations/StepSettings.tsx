@@ -4,7 +4,7 @@ import { Checkbox, Field as FormField, Select } from "../components/ui/primitive
 import { fieldUI } from "../fields/registry";
 import { acceptsUploads, filterInput, hasValue, isClickable, isEditableType, linksBoards, linksRecords } from "../fields/types";
 import { useBoard, useBoards, useConnections, useMeta, useNotebooks } from "../lib/hooks";
-import { entityOfColumn, providerOf, readableFields, writableConnection } from "../lib/integrations";
+import { entityOfColumn, limitedFolderHint, providerOf, readableFields, writableConnection } from "../lib/integrations";
 import type { Board, Field, SettingMeta } from "../lib/types";
 import type { Step } from "./flow";
 import { RemoteChoice } from "./RemoteChoice";
@@ -244,12 +244,16 @@ export function SettingInput({ setting, board, step, value, onChange }: { settin
           {setting.label}
         </label>
       );
-    case "plain_text":  // read as typed (no tokens): a Dropbox or Google Drive folder
+    case "plain_text": { // read as typed (no tokens): a Dropbox or Google Drive folder
+      // A connection with limited access (Google Drive's `drive.file`) sees only the folders Plugboard made.
+      const limited = limitedFolderHint(connections.data?.find((c) => c.id === recordColumn?.config.connection_id),
+        providerOf(meta.data, recordColumn?.config.provider)?.label ?? "the service");
       return (
-        <FormField label={label} hint={setting.help ?? undefined}>
+        <FormField label={label} hint={[setting.help, limited].filter(Boolean).join(" ") || undefined}>
           <input className="input" value={value ?? ""} placeholder={setting.placeholder ?? undefined} maxLength={1000} onChange={(e) => onChange(e.target.value || undefined)} />
         </FormField>
       );
+    }
     case "select": {
       const labels = (setting.labels ?? {}) as Record<string, string>;
       return <FormField label={label}><Select value={value ?? setting.options?.[0]} onChange={onChange} options={(setting.options ?? []).map((o) => ({ value: o, label: labels[o] ?? o }))} /></FormField>;

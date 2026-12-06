@@ -8,6 +8,22 @@ import type { Hono, MiddlewareHandler } from "hono";
 import type { HonoEnv } from "./api/app";
 import type { SnapshotSource } from "./backups/sources";
 import type { Ctx } from "./ctx";
+import type { PublicApp } from "./services/entitlements";
+
+/** The server's own OAuth apps, whose client secrets stay outside this customer's data (the hosted platform's apps).
+ *  src/integrations/ uses them for a connection with `settings.app === "platform"`. */
+export interface OAuthApps {
+  /** The app of `provider` that this customer may use now. Null: none. */
+  app(ctx: Ctx, provider: string): PublicApp | null;
+  /** Spend a code or a refresh token. The answer is the provider's token answer (its status and JSON), or the server's
+   *  own refusal (`{error: "app_unavailable"}`, `{error: "rate_limited"}`). Null: the server cannot be asked. */
+  token(ctx: Ctx, provider: string, grant: { grant: "authorization_code"; code: string } | { grant: "refresh_token"; refresh_token: string }): Promise<Response | null>;
+  /** Revoke a token (best effort, never throws). */
+  revoke(ctx: Ctx, provider: string, token: string): Promise<void>;
+  /** Tell the server that a connection is signed in to an account (`on`), or that the connection is gone. Runs after
+   *  the request and never fails it. Safe to repeat. */
+  account(ctx: Ctx, conn: { id: string; provider: string; account_id: string | null }, on: boolean): void;
+}
 
 export interface Edition {
   /** Routes and middleware added to the API app when it is built, before the auth handler and the REST routes. */
@@ -21,6 +37,9 @@ export interface Edition {
   /** Where a board is restored from (api/routes/restores.ts): the hosted nightly exports, or a self-hosted server's own
    *  snapshots. None: nothing to restore from. */
   snapshotSources?: (ctx: Ctx) => SnapshotSource[];
+  /** OAuth apps that the server holds for every customer (the hosted platform's). None: each connection uses its own
+   *  app keys, or the Worker's variables. */
+  oauthApps?: OAuthApps;
   /** Better Auth plugins (the hosted sign-in links). */
   authPlugins: BetterAuthPlugin[];
   /** The text of a limit that was reached (services/entitlements.ts). */

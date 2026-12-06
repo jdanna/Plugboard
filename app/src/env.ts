@@ -41,6 +41,9 @@ export interface Env {
   DROPBOX_CLIENT_SECRET?: string;
   GDRIVE_CLIENT_ID?: string;
   GDRIVE_CLIENT_SECRET?: string;
+  /** Google's file picker for connections on `GDRIVE_CLIENT_ID`: the project number and a browser API key (no secret). */
+  GDRIVE_APP_ID?: string;
+  GDRIVE_API_KEY?: string;
 }
 
 /** What the Worker tells a TenantDO about the request's customer (headers set by the router, never by clients). */

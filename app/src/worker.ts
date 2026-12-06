@@ -40,11 +40,20 @@ const PUBLIC_PAGE = /^\/p\/[A-Za-z0-9_-]{16,64}\/?$/;
  *  serves none of them. */
 export const RUNTIME_PATH = /^\/+(cdn-cgi|__cf_local)(\/|$)/i;
 
-function spaCsp(frameAncestors: string, extra?: Router["csp"]): string {
+/** What Google's file picker needs (web/src/integrations/GooglePicker.tsx), in both editions: its loader script, and
+ *  the frames of the picker (`docs.google.com`, `drive.google.com`) and of a Google sign-in inside it. The web app
+ *  makes no request to Google itself, so `connect-src` gets nothing. */
+const PICKER_SCRIPT = "https://apis.google.com";
+const PICKER_FRAMES = "https://docs.google.com https://drive.google.com https://accounts.google.com";
+
+/** The page's Content-Security-Policy. `frame-src` names what the page may frame: before the picker it had none, so
+ *  `default-src 'self'` applied, and `'self'` keeps that. */
+export function spaCsp(frameAncestors: string, extra?: Router["csp"]): string {
   const script = extra ? ` ${extra.script}` : "";
   const connect = extra ? ` ${extra.connect}` : "";
-  return `default-src 'self'; script-src 'self'${script}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; ` +
-    `font-src 'self' data:; connect-src 'self' ws: wss:${connect}; object-src 'none'; base-uri 'self'; frame-ancestors ${frameAncestors}; form-action 'self'`;
+  return `default-src 'self'; script-src 'self' ${PICKER_SCRIPT}${script}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; ` +
+    `font-src 'self' data:; connect-src 'self' ws: wss:${connect}; frame-src 'self' ${PICKER_FRAMES}; object-src 'none'; base-uri 'self'; ` +
+    `frame-ancestors ${frameAncestors}; form-action 'self'`;
 }
 
 /** Static files with the original Caddyfile's headers. Files that must exist (built assets, icons, pdf.js) are a 404 when

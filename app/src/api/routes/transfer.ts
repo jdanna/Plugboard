@@ -73,6 +73,7 @@ const IntegrationImportIn = z.object({
   keep_groups: z.boolean().default(false),
   name_field: short.nullable().optional(),
   folder: z.string().max(1000).nullable().optional(),
+  ids: z.array(z.string().min(1).max(200)).min(1).max(integrationImports.MAX_IDS).nullable().optional(),
   recursive: z.boolean().default(true),
   board: ImportBoardIn.nullable().optional(),
   board_id: optUuid,
@@ -242,7 +243,7 @@ function integrationImport(ctx: Ctx, workspaceId: string, connectionId: string, 
   const choice = integrationImports.choose(provider, (b.import ?? b.kind)!, {
     statuses: b.statuses, since: b.since, active: b.active, fields: b.fields, groupBy: b.group_by, child: b.child,
     childFields: b.child_fields, related: b.related, addNew: b.add_new, keepGroups: b.keep_groups, nameField: b.name_field,
-    folder: b.folder, recursive: b.recursive,
+    folder: b.folder, recursive: b.recursive, ids: b.ids,
   });
   let board: Board | null = null;
   if (b.board_id) {
