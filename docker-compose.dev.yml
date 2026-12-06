@@ -19,7 +19,6 @@ services:
       - .:/app
       - dev-node-modules:/app/node_modules
       - dev-app-node-modules:/app/app/node_modules
-      - dev-platform-node-modules:/app/platform/node_modules
 
   # The built web app behind Caddy isn't used in development; Vite serves it with hot reload instead.
   web:
@@ -56,5 +55,4 @@ services:
 volumes:
   dev-node-modules:
   dev-app-node-modules:
-  dev-platform-node-modules:
   dev-web-node-modules:
