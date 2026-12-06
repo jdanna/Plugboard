@@ -103,7 +103,8 @@ src/backups/           restoring one board from a backup: restoreRequest.ts (the
 src/settings/          one settings area under /settings/*: sections.tsx (registry → nav, routes, search palette entries,
                        who sees each), SettingsLayout (nav + SectionGate), Section.tsx (SettingsSection/SettingsCard),
                        account/ (incl. appearance/), workspace/ (IntegrationsSection: connections, built from `meta.integrations`),
-                       server/ (Backups.tsx, BackupSnapshots.tsx: schedule, destinations, snapshots, restores, downloads);
+                       server/ (Backups.tsx, BackupSnapshots.tsx: the self-hosted edition's Backups page, mounted by edition.selfhost.tsx: destinations,
+                       schedule, snapshots with a board restore, downloads; backupShared.tsx is also used by the hosted page);
                        Members.tsx exports MemberRow (also used by Server → Workspaces)
 src/theme/             color.ts (hex/mix/contrast/OKLCH), schemes.ts (presets, Appearance types), engine.ts (schemeVars, applyAppearance)
 src/pages/             route pages; PasswordReset (`/forgot-password`, `/reset-password#<token>`: the token is read from the

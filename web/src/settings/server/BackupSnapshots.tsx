@@ -1,19 +1,19 @@
 import { ChevronDownIcon, ReloadIcon } from "@radix-ui/react-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Field, Pill, Segmented, Select, Spinner, SwitchRow } from "../../components/ui/primitives";
+import { openRestoreBoard } from "../../backups/restoreRequest";
+import { useSnapshotBoards } from "../../backups/snapshots";
+import { Pill, Select, Spinner } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/api";
 import { useApiAction } from "../../lib/hooks";
-import { setRestoreToken } from "../../lib/maintenance";
-import type { BackupDestination, BackupOverview, BackupRestoreStarted, BackupSnapshot, BackupWorkspace } from "../../lib/types";
+import type { BackupDestination, BackupOverview, BackupSnapshot, BackupWorkspace } from "../../lib/types";
 import { formatBytes, formatDate } from "../../lib/util";
 import { SettingsCard } from "../Section";
-import { BACKUPS_KEY, PasswordDialog, snapshotsKey, TAGS } from "./backupShared";
-import { useInstanceWorkspaces } from "./shared";
+import { BACKUPS_KEY, snapshotsKey, TAGS } from "./backupShared";
 
 const TAG_COLORS: Record<string, string> = { nightly: "blue", manual: "violet", restore: "orange" };
 
-/** Browse a destination's snapshots, newest first; open one to see its workspaces and restore one of them, or the server. */
+/** Browse a destination's snapshots, newest first; open one to see its workspaces and restore a board of one. */
 export function SnapshotsCard({ overview }: { overview: BackupOverview }) {
   const qc = useQueryClient();
   const run = useApiAction();
@@ -36,7 +36,7 @@ export function SnapshotsCard({ overview }: { overview: BackupOverview }) {
   };
   return (
     <SettingsCard title="Snapshots"
-      description="Every snapshot holds the whole server. Open one to restore a workspace from it, as it was then or as a copy beside the current one, or to restore everything."
+      description="Every snapshot holds the whole server. Open one to see its workspaces, and restore a board from it: in place, or as a copy beside the board."
       actions={<>
         {dests.length > 1 && (
           <Select value={dest.id} onChange={(v) => { setChosen(v); setOpen(null); }} className="select-wide" ariaLabel="Destination"
@@ -82,7 +82,7 @@ function SnapshotRow({ dest, snap, open, onToggle }: { dest: BackupDestination; 
 
 function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSnapshot }) {
   const qc = useQueryClient();
-  // Snapshots this server didn't make (another server's, or from before a restore) come without their manifest: read it.
+  // The list comes without what each snapshot holds: read it when one is opened.
   const manifest = useQuery({
     queryKey: [...snapshotsKey(dest.id), snap.id, "manifest"], enabled: !snap.manifest, gcTime: 0,
     queryFn: async () => {
@@ -91,97 +91,54 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
       return read;
     },
   });
-  const [restoring, setRestoring] = useState<BackupWorkspace | "server" | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
   const m = snap.manifest ?? manifest.data?.manifest;
   const workspaces = (m?.workspaces ?? []) as BackupWorkspace[];
   return (
     <div className="backup-snap-body">
       {!m && (manifest.error ? <div className="error-text">{errorMessage(manifest.error)}</div> : <Spinner />)}
-      {m && !m.include_files && <p className="hint">Files weren't included in this snapshot: restores leave the files that are here as they are.</p>}
+      {m && !m.include_files && <p className="hint">Files weren't included in this snapshot: a restore leaves the files that are here as they are.</p>}
+      {!dest.enabled && <p className="hint">Turn {dest.name} on to restore from it.</p>}
       {workspaces.map((w) => (
-        <div key={w.id} className="list-row">
-          <div className="grow">
-            <div className="strong">{w.name}</div>
-            <div className="hint">
-              {plural(w.boards, "board")} · {plural(w.items, "item")} · {plural(w.members, "member")}
-              {w.files ? ` · ${plural(w.files, "file")} (${formatBytes(w.file_bytes)})` : ""}
+        <div key={w.id}>
+          <div className="list-row">
+            <div className="grow">
+              <div className="strong">{w.name}</div>
+              <div className="hint">
+                {plural(w.boards, "board")} · {plural(w.items, "item")} · {plural(w.members, "member")}
+                {w.files ? ` · ${plural(w.files, "file")} (${formatBytes(w.file_bytes)})` : ""}
+              </div>
             </div>
+            {dest.enabled && <button className="btn sm" aria-expanded={open === w.id} onClick={() => setOpen(open === w.id ? null : w.id)}>Boards</button>}
           </div>
-          <button className="btn sm" onClick={() => setRestoring(w)}>Restore…</button>
+          {open === w.id && <WorkspaceBoards workspaceId={w.id} snapshotId={snap.id} />}
         </div>
       ))}
-      {m && (
-        <div className="row settings-subsection">
-          <span className="hint">Created {formatDate(String(m.created_at ?? snap.time), true)}{m.database_bytes ? ` · database ${formatBytes(Number(m.database_bytes))}` : ""}</span>
-          <span className="spacer" />
-          <button className="btn sm ghost danger" onClick={() => setRestoring("server")}>Restore the whole server…</button>
+      {m && <div className="row settings-subsection"><span className="hint">Created {formatDate(String(m.created_at ?? snap.time), true)}</span></div>}
+    </div>
+  );
+}
+
+/** The boards of one workspace in a snapshot, each with "Restore…" (the dialog of backups/RestoreBoardDialog.tsx). */
+function WorkspaceBoards({ workspaceId, snapshotId }: { workspaceId: string; snapshotId: string }) {
+  const content = useSnapshotBoards(workspaceId, snapshotId);
+  if (content.isLoading) return <Spinner />;
+  if (content.error) return <div className="error-text">{errorMessage(content.error)}</div>;
+  if (!content.data?.boards.length) return <p className="hint">This snapshot holds no board of this workspace.</p>;
+  return (
+    <div style={{ paddingLeft: 16 }}>
+      {content.data.boards.map((b) => (
+        <div key={b.id} className="list-row">
+          <div className="grow">
+            <div>{b.name}</div>
+            <div className="hint">{plural(b.items, "item")}{b.subitems ? ` · ${plural(b.subitems, "subitem")}` : ""}
+              {b.state === "trashed" ? " · in the trash now" : b.state === "gone" ? " · deleted since" : ""}</div>
+          </div>
+          <button className="btn sm" onClick={() => openRestoreBoard({ workspaceId, boardId: b.id, name: b.name, snapshotId })}>Restore…</button>
         </div>
-      )}
-      {restoring === "server" && <RestoreServer dest={dest} snap={snap} onClose={() => setRestoring(null)} />}
-      {restoring && restoring !== "server" && <RestoreWorkspace dest={dest} snap={snap} workspace={restoring} onClose={() => setRestoring(null)} />}
+      ))}
     </div>
   );
 }
 
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${n === 1 ? word : `${word}s`}`;
-
-function RestoreWorkspace({ dest, snap, workspace, onClose }: { dest: BackupDestination; snap: BackupSnapshot; workspace: BackupWorkspace; onClose: () => void }) {
-  const live = useInstanceWorkspaces();
-  const exists = live.data ? live.data.some((w) => w.id === workspace.id) : true;
-  const [mode, setMode] = useState<"replace" | "copy">("copy");
-  const [name, setName] = useState("");
-  const [backupFirst, setBackupFirst] = useState(true);
-  const when = formatDate(snap.time, true);
-  return (
-    <PasswordDialog wide title={`Restore “${workspace.name}”`} confirm={mode === "copy" ? "Restore as a copy" : exists ? "Replace the workspace" : "Bring it back"}
-      danger={mode === "replace" && exists} ok="Restore started: it shows under History"
-      onClose={onClose}
-      onSubmit={(password) => api.post("/instance/backups/restore/workspace", {
-        password, destination_id: dest.id, snapshot_id: snap.id, workspace_id: workspace.id, mode,
-        name: mode === "copy" ? name.trim() || null : null, backup_first: mode === "replace" && exists && backupFirst,
-      })}>
-      <Segmented label="How" value={mode} onChange={setMode}
-        options={[{ value: "copy", label: "As a copy" }, { value: "replace", label: exists ? "In place" : "Bring it back" }]} />
-      {mode === "copy" ? (
-        <>
-          <p className="muted">A new workspace with everything “{workspace.name}” had on {when}, beside {exists ? "the current one, which stays as it is" : "the others"}.
-            You're made its admin. Its automations and outgoing webhooks start off, public links and inbound hooks get new addresses,
-            and integrations need signing in again.</p>
-          <Field label="Name" hint="Optional.">
-            <input className="input" value={name} placeholder={`${workspace.name} (restored ${formatDate(snap.time)})`} onChange={(e) => setName(e.target.value)} />
-          </Field>
-        </>
-      ) : exists ? (
-        <>
-          <p className="muted">Everything in “{workspace.name}” goes back to how it was on {when}: its pages, items, comments, files, members and
-            settings. Whatever was done in it since is lost. Other workspaces aren't touched.</p>
-          <SwitchRow checked={backupFirst} onChange={setBackupFirst} label="Back up first" hint="A snapshot of the server as it is now, to come back to." />
-        </>
-      ) : (
-        <p className="muted">“{workspace.name}” isn't on this server any more: it comes back as it was on {when}, with the same addresses.</p>
-      )}
-    </PasswordDialog>
-  );
-}
-
-function RestoreServer({ dest, snap, onClose }: { dest: BackupDestination; snap: BackupSnapshot; onClose: () => void }) {
-  const [backupFirst, setBackupFirst] = useState(true);
-  const [typed, setTyped] = useState("");
-  return (
-    <PasswordDialog wide title="Restore the whole server?" confirm="Restore everything" danger ready={typed.trim().toUpperCase() === "RESTORE"}
-      onClose={onClose}
-      description={<>Every workspace, account and server setting goes back to {formatDate(snap.time, true)}, and whatever happened since is lost.
-        Plugboard is unavailable while it runs, and everyone is signed out at the end. Backup destinations, their history and this page's
-        settings stay as they are now. The current database is kept for a week, so you can go back.</>}
-      onSubmit={async (password) => {
-        const r = await api.post<BackupRestoreStarted>("/instance/backups/restore/server",
-          { password, destination_id: dest.id, snapshot_id: snap.id, backup_first: backupFirst });
-        setRestoreToken(r.status_token);
-      }}>
-      <SwitchRow checked={backupFirst} onChange={setBackupFirst} label="Back up first" hint="A snapshot of the server as it is now, in every destination." />
-      <Field label="Type RESTORE to confirm">
-        <input className="input" value={typed} autoComplete="off" onChange={(e) => setTyped(e.target.value)} />
-      </Field>
-    </PasswordDialog>
-  );
-}

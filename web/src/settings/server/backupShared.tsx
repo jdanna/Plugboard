@@ -31,7 +31,7 @@ export function useBackups() {
 }
 
 export const RUN_KINDS: Record<string, string> = {
-  backup: "Backup", download: "Download", restore_workspace: "Workspace restore", restore_server: "Server restore",
+  backup: "Backup", download: "Download", restore_board: "Board restore", restore_workspace: "Workspace restore", restore_server: "Server restore",
   rollback: "Going back", discard_previous: "Discarding the earlier database",
 };
 export const TRIGGERS: Record<string, string> = { nightly: "nightly", manual: "started by hand", restore: "before a restore", schedule: "scheduled" };

@@ -26,53 +26,72 @@ export interface SnapshotSource {
   open(name: string): Promise<ArchiveReader | null>;
 }
 
-const STAMP = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})-[0-9a-f]{8}$/;
+/** What holds archives: the files bucket, or a storage provider. Keys are relative to the holder's own root. */
+export interface ObjectStore {
+  list(prefix: string): Promise<{ key: string; size: number }[]>;
+  /** `length` bytes of an object from `offset`. */
+  range(key: string, offset: number, length: number): Promise<Uint8Array>;
+  /** A small JSON object, or null when there is none. */
+  json<T>(key: string): Promise<T | null>;
+}
 
-/** Export archives under one folder of this customer's prefix in the files bucket (`exports/nightly/`). A snapshot's
- *  name is its folder there: `<stamp>-<8 hex>`. */
-export function r2Source(ctx: Ctx, name: string, folder: string, tags: string[]): SnapshotSource {
-  if (!folder.startsWith(EXPORTS) || !folder.endsWith("/")) throw new Error(`${folder} is not an export folder`);
-  const prefix = r2Key(ctx, folder);
+export const STAMP = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})-[0-9a-f]{8}$/;
 
-  async function tarOf(snapshot: string): Promise<R2Object | null> {
-    if (!STAMP.test(snapshot)) return null;
-    const listed = await ctx.env.FILES.list({ prefix: `${prefix}${snapshot}/`, limit: 10 });
-    return listed.objects.find((o) => o.key.endsWith(".tar")) ?? null;
-  }
-
+/** The archives under one folder of a store. A snapshot's name is its folder there: `<stamp>-<8 hex>`, which holds the
+ *  archive (`….tar`) and its index. */
+export function storeSource(name: string, store: ObjectStore, folder: string, tags: string[]): SnapshotSource {
   return {
     name,
     async list() {
       const out: SnapshotInfo[] = [];
-      let cursor: string | undefined;
-      do {
-        const listed = await ctx.env.FILES.list({ prefix, cursor, limit: 1000 });
-        for (const o of listed.objects) {
-          const [snapshot, file] = o.key.slice(prefix.length).split("/");
-          const m = STAMP.exec(snapshot ?? "");
-          if (!m || !file?.endsWith(".tar")) continue;
-          out.push({ id: `${name}.${snapshot}`, source: name, time: `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.000Z`, tags, size: o.size });
-        }
-        cursor = listed.truncated ? listed.cursor : undefined;
-      } while (cursor);
+      for (const o of await store.list(folder)) {
+        const [snapshot, file] = o.key.slice(folder.length).split("/");
+        const m = STAMP.exec(snapshot ?? "");
+        if (!m || !file?.endsWith(".tar")) continue;
+        out.push({ id: `${name}.${snapshot}`, source: name, time: `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.000Z`, tags, size: o.size });
+      }
       return out.sort((a, b) => (a.time < b.time ? 1 : -1));
     },
     async open(snapshot) {
-      const tar = await tarOf(snapshot);
+      if (!STAMP.test(snapshot)) return null;
+      const tar = (await store.list(`${folder}${snapshot}/`)).find((o) => o.key.endsWith(".tar"));
       if (!tar) return null;
-      const bytes: ByteSource = {
-        size: tar.size,
-        async range(offset, length) {
-          const obj = await ctx.env.FILES.get(tar.key, { range: { offset, length } });
-          if (!obj) throw new Error("The backup was removed while it was read");
-          return new Uint8Array(await obj.arrayBuffer());
-        },
-      };
-      const idx = await ctx.env.FILES.get(tar.key + INDEX_SUFFIX);
-      const index = idx ? ((await idx.json()) as ArchiveIndex) : null;
-      return ArchiveReader.open(bytes, index);
+      const bytes: ByteSource = { size: tar.size, range: (offset, length) => store.range(tar.key, offset, length) };
+      return ArchiveReader.open(bytes, await store.json<ArchiveIndex>(tar.key + INDEX_SUFFIX));
     },
   };
+}
+
+/** This customer's part of the files bucket as a store. */
+export function r2Store(ctx: Ctx): ObjectStore {
+  const root = r2Key(ctx, "");
+  return {
+    async list(prefix) {
+      const out: { key: string; size: number }[] = [];
+      let cursor: string | undefined;
+      do {
+        const listed = await ctx.env.FILES.list({ prefix: root + prefix, cursor, limit: 1000 });
+        for (const o of listed.objects) out.push({ key: o.key.slice(root.length), size: o.size });
+        cursor = listed.truncated ? listed.cursor : undefined;
+      } while (cursor);
+      return out;
+    },
+    async range(key, offset, length) {
+      const obj = await ctx.env.FILES.get(root + key, { range: { offset, length } });
+      if (!obj) throw new Error("The backup was removed while it was read");
+      return new Uint8Array(await obj.arrayBuffer());
+    },
+    async json<T>(key: string) {
+      const obj = await ctx.env.FILES.get(root + key);
+      return obj ? ((await obj.json()) as T) : null;
+    },
+  };
+}
+
+/** Export archives under one folder of this customer's prefix in the files bucket (`exports/nightly/`). */
+export function r2Source(ctx: Ctx, name: string, folder: string, tags: string[]): SnapshotSource {
+  if (!folder.startsWith(EXPORTS) || !folder.endsWith("/")) throw new Error(`${folder} is not an export folder`);
+  return storeSource(name, r2Store(ctx), folder, tags);
 }
 
 /** The source and the snapshot's name in it, from a snapshot id; null for an id of no source. */

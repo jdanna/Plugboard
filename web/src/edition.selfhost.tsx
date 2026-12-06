@@ -1,6 +1,8 @@
-/** A self-hosted server's edition of the web app: nothing beyond the shared app. It takes the place of src/edition.tsx in
+/** A self-hosted server's edition of the web app: the shared app, and the server's own Backups page. It takes the place of src/edition.tsx in
  *  a self-hosted build (vite.config.ts `PLUGBOARD_EDITION=selfhost`, and the open-source export). It exports the same
  *  names as src/edition.tsx. */
+import { CounterClockwiseClockIcon } from "@radix-ui/react-icons";
+import { lazyNamed } from "./lib/lazy";
 import type { Me } from "./lib/types";
 import type { SettingsSectionDef } from "./settings/sections";
 
@@ -15,4 +17,11 @@ export function noteResponse(_res: Response) {}
 /** Which build serves the workspace (the hosted beta channel): always the one build. */
 export const useChannel = () => "stable";
 
-export const editionSections: { first: SettingsSectionDef[]; last: SettingsSectionDef[] } = { first: [], last: [] };
+const BackupsSection = lazyNamed(() => import("./settings/server/Backups"), "BackupsSection");
+
+export const editionSections: { first: SettingsSectionDef[]; last: SettingsSectionDef[] } = {
+  first: [],
+  last: [
+    { group: "server", path: "server/backups", label: "Backups", icon: <CounterClockwiseClockIcon />, component: BackupsSection, visible: (me: Me) => !!me.superadmin },
+  ],
+};

@@ -1,0 +1,180 @@
+/** A self-hosted server's snapshot: a full export of the installation (src/backups/export.ts, the files included when the
+ *  settings say so), written to the files bucket and then copied to each destination that is on. After the copy the
+ *  destination's old snapshots go (settings.ts `keep`), and the local file is deleted.
+ *
+ *  A run (src/backups/runs.ts, kind `backup`) that the job below carries out. One destination that fails does not stop
+ *  the others; the run then fails and names each failure, and the owners get an email. */
+import { INDEX_SUFFIX, deleteExport, writeFullExport } from "../../backups/export";
+import { type Run, active, addRun, patchRun, progressOf, runs } from "../../backups/runs";
+import { STAMP } from "../../backups/sources";
+import type { Ctx } from "../../ctx";
+import { nowIso } from "../../db/sql";
+import { registerJob, registerPass } from "../../jobs";
+import { enqueue } from "../../services/events";
+import { superadminIds } from "../../services/instance";
+import * as mail from "../../services/mail";
+import { r2Key } from "../../storage";
+import { type Destination, type Tag, destinations, patchDestination, storeOf } from "./destinations";
+import type { WritableStore } from "./s3";
+import { due, keep, nextRun, setState, settings, state } from "./settings";
+
+export const SNAPSHOT_JOB = "selfhost_snapshot";
+export const SNAPSHOT_FOLDER = "exports/snapshots/";
+/** The copies of single boards made before a restore in place (api/routes/restores.ts) stay in the files bucket. */
+const LOCAL_RESTORE_FOLDER = "exports/restore/";
+const PART = 8 * 2 ** 20;
+
+/** Queue a snapshot. Call it inside a `ctx.db.tx`. */
+export function queueSnapshot(ctx: Ctx, o: { trigger: Tag; by?: { id: string; name?: string | null; email?: string | null } | null; destinationIds?: string[] | null }): Run {
+  const run = addRun(ctx, { kind: "backup", trigger: o.trigger, by: o.by ?? null, params: { destination_ids: o.destinationIds ?? null } });
+  enqueue(ctx, SNAPSHOT_JOB, { run_id: run.id }, { maxAttempts: 1 });
+  return run;
+}
+
+export const snapshotBusy = (ctx: Ctx): boolean => runs(ctx).some((r) => r.kind === "backup" && active(r));
+
+/** Copy an object of the files bucket to a store, a part at a time. */
+async function copyOut(ctx: Ctx, key: string, size: number, store: WritableStore, to: string, say: (text: string) => void): Promise<void> {
+  const up = await store.upload(to);
+  try {
+    for (let at = 0; at < size; at += PART) {
+      const obj = await ctx.env.FILES.get(r2Key(ctx, key), { range: { offset: at, length: Math.min(PART, size - at) } });
+      if (!obj) throw new Error("The snapshot was removed while it was copied");
+      await up.part(new Uint8Array(await obj.arrayBuffer()));
+      say(`${Math.min(100, Math.round(((at + PART) / size) * 100))}%`);
+    }
+    await up.finish();
+  } catch (e) {
+    await up.abort();
+    throw e;
+  }
+}
+
+interface Held {
+  tag: Tag;
+  name: string;
+  time: string;
+  keys: string[];
+}
+
+/** The snapshots a destination holds, by folder. */
+export async function held(store: WritableStore): Promise<Held[]> {
+  const out = new Map<string, Held>();
+  for (const tag of ["nightly", "manual", "restore"] as const) {
+    for (const o of await store.list(`${tag}/`)) {
+      const name = o.key.split("/")[1] ?? "";
+      const m = STAMP.exec(name);
+      if (!m) continue;
+      const id = `${tag}/${name}`;
+      if (!out.has(id)) out.set(id, { tag, name, time: `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}.000Z`, keys: [] });
+      out.get(id)!.keys.push(o.key);
+    }
+  }
+  return [...out.values()];
+}
+
+/** Delete what the settings no longer keep. Returns how many snapshots stay. */
+async function prune(ctx: Ctx, store: WritableStore): Promise<number> {
+  const s = settings(ctx);
+  const all = await held(store);
+  const regular = all.filter((h) => h.tag !== "restore");
+  const kept = keep(regular.map((h) => ({ id: `${h.tag}/${h.name}`, time: h.time })), s);
+  const cutoff = new Date(Date.now() - s.pre_restore_days * 86_400_000).toISOString();
+  const gone = all.filter((h) => (h.tag === "restore" ? h.time < cutoff : !kept.has(`${h.tag}/${h.name}`)));
+  for (const h of gone) await store.delete(h.keys);
+  return all.length - gone.length;
+}
+
+/** The copies made before a board restore, past their time. */
+async function pruneLocal(ctx: Ctx): Promise<void> {
+  const cutoff = Date.now() - settings(ctx).pre_restore_days * 86_400_000;
+  const prefix = r2Key(ctx, LOCAL_RESTORE_FOLDER);
+  const listed = await ctx.env.FILES.list({ prefix, limit: 1000 });
+  const old = listed.objects.filter((o) => o.uploaded.getTime() < cutoff).map((o) => o.key);
+  if (old.length) await ctx.env.FILES.delete(old);
+}
+
+function alert(ctx: Ctx, failures: Record<string, string>): void {
+  const owners = [...superadminIds(ctx, { active: true })];
+  if (!owners.length || !mail.configured(ctx)) return;
+  const emails = ctx.db.raw<{ email: string }>('SELECT email FROM "user" WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify(owners)).map((u) => u.email);
+  const [text, html] = mail.render(ctx, {
+    heading: "A backup failed",
+    lines: [...Object.entries(failures).map(([name, error]) => `${name}: ${error}`), "The server tries again at the next scheduled time."],
+    button: ["Open Backups", `${ctx.tenant.origin}/settings/server/backups`],
+  });
+  for (const to of emails) mail.queue(ctx, to, "Plugboard: a backup failed", text, html);
+}
+
+registerJob(SNAPSHOT_JOB, async (ctx, payload) => {
+  const id = Number(payload.run_id);
+  const run = patchRun(ctx, id, { status: "running", started_at: nowIso(), progress: "Starting" });
+  if (!run) return;
+  const say = progressOf(ctx, id);
+  const tag = (["nightly", "manual", "restore"].includes(run.trigger) ? run.trigger : "manual") as Tag;
+  const wanted = run.params.destination_ids as string[] | null;
+  const targets: Destination[] = destinations(ctx).filter((d) => (wanted?.length ? wanted.includes(d.id) : d.enabled));
+  const failures: Record<string, string> = {};
+  const outcome: Record<string, { name: string; ok: boolean; added?: number; error?: string }> = {};
+  let local: string | null = null;
+  let result: Record<string, unknown> = {};
+  try {
+    if (!targets.length) throw new Error("No destination is on: add one, or turn one on");
+    const s = settings(ctx);
+    const out = await writeFullExport(ctx, { includeFiles: s.include_files, folder: SNAPSHOT_FOLDER, progress: say });
+    local = out.key;
+    const name = out.folderKey.slice(SNAPSHOT_FOLDER.length); // "<stamp>-<id>/"
+    const index = await (await ctx.env.FILES.get(r2Key(ctx, out.key + INDEX_SUFFIX)))?.text();
+    result = { snapshot: name.replace(/\/$/, ""), size: out.bytes, include_files: s.include_files, workspaces: (out.manifest.workspaces as unknown[]).length };
+    for (const d of targets) {
+      try {
+        const store = await storeOf(ctx, d);
+        const to = `${tag}/${name}${out.filename}`;
+        await copyOut(ctx, out.key, out.bytes, store, to, (pct) => say(`Copying to ${d.name}: ${pct}`));
+        // The index goes last, as in the files bucket: an archive without one is still whole.
+        if (index) await store.put(to + INDEX_SUFFIX, index, "application/json");
+        const left = await prune(ctx, store);
+        patchDestination(ctx, d.id, { last_ok_at: nowIso(), last_error: null, snapshots: left });
+        outcome[d.id] = { name: d.name, ok: true, added: out.bytes };
+      } catch (e) {
+        const message = e instanceof Error ? e.message : String(e);
+        failures[d.name] = message;
+        outcome[d.id] = { name: d.name, ok: false, error: message };
+        patchDestination(ctx, d.id, { last_error: message });
+      }
+    }
+  } catch (e) {
+    failures["This server"] = e instanceof Error ? e.message : String(e);
+  }
+  if (local) await deleteExport(ctx, local).catch(() => undefined);
+  await pruneLocal(ctx).catch(() => undefined);
+  result = { ...result, destinations: outcome };
+  if (Object.keys(failures).length) {
+    patchRun(ctx, id, { status: "failed", progress: null, finished_at: nowIso(), result,
+      error: Object.entries(failures).map(([name, error]) => `${name}: ${error}`).join("; ").slice(0, 2000) });
+    ctx.db.tx(() => alert(ctx, failures));
+  } else {
+    patchRun(ctx, id, { status: "done", progress: null, finished_at: nowIso(), result });
+    setState(ctx, { last_success_at: nowIso() });
+  }
+});
+
+// The nightly snapshot: queued once a day from the time the settings give. The pass says when it is next due, so the
+// server does not wake to look.
+registerPass({
+  name: "selfhost_backup",
+  everySeconds: 3600,
+  due: (ctx) => {
+    if (!destinations(ctx).some((d) => d.enabled)) return null;
+    return nextRun(settings(ctx), state(ctx), new Date())?.getTime() ?? null;
+  },
+  run: (ctx) => {
+    const s = settings(ctx);
+    const now = new Date();
+    if (!due(s, state(ctx), now) || !destinations(ctx).some((d) => d.enabled)) return;
+    ctx.db.tx(() => {
+      setState(ctx, { scheduled_for: new Intl.DateTimeFormat("en-CA", { timeZone: s.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now) });
+      if (!runs(ctx).some((r) => r.kind === "backup" && r.trigger === "nightly" && active(r))) queueSnapshot(ctx, { trigger: "nightly" });
+    });
+  },
+});
