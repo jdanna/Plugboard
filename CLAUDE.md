@@ -23,6 +23,8 @@ applied there by hand and come back with the next export (`CONTRIBUTING.md`).
 | --- | --- |
 | `selfhost.ts` | Entry (`wrangler.selfhost.jsonc`) |
 | `selfhost/router.ts` | Every host is the one tenant `selfhost`; `/__setup/owner` makes the first account |
+| `selfhost/index.ts`, `selfhost/backups/`, `selfhost/routes/backups.ts` | The edition hooks; snapshots to the owner's storage, and the restore of the whole server |
+| `backups/` | The export archive (`export.ts`), reading one entry (`archive.ts`, `sources.ts`), the board restore (`restore.ts`), every table as rows (`tables.ts`), runs (`runs.ts`) |
 | `worker.ts` | Static files with security headers, and the proxy to the `TenantDO` |
 | `tenant.ts` | `TenantDO`: schema, auth, alarm, live feed, `init`, `devSeed` |
 | `edition.ts` | Hooks for other editions. Empty here |
@@ -60,6 +62,12 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 - First account: `POST /__setup/owner` (Bearer `SETUP_TOKEN`, only while there is no user), called by
   `scripts/create-owner.sh` inside the container. Caddy answers 404 for `/__setup/*` and `/__backup/*`.
 - There are no public sign-ups. Accounts come from the owner setup, invites and Settings → Users.
+- Backups: destinations are a list in `_meta.backup_destinations` (secrets sealed with `SECRETS_KEY`). `runner.ts` writes a
+  full export with every table, copies it to each destination that is on, and removes what `settings.ts` `keep` no
+  longer keeps. The pass `selfhost_backup` gives `due`. `server.ts` restores the whole server: `readDump` awaits,
+  `applyDump` replaces the database in one transaction. A new `_meta` key that belongs to the server and not to its data
+  must go into `keepMeta` there.
+- A new table that holds a board's content must go into `boardExport` (`backups/export.ts`) and into `backups/restore.ts`.
 
 ## Rules for code in `app/`
 
