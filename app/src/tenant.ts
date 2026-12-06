@@ -11,10 +11,11 @@ import { Db } from "./db/sql";
 import { TENANT_HEADERS, type Env, type TenantInfo } from "./env";
 import type { Workspace } from "./models";
 import { handle } from "./api/app";
-import { nextWake, runDue } from "./jobs";
+import { hasDueJob, nextWake, runDue } from "./jobs";
 import { Hub } from "./realtime";
 import { bindEnv } from "./services/mail";
 import { settle } from "./services/computed";
+import { hasLargeBody, LargeBodyGate } from "./services/files";
 // Modules that register job handlers and periodic passes (src/jobs.ts), loaded for that.
 import "./automations";
 import "./integrations/index";
@@ -55,6 +56,16 @@ export class TenantDO extends DurableObject<Env> {
   protected schemaMigrated = false;
   /** Set by deleteAllData: late socket or alarm events in this instance must not create the schema again. */
   protected wiped = false;
+  /** Requests that the API handles now, and background work that has not ended (`background`). */
+  private inFlight = 0;
+  /** Lets one request with a large body in at a time (services/files.ts): the API reads an upload into memory. */
+  private largeBodies = new LargeBodyGate();
+
+  /** Work is in flight that can still write (a row, a file in the bucket): an alarm that runs jobs, a request between
+   *  awaits, or background work. deleteAllData waits for it to end. */
+  protected busy(): boolean {
+    return this.working || this.inFlight > 0;
+  }
 
   /** Create or update the schema on first use (not in the constructor: after deleteAllData the object must stay empty). */
   ensureSchema(): void {
@@ -156,9 +167,18 @@ export class TenantDO extends DurableObject<Env> {
     }
   }
 
+  /** After a request that threw: a transaction that committed before the error can have queued a job. Set the alarm for
+   *  it; nothing is broadcast. */
+  afterFailedRequest(ctx: Ctx): void {
+    if (this.wiped || !(ctx.jobsQueued || hasDueJob(ctx))) return;
+    ctx.jobsQueued = false;
+    this.background(this.schedule().catch((e) => console.error("setting the job alarm failed:", e)));
+  }
+
   /** Set the alarm to the earliest job that may run or periodic pass that is due (src/jobs.ts `nextWake`). */
   async schedule(): Promise<void> {
-    if (this.working) return;
+    // After deleteAllData there is no table to look for work in, and the alarm must stay deleted.
+    if (this.working || this.wiped) return;
     if (await this.holdsJobs()) return;
     const ctx = this.requestCtx();
     this.scheduledUnder = lifecycleStatus(ctx);
@@ -182,6 +202,13 @@ export class TenantDO extends DurableObject<Env> {
     this.working = true;
     try {
       this.ensureSchema();
+      // The data has a newer schema than this code: jobs write, so they wait. The next request after the newer code
+      // is live sets the alarm again (`alarmAt` is unknown then).
+      if (this.db.schemaAhead !== null) {
+        this.working = false;
+        this.alarmAt = undefined;
+        return;
+      }
       const ctx = this.requestCtx();
       if (!(await this.specialWork(ctx))) {
         this.hub.warm();
@@ -238,16 +265,45 @@ export class TenantDO extends DurableObject<Env> {
   }
 
   background(p: Promise<unknown>): void {
+    this.inFlight++;
+    const done = () => {
+      this.inFlight--;
+    };
+    p.then(done, done);
     this.ctx.waitUntil(p);
   }
 
   async fetch(request: Request): Promise<Response> {
-    const stop = this.gate(request);
-    if (stop) return stop;
-    this.ensureSchema();
-    // Before anything is written: what each live-feed client can see now (src/realtime.ts).
-    this.hub.warm();
-    return handle(request, this);
+    const gone = () => Response.json({ detail: "This workspace's data was deleted" }, { status: 410, headers: { "Cache-Control": "no-store" } });
+    if (this.wiped) return gone();
+    // One large upload in memory at a time: the next one waits here, with its body still at the client.
+    const release = hasLargeBody(request) ? await this.largeBodies.enter() : undefined;
+    if (release === null) {
+      return Response.json({ detail: "Another large upload is in progress. Try again in a moment.", code: "upload_busy" },
+        { status: 429, headers: { "Retry-After": "10", "Cache-Control": "no-store" } });
+    }
+    try {
+      // After the wait: the state of the object can be another one now.
+      if (this.wiped) return gone();
+      const stop = this.gate(request);
+      if (stop) return stop;
+      this.ensureSchema();
+      // The data has a newer schema than this code (a rollback): reads go on, writes wait for the newer code.
+      if (this.db.schemaAhead !== null && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+        return Response.json({ detail: "This workspace was updated by a newer version. Try again in a moment." },
+          { status: 503, headers: { "Retry-After": "30", "Cache-Control": "no-store" } });
+      }
+      // Before anything is written: what each live-feed client can see now (src/realtime.ts).
+      this.hub.warm();
+      this.inFlight++;
+      try {
+        return await handle(request, this);
+      } finally {
+        this.inFlight--;
+      }
+    } finally {
+      release?.();
+    }
   }
 
   // ── Setup ──

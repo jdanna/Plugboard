@@ -134,9 +134,17 @@ export class FieldService {
     return f;
   }
 
+  /** Write the column's changed values. Only the changed ones: SQLite fires the trigger `tr_field_dirty_update`
+   *  (`UPDATE OF type, config, is_primary, board_id`) for a column in the SET list also when its value stays the same,
+   *  and that makes the kept values of the whole board, and of the boards that read from it, unknown. A new
+   *  description, icon, width or position must not do that. */
   private save(f: Field): void {
-    const { id, board_id: _b, created_at: _c, ...rest } = f;
-    this.ctx.db.update("field", { ...rest, updated_at: nowIso() }, "id = ?", id);
+    const { id, board_id: _b, created_at: _c, updated_at: _u, ...rest } = f;
+    const stored = this.ctx.db.get<Field>("field", id) as unknown as Record<string, unknown> | undefined;
+    const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    const changed = Object.fromEntries(Object.entries(rest).filter(([k, v]) => v !== undefined && (!stored || !same(stored[k], v))));
+    f.updated_at = nowIso();
+    this.ctx.db.update("field", { ...changed, updated_at: f.updated_at }, "id = ?", id);
   }
 
   private changeType(board: Board, f: Field, newType: string, config: Record<string, unknown>, siblings: Field[]): void {

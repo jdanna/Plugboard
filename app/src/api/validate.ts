@@ -16,11 +16,69 @@ function fail(where: "body" | "query", e: z.ZodError): never {
   throw new RequestInvalid(e.issues.map((i) => ({ type: i.code, loc: [where, ...(i.path as (string | number)[])], msg: i.message })));
 }
 
-/** The JSON body, checked against `schema`. */
-export async function body<T extends z.ZodType>(c: Context<HonoEnv>, schema: T): Promise<z.infer<T>> {
+/** The largest JSON body a route reads, unless it asks for more (`body(c, schema, { maxBytes })`). */
+export const MAX_BODY_BYTES = 1024 * 1024;
+
+/** Routes of other modules whose JSON body is larger by design. A route can also pass `maxBytes` itself. */
+const LARGE_BODIES: [RegExp, number][] = [
+  // A spreadsheet import sends every cell: up to MAX_BOARD_ROWS rows.
+  [/\/workspaces\/[^/]+\/import$/, 32 * 1024 * 1024],
+  // A notebook's text.
+  [/\/(workspaces\/[^/]+\/notebooks|notebooks\/[^/]+)$/, 8 * 1024 * 1024],
+  // Items: a long text value, or many rows in one call (`/boards/:id/rows`, `/rows/:id`, `/rows/bulk`, `/rows/move`).
+  [/\/rows(\/[^/]+)?$/, 8 * 1024 * 1024],
+];
+
+export class BodyTooLarge extends ServiceError {
+  status = 413;
+  constructor(maxBytes: number) {
+    super(`The request body is too large (the limit is ${Math.floor(maxBytes / 1024)} KB)`);
+  }
+}
+
+/** The request body as text, at most `maxBytes` bytes: a larger body is a 413. The `Content-Length` header refuses it
+ *  before a byte is read. The header can be absent or wrong, so the bytes are also counted while they are read. */
+export async function limitedText(req: Request, maxBytes: number): Promise<string> {
+  const declared = Number(req.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) throw new BodyTooLarge(maxBytes);
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new BodyTooLarge(maxBytes);
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
+/** The JSON body, checked against `schema`. It is at most `maxBytes` bytes (default MAX_BODY_BYTES): a larger one is a 413. */
+export async function body<T extends z.ZodType>(c: Context<HonoEnv>, schema: T, opts: { maxBytes?: number } = {}): Promise<z.infer<T>> {
+  const path = new URL(c.req.url).pathname;
+  const maxBytes = opts.maxBytes ?? LARGE_BODIES.find(([re]) => re.test(path))?.[1] ?? MAX_BODY_BYTES;
   let raw: unknown;
+  let text: string;
   try {
-    const text = await c.req.text();
+    // A body that something read before is in Hono's cache: `text()` gives it again.
+    text = c.req.raw.bodyUsed ? await c.req.text() : await limitedText(c.req.raw, maxBytes);
+  } catch (e) {
+    if (e instanceof BodyTooLarge) throw e;
+    throw new RequestInvalid([{ type: "json_invalid", loc: ["body"], msg: "JSON decode error" }]);
+  }
+  if (text.length > maxBytes) throw new BodyTooLarge(maxBytes);
+  try {
     raw = text ? JSON.parse(text) : {};
   } catch {
     throw new RequestInvalid([{ type: "json_invalid", loc: ["body"], msg: "JSON decode error" }]);

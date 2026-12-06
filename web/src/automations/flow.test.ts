@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterRemoving, canMove, insertStep, laneAt, moveStep, removeStep, setLane, stepAt, stepsBefore, updateStep, walkSteps, type Step } from "./flow";
+import { afterRemoving, canMove, draftKey, flowIssues, insertStep, laneAt, moveStep, removeStep, setLane, stepAt, stepsBefore, updateStep, walkSteps, type Step } from "./flow";
 
 const a = (n: string): Step => ({ type: "add_comment", body: n });
 const tree = (): Step[] => [a("one"), {
@@ -62,5 +62,26 @@ describe("automation flow tree", () => {
     expect(bodies([1, 0, 0])).toEqual(["one"]);
     expect(bodies([1, 0, 1, 1, 0])).toEqual(["one", "done"]);
     expect(bodies([1, 1, 0])).toEqual(["one"]); // Otherwise never follows a path's steps
+  });
+});
+
+describe("checks before saving", () => {
+  const meta = {
+    triggers: [{ key: "row_created", settings: [] }, { key: "status_changed", settings: [{ key: "field_id", required: true }] }],
+    actions: [{ key: "add_comment", settings: [{ key: "body", required: true }] }, { key: "notify", settings: [{ key: "to", required: false }] }],
+  } as never;
+
+  it("marks a missing trigger first, then each incomplete step in reading order", () => {
+    const steps: Step[] = [{ type: "add_comment" }, { type: "branch", paths: [{ actions: [{ type: "notify" }, { type: "add_comment", body: "" }] }], otherwise: [{ type: "add_comment" }] }];
+    expect(flowIssues(meta, { type: "" }, steps).map((i) => i.at)).toEqual(["trigger", [0], [1, 0, 1], [1, 1, 0]]);
+    expect(flowIssues(meta, { type: "status_changed" }, []).map((i) => i.key)).toEqual(["trigger"]);
+    expect(flowIssues(meta, { type: "status_changed", field_id: "f" }, [{ type: "add_comment", body: "hi" }])).toEqual([]);
+  });
+
+  it("tells an edited draft from the one opened", () => {
+    const opened = { name: "Notify", trigger: { type: "row_created" }, conditions: [], steps: [a("x")] };
+    expect(draftKey({ ...opened, name: " Notify " })).toBe(draftKey(opened));
+    expect(draftKey({ ...opened, steps: [a("y")] })).not.toBe(draftKey(opened));
+    expect(draftKey({ ...opened, trigger: { type: "status_changed" } })).not.toBe(draftKey(opened));
   });
 });

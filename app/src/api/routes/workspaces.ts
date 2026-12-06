@@ -13,7 +13,7 @@ import type { Actor } from "../../services/actor";
 import * as authAdmin from "../../services/authAdmin";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
 import { DataGraph } from "../../services/graph";
-import { ROLES, isSuperadmin } from "../../services/instance";
+import { MAX_WORKSPACE_NAME, ROLES, cleanDisplayName, isSuperadmin } from "../../services/instance";
 import * as mail from "../../services/mail";
 import { forgetMemberships, requireMember } from "../../services/memberships";
 import * as nav from "../../services/nav";
@@ -174,16 +174,15 @@ function getUser(ctx: Ctx, id: string): User | undefined {
   return ctx.db.one<User>("user", 'SELECT * FROM "user" WHERE id = ?', id);
 }
 
-const ProfilePatch = z.object({ name: z.string() });
+const ProfilePatch = z.object({ name: z.string().max(1000) });
 
 router.patch("/me", async (c) => {
   const ctx = c.get("ctx");
   const { user: me } = accountUser(c);
   const b = await body(c, ProfilePatch);
-  const name = b.name.split(/\s+/).filter(Boolean).join(" ");
-  if (!name) throw new Invalid("Display name is required");
+  const next = cleanDisplayName(b.name);
+  if (!next) throw new Invalid("Display name is required");
   const user = getUser(ctx, me.id)!;
-  const next = [...name].slice(0, 100).join("");
   ctx.db.tx(() => {
     if (user.name !== next) {
       // Names show in rows' derived values (computed.invalidate_user).
@@ -299,7 +298,8 @@ router.get("/workspaces/:workspace_id/icon", (c) => {
   return WORKSPACE_ICON.serve(ctx, ctx.db.get<Workspace>("workspace", wsId));
 });
 
-const WorkspaceIn = z.object({ name: z.string().nullable().optional(), link_previews: z.boolean().nullable().optional() });
+/** The name is at most MAX_WORKSPACE_NAME characters: it goes into invite emails and every member's sidebar. */
+const WorkspaceIn = z.object({ name: z.string().max(MAX_WORKSPACE_NAME).nullable().optional(), link_previews: z.boolean().nullable().optional() });
 
 router.post("/workspaces", async (c) => {
   const ctx = c.get("ctx");
@@ -345,7 +345,7 @@ router.get("/workspaces/:workspace_id/members", (c) => {
   return c.json(members(ctx, wsId));
 });
 
-const MemberIn = z.object({ email: z.string(), role: z.string().default("member"), no_access: z.boolean().default(false) });
+const MemberIn = z.object({ email: z.string().max(320), role: z.string().default("member"), no_access: z.boolean().default(false) });
 
 function checkRole(role: string): void {
   if (!(ROLES as readonly string[]).includes(role)) throw new Invalid("Role must be admin, member or viewer");
@@ -524,7 +524,7 @@ router.get("/workspaces/:workspace_id/search", (c) => {
   const ctx = c.get("ctx");
   const wsId = uuidParam(c, "workspace_id");
   const act: Actor = actorOf(c);
-  const { q, limit } = query(c, z.object({ q: z.string(), limit: z.coerce.number().int().default(20) }));
+  const { q, limit } = query(c, z.object({ q: z.string().max(500), limit: z.coerce.number().int().min(1).max(100).default(20) }));
   const m = requireWorkspace(ctx, wsId, act);
   const vis = Visibility.load(ctx, wsId, m);
   const boards = new Map([...vis.boards.values()].filter((b) => b.deleted_at === null && vis.seesBoard(b)).map((b) => [b.id, b]));

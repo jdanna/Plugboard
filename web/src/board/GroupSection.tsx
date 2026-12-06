@@ -496,11 +496,13 @@ function AddRow({ board, group, parentRowId, primary, primaryWidth, lastPosition
   /** Without a preset an empty name makes nothing (typing then leaving the box) unless `fallback` names it; with one the
    *  server names it after the preset. */
   const submit = (opts: { fallback?: string; preset?: string } = {}) => {
-    const title = value.trim() || opts.fallback;
+    const typed = value.trim();
+    const title = typed || opts.fallback;
     if (!title && !opts.preset) return;
     setValue("");
+    // A refused create gives the typed name back, unless something new was typed meanwhile.
     create.mutate({ values: { ...values, ...(title ? { [primary.id]: title } : {}) }, group_id: group?.id, preset_id: opts.preset,
-      position: lastPosition !== undefined ? lastPosition + 1 : undefined });
+      position: lastPosition !== undefined ? lastPosition + 1 : undefined }, { onError: () => setValue((v) => v || typed) });
   };
   const menu: MenuEntry[] = [
     { label: `New blank ${kind}`, icon: <PlusIcon />, onSelect: () => submit({ fallback: `New ${kind}` }) },

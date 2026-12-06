@@ -24,6 +24,53 @@ import { TRIGGERS } from "./triggers";
  *  (the original's `automation_max_depth`). */
 export const MAX_DEPTH = 5;
 
+/** The breadth guard: the most runs that the events of one root event can start. The root event is the event that a
+ *  person, the system or a schedule made. Its own runs do not count; the runs of the events that automations made from
+ *  it do. Without this limit, k automations that each add a row start about k·(k−1)^4 runs from one event. */
+export const MAX_RUNS_PER_EVENT = 500;
+export const TOO_MANY_RUNS = `Stopped: too many runs from one event (more than ${MAX_RUNS_PER_EVENT})`;
+export const RUN_LIMIT_TEXT = "This month's automation runs for your plan are used up.";
+
+/** The `_meta` key prefix of the run counter of one root event (`cascadeTurn`). */
+export const CASCADE_PREFIX = "automation_cascade:";
+/** A counter older than this is removed when a new one starts. */
+const CASCADE_KEEP_MS = 24 * 3600_000;
+
+/** Records a skipped run that did nothing. The unique key (automation, event) keeps it to one row: a retry writes
+ *  nothing. */
+export function recordSkip(ctx: Ctx, automationId: string, e: { id: string; type: string; row_id: string | null }, message: string,
+  step = "trigger"): void {
+  const now = nowIso();
+  ctx.db.run(
+    `INSERT OR IGNORE INTO automation_run (automation_id, event_id, row_id, event, status, log, error, started_at, finished_at)
+     VALUES (?, ?, ?, ?, 'skipped', ?, ?, ?, ?)`,
+    automationId, e.id, e.row_id, e.type, JSON.stringify([{ step, status: "skipped", message }]), message, now, now);
+}
+
+/** Counts one run for the root event `root`. Returns "run" while the count is below MAX_RUNS_PER_EVENT, "stop" one time
+ *  when it reaches the limit (the caller records one skipped run), and "quiet" after that (the caller records nothing).
+ *  Only the events that automations made have a counter, so an event of a person writes nothing here. */
+export function cascadeTurn(ctx: Ctx, root: string): "run" | "stop" | "quiet" {
+  const key = CASCADE_PREFIX + root;
+  const now = Date.now();
+  const c = ctx.db.meta<{ n: number; at: number; stopped?: boolean }>(key);
+  if (!c) {
+    // A new counter: remove the old ones (a range of the primary key, so it reads only these keys).
+    ctx.db.run(`DELETE FROM _meta WHERE key >= ? AND key < ? AND json_extract(value, '$.at') < ?`,
+      CASCADE_PREFIX, CASCADE_PREFIX.slice(0, -1) + ";", now - CASCADE_KEEP_MS);
+    ctx.db.setMeta(key, { n: 1, at: now });
+    return "run";
+  }
+  if (c.n < MAX_RUNS_PER_EVENT) {
+    ctx.db.setMeta(key, { ...c, n: c.n + 1 });
+    return "run";
+  }
+  if (c.stopped) return "quiet";
+  ctx.db.setMeta(key, { ...c, stopped: true });
+  console.warn(`automation runs from event ${root} stopped at ${MAX_RUNS_PER_EVENT}`);
+  return "stop";
+}
+
 /** A step stopped the run (StopAutomation): no later step runs, on any path. */
 class Stopped extends Error {}
 
@@ -126,7 +173,9 @@ export function firstSubitem(ctx: Ctx, row: Row): Row | null {
 
 type LogEntry = Record<string, unknown>;
 
-export async function runAutomation(ctx: Ctx, automationId: string, event: DomainEvent): Promise<AutomationRun> {
+/** `opts.root`: the root event of the event (see MAX_RUNS_PER_EVENT); the event itself when not given. The
+ *  `run_automations` jobs that the steps queue get it as `payload.root`. */
+export async function runAutomation(ctx: Ctx, automationId: string, event: DomainEvent, opts: { root?: string } = {}): Promise<AutomationRun> {
   const automation = ctx.db.get<Automation>("automation", automationId);
   if (!automation) throw new Invalid("Automation not found");
   const run: AutomationRun = {
@@ -135,7 +184,7 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
   };
   // The plan's monthly allowance (entitlements): past it, the run is recorded as skipped and does nothing.
   if (!automationRunAllowed(ctx)) {
-    Object.assign(run, { status: "skipped", error: "This month's automation runs for your plan are used up.", finished_at: nowIso() });
+    Object.assign(run, { status: "skipped", error: RUN_LIMIT_TEXT, finished_at: nowIso() });
     const { id: _skip, ...skipped } = run;
     run.id = ctx.db.insertId("automation_run", skipped);
     edition.onRunLimit?.(ctx);
@@ -147,6 +196,18 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
   const steps: LogEntry[] = [];
   const actor: Actor = makeActor({ type: "automation", user_id: event.actor.user_id, label: `⚡ ${automation.name}`,
     depth: event.actor.depth + 1, automation_id: automation.id });
+  // The actor does not carry the root event into the events it makes (services/actor.ts `actorDict`). So the
+  // `run_automations` jobs that this run's steps queue get the root in their payload after each step.
+  const root = opts.root ?? event.id;
+  let lastJob = Number(ctx.db.value("SELECT COALESCE(MAX(id), 0) FROM job") ?? 0);
+  const stamp = (): void => {
+    const top = Number(ctx.db.value("SELECT COALESCE(MAX(id), 0) FROM job") ?? 0);
+    if (top <= lastJob) return;
+    ctx.db.run(`UPDATE job SET payload = json_set(payload, '$.root', ?) WHERE id > ? AND id <= ? AND kind = 'run_automations'
+                AND status = 'pending' AND json_extract(payload, '$.root') IS NULL AND json_extract(payload, '$.event.actor.automation_id') = ?`,
+      root, lastJob, top, automation.id);
+    lastJob = top;
+  };
   const user = event.actor.user_id ? ctx.db.one<User>("user", 'SELECT * FROM "user" WHERE id = ?', event.actor.user_id) ?? null : null;
   const tz = automationZone(automation); // where conditions read days: UTC, or a schedule's timezone
   const graphOf = (rows: Row[]): DataGraph => {
@@ -169,6 +230,12 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
     if (!row || row.deleted_at !== null) {
       run.status = "skipped";
       steps.push({ step: "trigger", status: "skipped", message: "Row no longer exists" });
+      return run;
+    }
+    if (row.board_id !== automation.board_id) {
+      // Another automation moved the row to another board before this run started: its steps are not for that board.
+      run.status = "skipped";
+      steps.push({ step: "trigger", status: "skipped", message: "The row moved to another board" });
       return run;
     }
     const [ok, reason] = checkConditions(graphOf([row]), row, automation.conditions ?? []);
@@ -233,6 +300,8 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
             result = await got;
           } catch (e) {
             result = stop(e);
+          } finally {
+            stamp();
           }
         } catch (e) {
           if (e instanceof ServiceError) {
@@ -267,6 +336,7 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
     run.log = steps;
     run.finished_at = nowIso();
     ctx.db.tx(() => {
+      stamp();
       ctx.db.update("automation_run", { status: run.status, error: run.error, log: run.log, finished_at: run.finished_at }, "id = ?", run.id);
       ctx.db.run("UPDATE automation SET run_count = COALESCE(run_count, 0) + 1, last_run_at = ? WHERE id = ?", run.finished_at, automation.id);
     });

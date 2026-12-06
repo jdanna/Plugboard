@@ -41,7 +41,7 @@ export const GridRow = memo(function GridRow({ row, fields, widths, colWindow, c
     if (!f) return grid.rowMenu(row, ctx.canEdit);
     const text = cellText(f, row.values?.[f.id], ctx.members, (id) => findField(ctx, id));
     return [
-      { label: "Copy", icon: <ClipboardCopyIcon />, disabled: !text, onSelect: () => copy(text).then(() => toast.info("Copied")) },
+      { label: "Copy", icon: <ClipboardCopyIcon />, disabled: !text, onSelect: () => copy(text).then(() => toast.info("Copied"), (e) => toast.error("Couldn't copy", e)) },
       { kind: "separator" },
       ...grid.rowMenu(row, ctx.canEdit),
     ];

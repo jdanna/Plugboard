@@ -68,7 +68,7 @@ registerJob(EXPORT_JOB, async (ctx, payload) => {
   } catch (e) {
     failRun(ctx, id, e);
   }
-});
+}, { restartable: true });
 
 registerJob(EXPIRE_JOB, (ctx) => {
   expire(ctx);

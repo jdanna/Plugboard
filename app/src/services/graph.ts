@@ -378,18 +378,68 @@ export class DataGraph {
   }
 
   // ── lookups used by field writers ──
+  /** Per board: lower-case title → ids of its live rows, and the reverse, for `findRowsByTitle`. Built once per graph
+   *  and board, because one scan of the board per written row made a 10,000-row import with a connection column take
+   *  about 50 s. */
+  private titleIndex = new Map<string, { byTitle: Map<string, string[]>; byRow: Map<string, string> }>();
+
+  private titles(boardId: string, primId: string): { byTitle: Map<string, string[]>; byRow: Map<string, string> } {
+    let idx = this.titleIndex.get(boardId);
+    if (idx) return idx;
+    idx = { byTitle: new Map(), byRow: new Map() };
+    // Ids and titles only: the rows themselves are fetched when a title matches. In the board's order, so that of two
+    // rows with one title the first one is found.
+    for (const r of this.db.raw<{ id: string; t: unknown }>(
+      `SELECT id, json_extract(data, '$."' || ? || '"') AS t FROM "row" WHERE board_id = ? AND deleted_at IS NULL ORDER BY position, number`, primId, boardId)) {
+      if (r.t === null || r.t === undefined) continue;
+      const k = String(r.t).toLowerCase();
+      idx.byRow.set(r.id, k);
+      const list = idx.byTitle.get(k);
+      if (list) list.push(r.id);
+      else idx.byTitle.set(k, [r.id]);
+    }
+    this.titleIndex.set(boardId, idx);
+    return idx;
+  }
+
+  /** Tell the graph that `row` was written (created, renamed, moved to another board, trashed or restored), so that
+   *  `findRowsByTitle` finds it under its stored title. Whoever writes rows while it keeps a graph calls this after the
+   *  write (services/rows.ts does). It costs nothing for a board whose titles were not asked for. */
+  noteTitle(row: Row): void {
+    for (const [boardId, idx] of this.titleIndex) {
+      const old = idx.byRow.get(row.id);
+      const prim = boardId === row.board_id && !row.deleted_at ? this.primaryField(boardId) : null;
+      const v = prim ? (row.data ?? {})[prim.id] : null;
+      const now = v === null || v === undefined ? undefined : String(v).toLowerCase();
+      if (old === now) continue;
+      if (old !== undefined) {
+        const list = (idx.byTitle.get(old) ?? []).filter((id) => id !== row.id);
+        if (list.length) idx.byTitle.set(old, list);
+        else idx.byTitle.delete(old);
+        idx.byRow.delete(row.id);
+      }
+      if (now !== undefined) {
+        idx.byRow.set(row.id, now);
+        const list = idx.byTitle.get(now);
+        if (list) list.push(row.id);
+        else idx.byTitle.set(now, [row.id]);
+      }
+    }
+  }
+
+  /** Lower-case title → the id of a live row of the board with that title (the primary column's stored value), for
+   *  each of `titles` that has one. */
   findRowsByTitle(boardId: string, titles: string[]): Map<string, string> {
     const prim = this.primaryField(boardId);
     if (!prim) return new Map();
-    const lowered = titles.map((t) => t.toLowerCase());
+    const idx = this.titles(boardId, prim.id);
     const out = new Map<string, string>();
-    for (const r of this.db.all<Row>("row",
-      `SELECT ${ROW_COLUMNS} FROM "row" WHERE board_id = ? AND deleted_at IS NULL
-         AND lower(json_extract(data, '$."' || ? || '"')) IN (SELECT value FROM json_each(?))`, boardId, prim.id, ids(lowered))) {
-      if (!this.rows.has(r.id)) this.rows.set(r.id, r);
-      const k = String((r.data ?? {})[prim.id] ?? "").toLowerCase();
-      if (!out.has(k)) out.set(k, r.id);
+    for (const t of titles) {
+      const k = t.toLowerCase();
+      const id = idx.byTitle.get(k)?.[0];
+      if (id !== undefined && !out.has(k)) out.set(k, id);
     }
+    this.fetchRows(out.values());
     return out;
   }
 

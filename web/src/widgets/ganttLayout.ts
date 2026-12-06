@@ -237,13 +237,26 @@ export function extent(spans: Span[]): Span | null {
   return spans.length ? spans.reduce((all, s) => ({ from: Math.min(all.from, s.from), to: Math.max(all.to, s.to) })) : null;
 }
 
-/** The days a chart runs over: its items and today with room around them, in whole months, at least `least` days long. */
+/** The farthest a chart runs from today, in years. A date outside (a mistyped year) would make the chart millions of pixels
+ *  wide: its bar is cut at the chart's edge instead (`clipSpan`). */
+export const RANGE_YEARS = 20;
+
+/** The days a chart runs over: its items and today with room around them, in whole months, at least `least` days long,
+ *  and never more than `RANGE_YEARS` from today. */
 export function chartRange(spans: Span[], today: number, scale: GanttScale, least: number): Span {
   const all = extent([...spans, { from: today, to: today }])!;
-  const from = monthOf(all.from - MARGIN[scale]);
-  let to = monthOf(all.to + MARGIN[scale], 1, 0);
+  const lo = monthOf(today, -12 * RANGE_YEARS), hi = monthOf(today, 12 * RANGE_YEARS + 1, 0);
+  const from = Math.max(lo, monthOf(all.from - MARGIN[scale]));
+  let to = Math.min(hi, monthOf(all.to + MARGIN[scale], 1, 0));
   while (to - from + 1 < least) to = monthOf(to + 1, 1, 0);
   return { from, to };
+}
+
+/** The part of `s` the chart shows: cut at the range's edges (at least one day at the edge, for a span wholly outside it).
+ *  `cutStart`, `cutEnd`: the span goes on past that edge. */
+export function clipSpan(s: Span, range: Span): Span & { cutStart: boolean; cutEnd: boolean } {
+  const from = Math.min(Math.max(s.from, range.from), range.to), to = Math.max(Math.min(s.to, range.to), range.from);
+  return { from, to, cutStart: s.from < range.from, cutEnd: s.to > range.to };
 }
 
 /** A stretch of the time header. `weekend`: a Saturday or Sunday, on the scale that shows days. */

@@ -12,6 +12,7 @@ import { Skeleton, WorkspaceIcon } from "../components/ui/primitives";
 import { fieldUI } from "../fields/registry";
 import { isEmptyValue } from "../fields/types";
 import { api, ApiError, publicPicture } from "../lib/api";
+import { parseNumber } from "../lib/numbers";
 import type { Board, Field, Workspace } from "../lib/types";
 import { cx } from "../lib/util";
 import { draftRow, type Draft } from "../widgets/draft";
@@ -58,10 +59,22 @@ export function PublicForm({ boardId, workspaceId }: { boardId: string; workspac
     setErrors(missing);
     setFailure("");
     if (Object.keys(missing).length) return;
+    // A number goes out as a number, read with the visitor's separators ("1,5" in German is 1.5): lib/numbers.ts.
+    const wrong: Record<string, string> = {};
     const values = Object.fromEntries(data.fields.flatMap((f) => {
       const raw = draft[f.id]?.raw;
-      return blank(raw) ? [] : [[f.id, typeof raw === "string" ? raw.trim() : raw]];
+      if (blank(raw)) return [];
+      if (fieldUI(f.type).formInput?.inputMode === "decimal" && typeof raw === "string") {
+        const n = parseNumber(raw, f.config ?? {});
+        if (!n.ok) wrong[f.id] = n.error;
+        return n.ok && n.value !== null ? [[f.id, n.value]] : [];
+      }
+      return [[f.id, typeof raw === "string" ? raw.trim() : raw]];
     }));
+    if (Object.keys(wrong).length) {
+      setErrors(wrong);
+      return;
+    }
     setBusy(true);
     try {
       await api.post("/form", { values });

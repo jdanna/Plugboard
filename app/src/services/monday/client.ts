@@ -14,6 +14,8 @@ export const TIMEOUT = 60_000;
 export const RETRIES = 5;
 /** Seconds, however long monday asks to wait. */
 export const MAX_WAIT = 60;
+/** The most bytes read of one API response. A page of 200 items is about 1 MB. */
+export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 type Dict = Record<string, any>;
 
@@ -130,6 +132,8 @@ export class MondayClient {
   }
   /** The largest file `download` takes (the upload limit). */
   maxBytes: number;
+  /** The bytes of all API responses read so far. The importer holds what it reads, so it limits this number. */
+  bytesRead = 0;
 
   /** Run one of this module's queries; returns its `data`. */
   async query(doc: string, variables: Dict = {}): Promise<Dict> {
@@ -146,7 +150,7 @@ export class MondayClient {
         continue;
       }
       if (r.status === 401 || r.status === 403) throw new MondayError("monday.com didn't accept that API key");
-      const payload = await json(r);
+      const payload = await this.json(r);
       const errors: Dict[] = Array.isArray(payload.errors) && payload.errors.length ? payload.errors
         : payload.error_message ? [{ message: payload.error_message }] : [];
       if (r.status === 429 || errors.some(retryable) || r.status >= 500) {
@@ -227,15 +231,17 @@ export class MondayClient {
     return out;
   }
 
-  async updates(boardId: string): Promise<Dict[]> {
+  /** The board's updates, as monday.com orders them (`limit`: stop after that many). */
+  async updates(boardId: string, opts: { limit?: number | null } = {}): Promise<Dict[]> {
     const out: Dict[] = [];
     for (let page = 1; page < 10000; page++) {
       const boards: Dict[] = (await this.query(UPDATES, { board: boardId, page })).boards || [];
       const got: Dict[] = (boards.length ? boards[0].updates : null) || [];
       out.push(...got);
       if (got.length < 100) break;
+      if (opts.limit !== null && opts.limit !== undefined && out.length >= opts.limit) return out.slice(0, opts.limit);
     }
-    return out;
+    return opts.limit !== null && opts.limit !== undefined ? out.slice(0, opts.limit) : out;
   }
 
   /** A file monday links to (a signed link, valid for an hour): GET only, https only, a few redirects at most. */
@@ -259,19 +265,35 @@ export class MondayClient {
         await r.body?.cancel();
         throw new MondayError(`A file couldn't be downloaded from monday.com (${r.status})`);
       }
+      // With a declared length, the bytes go into one buffer of that length. Without one, the chunks are kept and
+      // joined, which holds the file two times for a moment.
+      const declared = Number(r.headers.get("content-length") ?? "");
+      const known = r.headers.get("content-length") !== null && Number.isInteger(declared) && declared >= 0;
+      if (known && declared > cap) {
+        await r.body?.cancel();
+        throw new MondayError(TOO_BIG(cap));
+      }
+      let whole: Uint8Array | null = known ? new Uint8Array(declared) : null;
       const chunks: Uint8Array[] = [];
       let size = 0;
       const reader = r.body?.getReader();
       while (reader) {
         const { done, value } = await reader.read();
         if (done) break;
-        size += value.length;
-        if (size > cap) {
+        if (size + value.length > cap) {
           await reader.cancel();
-          throw new MondayError("A file is larger than this server's upload limit");
+          throw new MondayError(TOO_BIG(cap));
         }
-        chunks.push(value);
+        if (whole && size + value.length > whole.length) {
+          // More bytes than declared: continue with chunks.
+          chunks.push(whole.subarray(0, size));
+          whole = null;
+        }
+        if (whole) whole.set(value, size);
+        else chunks.push(value);
+        size += value.length;
       }
+      if (whole) return size === whole.length ? whole : whole.subarray(0, size);
       const out = new Uint8Array(size);
       let at = 0;
       for (const c of chunks) {
@@ -281,6 +303,24 @@ export class MondayClient {
       return out;
     }
     throw new MondayError("A monday.com file link redirected too often");
+  }
+
+  /** The JSON object of a response ({} when it is not one). The body is read to MAX_RESPONSE_BYTES and counted. */
+  private async json(r: Response): Promise<Dict> {
+    let text: string | null;
+    try {
+      text = await readCapped(r, MAX_RESPONSE_BYTES);
+    } catch {
+      return {};
+    }
+    if (text === null) throw new MondayError("monday.com sent more data than one answer may hold");
+    this.bytesRead += text.length;
+    try {
+      const v = JSON.parse(text);
+      return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : {};
+    } catch {
+      return {};
+    }
   }
 
   private async *pages(first: string, then: string, variables: Dict): AsyncGenerator<Dict[]> {
@@ -297,13 +337,27 @@ export class MondayClient {
   }
 }
 
-async function json(r: Response): Promise<Dict> {
-  try {
-    const v = await r.json();
-    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : {};
-  } catch {
-    return {};
+const TOO_BIG = (cap: number): string => `A file is larger than ${Math.floor(cap / (1024 * 1024))} MB, the most that an import copies`;
+
+/** The text of a response, read to `max` bytes. Null when the body is longer: the rest is cancelled. */
+async function readCapped(r: Response, max: number): Promise<string | null> {
+  if (!r.body) return "";
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  const parts: string[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    parts.push(dec.decode(value, { stream: true }));
   }
+  parts.push(dec.decode());
+  return parts.join("");
 }
 
 function code(e: Dict): string {

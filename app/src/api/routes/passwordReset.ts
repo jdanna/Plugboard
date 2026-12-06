@@ -15,14 +15,19 @@ import * as ratelimit from "../../services/ratelimit";
 
 export const router = new Hono<HonoEnv>();
 
-const ResetRequestIn = z.object({ email: z.string() });
-const ResetTokenIn = z.object({ token: z.string() });
-const ResetIn = z.object({ token: z.string(), password: z.string(), name: z.string().optional() });
+const ResetRequestIn = z.object({ email: z.string().max(320) });
+const ResetTokenIn = z.object({ token: z.string().max(500) });
+const ResetIn = z.object({ token: z.string().max(500), password: z.string().max(1000), name: z.string().max(1000).optional() });
 
+/** These requests come without a session: a small body is enough. */
+const PUBLIC_BODY_BYTES = 16 * 1024;
+
+/** The origin check and the rate limit. Call it before the body is read. The limit is kept in `_meta`: it survives when
+ *  the TenantDO leaves memory. */
 function guard(c: Context<HonoEnv>): void {
   const ctx = c.get("ctx");
   if (!sameOrigin(c.req.header("origin"), c.req.header("host"), ctx.tenant.origin, ctx.env)) throw new Forbidden("Cross-origin request rejected");
-  ratelimit.check(ctx, `password-reset:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.passwordReset);
+  ratelimit.checkKept(ctx, `password-reset:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.passwordReset);
 }
 
 /** Whether reset links can be emailed (email is set up), and how long they last. */
@@ -31,8 +36,8 @@ router.get("/password-reset", (c) =>
 
 /** Email a reset link to the address, if an account may have one. The answer is the same either way. */
 router.post("/password-reset", async (c) => {
-  const b = await body(c, ResetRequestIn);
   guard(c);
+  const b = await body(c, ResetRequestIn, { maxBytes: PUBLIC_BODY_BYTES });
   await passwordResets.request(c.get("ctx"), b.email);
   return c.json({ ok: true });
 });
@@ -52,8 +57,8 @@ router.post("/me/password-link", async (c) => {
 });
 
 router.post("/password-reset/check", async (c) => {
-  const b = await body(c, ResetTokenIn);
   guard(c);
+  const b = await body(c, ResetTokenIn, { maxBytes: PUBLIC_BODY_BYTES });
   const ctx = c.get("ctx");
   const user = await passwordResets.check(ctx, b.token);
   // `first`: the account has no password yet (a new owner's activation link); its page asks for a name too.
@@ -61,8 +66,8 @@ router.post("/password-reset/check", async (c) => {
 });
 
 router.post("/password-reset/complete", async (c) => {
-  const b = await body(c, ResetIn);
   guard(c);
+  const b = await body(c, ResetIn, { maxBytes: PUBLIC_BODY_BYTES });
   const user = await passwordResets.complete(c.get("ctx"), b.token, b.password, { name: b.name });
   return c.json({ email: user.email });
 });

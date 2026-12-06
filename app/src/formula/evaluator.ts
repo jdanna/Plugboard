@@ -7,10 +7,22 @@ import { DateTime, Day, FormulaError, asDateTime, isBlank, isDateLike, parseFloa
 export type Resolver = (token: string) => unknown;
 const MAX_STEPS = 50_000;
 const MAX_TEXT = 100_000;
+const MAX_LIST = 10_000;
+/** The budget of one evaluation: the characters of all text results and the items of all list results, intermediate
+ *  results and token values included. Each result has its own limit (MAX_TEXT, MAX_LIST), but a formula can make many
+ *  results inside the step limit. Without this budget, they can fill the memory of the Durable Object. */
+export const MAX_TOTAL_TEXT = 5_000_000;
+export const MAX_TOTAL_ITEMS = 200_000;
+/** The deepest tree that is evaluated. `eval` calls itself for each level. */
+export const MAX_DEPTH = 500;
 
 export class Evaluator {
   steps = 0;
   draws = 0;
+  /** Characters and list items charged to the budget. */
+  chars = 0;
+  items = 0;
+  private depth = 0;
   constructor(readonly resolve: Resolver, readonly seed: string | null = null) {}
 
   private rng(): Rng | undefined {
@@ -21,6 +33,26 @@ export class Evaluator {
 
   eval(node: Node): unknown {
     if (++this.steps > MAX_STEPS) throw new FormulaError("Formula is too complex");
+    if (this.depth >= MAX_DEPTH) throw new FormulaError("Formula is nested too deeply");
+    this.depth++;
+    const v = this.node(node);
+    this.depth--;
+    return v;
+  }
+
+  /** Charge a result to the budget. A list also pays for the text items it holds. */
+  private charge(v: unknown): unknown {
+    if (typeof v === "string") this.chars += v.length;
+    else if (Array.isArray(v)) {
+      this.items += v.length;
+      for (const x of v) if (typeof x === "string") this.chars += x.length;
+      if (this.items > MAX_TOTAL_ITEMS) throw new FormulaError("Formula builds too many list items");
+    } else return v;
+    if (this.chars > MAX_TOTAL_TEXT) throw new FormulaError("Formula builds too much text");
+    return v;
+  }
+
+  private node(node: Node): unknown {
     switch (node[0]) {
       case "num":
       case "str":
@@ -29,7 +61,7 @@ export class Evaluator {
       case "null":
         return null;
       case "tok":
-        return this.resolve(node[1]);
+        return this.charge(this.resolve(node[1]));
       case "un": {
         const v = this.eval(node[2]);
         if (node[1] === "-") return -toNumber(v);
@@ -37,7 +69,7 @@ export class Evaluator {
         return !toBool(v);
       }
       case "bin":
-        return bounded(this.binary(node[1], node[2], node[3]));
+        return this.charge(bounded(this.binary(node[1], node[2], node[3])));
       case "call":
         return bounded(this.call(node[1], node[2]));
     }
@@ -144,18 +176,26 @@ export class Evaluator {
         }
         case "IFERROR":
           if (args.length !== 2) throw new FormulaError("IFERROR() takes 2 arguments");
-          try {
-            return this.eval(args[0]);
-          } catch (e) {
-            if (e instanceof FormulaError) return this.eval(args[1]);
-            throw e;
+          {
+            const depth = this.depth;
+            try {
+              return this.eval(args[0]);
+            } catch (e) {
+              if (!(e instanceof FormulaError)) throw e;
+              this.depth = depth;
+              // The budget and the step limit are not errors of the value: IFERROR does not hide them.
+              if (this.steps > MAX_STEPS || this.chars > MAX_TOTAL_TEXT || this.items > MAX_TOTAL_ITEMS) throw e;
+              return this.eval(args[1]);
+            }
           }
       }
     }
     const f = FUNCTIONS[name];
     if (!f) throw new FormulaError(`Unknown function ${name}()`);
+    // Each argument is charged when it is made, so the arguments together stay inside the budget.
     const values = args.map((a) => this.eval(a));
-    return SEEDED.has(name) ? f(values, this.rng()) : f(values);
+    // A lazy function (above) gives the result of one argument, which is already charged.
+    return this.charge(SEEDED.has(name) ? f(values, this.rng()) : f(values));
   }
 }
 
@@ -168,7 +208,7 @@ function eqValue(x: unknown, y: unknown): boolean {
 
 function bounded(v: unknown): unknown {
   if (typeof v === "string" && v.length > MAX_TEXT) throw new FormulaError("Text result is too long");
-  if (Array.isArray(v) && v.length > 10_000) throw new FormulaError("List result is too long");
+  if (Array.isArray(v) && v.length > MAX_LIST) throw new FormulaError("List result is too long");
   return v;
 }
 

@@ -127,7 +127,8 @@ function AddItem({ board, groupId, primary }: { board: Board; groupId: string | 
     const title = value.trim();
     if (!title) return;
     setValue("");
-    create.mutate({ values: { [primary.id]: title }, group_id: groupId });
+    // A refused create gives the typed name back, unless something new was typed meanwhile.
+    create.mutate({ values: { [primary.id]: title }, group_id: groupId }, { onError: () => setValue((v) => v || title) });
   };
   return (
     <label className="sub-tree-add">

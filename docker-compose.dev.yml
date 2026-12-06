@@ -13,6 +13,8 @@ services:
   app:
     image: plugboard-dev-app:latest
     command: ["--dev"]
+    # The image's user is `node`; this stack installs packages into volumes that belong to root.
+    user: root
     environment:
       DEV_SEED: "true"
     volumes:

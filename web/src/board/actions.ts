@@ -44,8 +44,8 @@ export function useRowActions(board: Board, opts: { openRow?: (id: string) => vo
       opts.onDeleted?.();
     },
     setGroup: (row: Row, groupId: string) => update.mutate({ rowId: row.id, group_id: groupId }),
-    copyLink: (row: Row) => copy(`${location.origin}/rows/${row.id}`).then(() => toast.info("Link copied")),
-    copyId: (row: Row) => copy(row.id).then(() => toast.info("ID copied", row.id)),
+    copyLink: (row: Row) => copy(`${location.origin}/rows/${row.id}`).then(() => toast.info("Link copied"), (e) => toast.error("Couldn't copy", e)),
+    copyId: (row: Row) => copy(row.id).then(() => toast.info("ID copied", row.id), (e) => toast.error("Couldn't copy", e)),
   };
   const menu = (row: Row, canEdit: boolean): MenuEntry[] => [
     opts.openRow && { label: "Open", icon: icon(EnterFullScreenIcon), onSelect: () => opts.openRow!(row.id) },
@@ -147,7 +147,7 @@ export function useBoardActions(workspaceId: string | undefined) {
    *  page's own entries for the open view, after Export PDF. */
   const menu = (b: BoardSummary, canEdit: boolean, viewId?: string, extra: MenuEntry[] = []): MenuEntry[] => [
     { label: "Open", icon: icon(EnterFullScreenIcon), onSelect: () => navigate(`/boards/${b.id}`) },
-    { label: "Copy link", icon: icon(Link2Icon), onSelect: () => copy(`${location.origin}/boards/${b.id}`).then(() => toast.info("Link copied")) },
+    { label: "Copy link", icon: icon(Link2Icon), onSelect: () => copy(`${location.origin}/boards/${b.id}`).then(() => toast.info("Link copied"), (e) => toast.error("Couldn't copy", e)) },
     { label: "Export PDF", icon: icon(DownloadIcon), onSelect: () => {
       const view = viewId ?? b.default_view_id;
       exportPdf({ kind: "board", id: b.id, name: b.name, selection: view ? { view_id: view } : {} });

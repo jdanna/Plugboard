@@ -4,7 +4,7 @@ import { Tabs } from "radix-ui";
 import { useBoardActions } from "../board/actions";
 import { ActionMenu, WithContextMenu, type MenuEntry } from "../components/ui/menu";
 import { usePrompt } from "../components/ui/prompt";
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { BOARD_FULL_HINT, BoardContext, findField, useBoardCtxValue, type RowTab } from "../board/context";
 import { primaryChrome } from "../board/gridShared";
@@ -103,10 +103,16 @@ export function BoardPage() {
     run(() => api.patch(`/views/${viewId}`, { config: c }), { failed: "Couldn't save view", invalidate: [["board", boardId]] }), 400);
   // Leaving a board saves its pending change (to that board's view) right away.
   useEffect(() => saveView.flush, [boardId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The view whose save waits. The debounce keeps one call, so a change to another view first sends the waiting one.
+  const savingView = useRef<string | null>(null);
   const setConfig = (c: ViewConfig) => {
     setLocalConfig(c);
     // Read-only roles, and members granted only some views, tweak the view locally without saving it.
-    if (view && canEditRole(ws?.role) && !board.data?.views_locked) saveView(view.id, c);
+    if (view && canEditRole(ws?.role) && !board.data?.views_locked) {
+      if (savingView.current !== view.id) saveView.flush();
+      savingView.current = view.id;
+      saveView(view.id, c);
+    }
   };
 
   const patchBoard = useMutation({
@@ -140,7 +146,8 @@ export function BoardPage() {
   const canManageViews = ctx.canEdit && !b.views_locked;
   const type = viewType(view?.type);
   const groupsHidden = type.groupsHidden?.(b, config) ?? null;
-  const openView = (id: string | null) => { setViewId(id); setLocalConfig(null); };
+  // Send the open view's waiting change before the switch, so a quick edit of the next view does not replace it.
+  const openView = (id: string | null) => { saveView.flush(); setViewId(id); setLocalConfig(null); };
   const addView = (key: string) => {
     const t = viewType(key);
     return run(async () => {

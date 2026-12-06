@@ -392,15 +392,43 @@ export function bumpCommentCount(qc: QueryClient, rowId: string, delta: number) 
     .catch(() => undefined);
 }
 
+/** One `useUpdateRow` call: what it sends, and what it shows until the server answers. */
+export interface RowEdit {
+  rowId: string; values?: Record<string, any>; group_id?: string; position?: number;
+  /** What to show until the server answers, when it differs from what's sent (e.g. ids vs {id, title}). */
+  optimistic?: Record<string, any>;
+}
+
+const UPDATE_ROW = ["update-row"];
+
+/** What a row's cached copy keeps over a server copy while other edits of the row are still on their way: the values,
+ *  group and position those edits set. The server copy was built before them, so it would put the old values back
+ *  until their own answers come. */
+export function keepPending(cached: Row, server: Row, pending: RowEdit[]): Partial<Row> {
+  const out: Partial<Row> = {};
+  const keys = new Set(pending.flatMap((p) => [...Object.keys(p.values ?? {}), ...Object.keys(p.optimistic ?? {})]));
+  if (keys.size) out.values = { ...server.values, ...Object.fromEntries([...keys].map((k) => [k, cached.values?.[k]])) };
+  if (pending.some((p) => p.group_id !== undefined)) out.group_id = cached.group_id;
+  if (pending.some((p) => p.position !== undefined)) out.position = cached.position;
+  return out;
+}
+
+/** Edits of row `rowId` (made in this tab) still waiting for the server, other than `self`. */
+export function pendingEdits(qc: QueryClient, rowId: string, self?: RowEdit): RowEdit[] {
+  return qc.getMutationCache().findAll({ mutationKey: UPDATE_ROW, status: "pending" })
+    .map((m) => m.state.variables as RowEdit | undefined)
+    .filter((v): v is RowEdit => !!v && v !== self && v.rowId === rowId);
+}
+
+/** Lists of subitems that hold row `rowId`. */
+const holdsRow = (rowId: string) => (q: Query) => !!(q.state.data as RowsPage | undefined)?.rows?.some((r) => r.id === rowId);
+
 export function useUpdateRow() {
   const qc = useQueryClient();
   const toast = useToast();
   return useMutation({
-    mutationFn: ({ rowId, values, group_id, position }: {
-      rowId: string; values?: Record<string, any>; group_id?: string; position?: number;
-      /** What to show until the server answers, when it differs from what's sent (e.g. ids vs {id, title}). */
-      optimistic?: Record<string, any>;
-    }) => api.patch<Row>(`/rows/${rowId}`, { values: values ?? {}, group_id, position }),
+    mutationKey: UPDATE_ROW,
+    mutationFn: ({ rowId, values, group_id, position }: RowEdit) => api.patch<Row>(`/rows/${rowId}`, { values: values ?? {}, group_id, position }),
     onMutate: ({ rowId, values, group_id, position, optimistic }) => {
       patchRowCaches(qc, rowId, (r) => ({
         ...r,
@@ -409,14 +437,17 @@ export function useUpdateRow() {
         position: position ?? r.position,
       }));
     },
-    onSuccess: (row) => {
-      mergeServerRow(qc, row, (r) => ({ subitem_count: r.subitem_count }));
+    onSuccess: (row, edit) => {
+      const pending = pendingEdits(qc, row.id, edit);
+      mergeServerRow(qc, row, (r) => ({ subitem_count: r.subitem_count, ...keepPending(r, row, pending) }));
       qc.invalidateQueries({ queryKey: ["activity", row.id] });
     },
     onError: (e, { rowId }) => {
       toast.error("Couldn't save", e);
+      // Every copy the edit changed at once comes back from the server: lists, subitem lists and the open item.
       qc.invalidateQueries({ queryKey: ["rows"] });
       qc.invalidateQueries({ queryKey: ["order"] });
+      qc.invalidateQueries({ queryKey: ["subitems"], predicate: holdsRow(rowId) });
       qc.invalidateQueries({ queryKey: ["row", rowId] });
     },
   });

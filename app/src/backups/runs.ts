@@ -2,6 +2,7 @@
  *  first. There is no backup table. A job writes a run's progress and result; the pages poll the list. */
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
+import { afterHousekeeping } from "../jobs";
 
 export const RECENT_RUNS = 20;
 
@@ -63,6 +64,34 @@ export function progressOf(ctx: Ctx, id: number): (text: string) => void {
 export function failRun(ctx: Ctx, id: number, e: unknown): void {
   patchRun(ctx, id, { status: "failed", progress: null, finished_at: nowIso(), error: String(e instanceof Error ? e.message : e).slice(0, 2000) });
 }
+
+/** What a run says when its job is gone. */
+export const STOPPED_MESSAGE = "The server stopped while this ran. Start it again.";
+
+/** Fail every run that is not finished and has no job that can still finish it. A run's job holds the run's id in its
+ *  payload (`run_id`), whatever its kind, and is queued in the transaction that adds the run. The job is gone when the
+ *  Worker stopped while it ran and it had no attempt left (src/jobs.ts `housekeeping` marks it failed without a call
+ *  to its handler). Without this, the run stays "running" for ever, and the next backup, restore or download is
+ *  refused. Returns the ids of the runs it failed.
+ *
+ *  Call it only when no job is at work: `housekeeping` does, at the start of each alarm. */
+export function failStoppedRuns(ctx: Ctx): number[] {
+  const open = runs(ctx).filter(active);
+  if (!open.length) return [];
+  // One statement per job state, so that each one reads only the partial index of that state.
+  const live = new Set<number>();
+  for (const status of ["pending", "running"]) {
+    for (const j of ctx.db.raw<{ run_id: unknown }>(
+      `SELECT json_extract(payload, '$.run_id') AS run_id FROM job WHERE status = '${status}' AND json_extract(payload, '$.run_id') IS NOT NULL`)) {
+      live.add(Number(j.run_id));
+    }
+  }
+  const stopped = open.filter((r) => !live.has(r.id)).map((r) => r.id);
+  for (const id of stopped) failRun(ctx, id, STOPPED_MESSAGE);
+  return stopped;
+}
+
+afterHousekeeping(failStoppedRuns);
 
 /** The `BackupRun` shape of shared-cases/openapi.json. */
 export function runOut(r: Run): Record<string, unknown> {

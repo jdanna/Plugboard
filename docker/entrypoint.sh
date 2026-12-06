@@ -10,8 +10,26 @@
 set -euo pipefail
 cd /app
 
+# `wrangler dev` has local tools under /cdn-cgi/ that read the database and the files (the Local Explorer). They are
+# off here, also when the image's ENV was changed. The third value stops miniflare's request for cf.json at start.
+export X_LOCAL_EXPLORER=false X_LOCAL_OBSERVABILITY=false CLOUDFLARE_CF_FETCH_ENABLED=false WRANGLER_SEND_METRICS=false
+
 data=${DATA_DIR:-/data}
-mkdir -p "$data/state"
+
+# The image runs as the user `node`. When the container starts as root (`user: root` in a compose file), the production
+# server gives the data to `node` and continues as `node`. The dev stack (--dev) stays root: its volumes are root's.
+if [[ "$(id -u)" == "0" && "${1:-}" != "--dev" ]]; then
+  mkdir -p "$data/state"
+  chown -R node:node "$data" /app/app/.wrangler 2>/dev/null || true
+  export HOME=/home/node
+  exec setpriv --reuid=node --regid=node --init-groups "$0" "$@"
+fi
+
+if ! mkdir -p "$data/state" 2>/dev/null || [[ ! -w "$data/state" ]]; then
+  echo "plugboard: the user $(id -un) cannot write to $data. A volume made by an older image belongs to root." >&2
+  echo "plugboard: run once: docker compose run --rm --user root --entrypoint chown app -R node:node $data" >&2
+  exit 1
+fi
 
 if [[ "${1:-}" == "--dev" ]]; then
   # node_modules is a volume (Linux builds of workerd and esbuild); reinstalled when package-lock.json changes.

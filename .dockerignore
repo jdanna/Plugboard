@@ -7,8 +7,15 @@ web/dist
 .env
 .env.*
 !.env.example
-.dev.vars
-.dev.vars.*
+**/.dev.vars
+**/.dev.vars.*
 .cloudflare*.env
 dev/local.env
 coverage
+# Not part of a self-hosted server. The build needs only platform/package.json (the lock file lists the workspace).
+.worktrees
+.claude
+platform/*
+!platform/package.json
+tools
+export

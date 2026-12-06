@@ -170,13 +170,32 @@ export class Db {
     return Number(this.value("SELECT value FROM seq WHERE name = ?", name));
   }
 
+  /** The schema version found by the last `migrate` when it is newer than this code's last migration; null otherwise.
+   *  That happens after a rollback of the Worker, or on a self-hosted server that runs an older commit. Migrations
+   *  only add, so this code can usually still read. A write can be wrong (a new column that the newer code keeps in
+   *  step stays behind), so the caller must refuse writes while this is set. */
+  schemaAhead: number | null = null;
+  private aheadLogged = false;
+
   /** Apply pending migrations in order, each in its own transaction. Returns the schema version. With `upTo`, stop at
    *  that version (0: only this object's bookkeeping tables): a moved-in customer gets the schema its data was written
-   *  under, and the later migrations run over the loaded rows (src/move/move.ts). */
-  migrate(upTo = Infinity): number {
+   *  under, and the later migrations run over the loaded rows (src/move/move.ts).
+   *
+   *  A stored version that this code does not know sets `schemaAhead` and logs one error for this object. It does not
+   *  throw, unless `strict` is set. */
+  migrate(upTo = Infinity, opts: { strict?: boolean } = {}): number {
     this.sql.exec("CREATE TABLE IF NOT EXISTS _schema (version INTEGER NOT NULL, name TEXT NOT NULL, applied_at TEXT NOT NULL)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS _meta (key TEXT PRIMARY KEY, value TEXT)");
     let current = Number(this.value("SELECT COALESCE(MAX(version), 0) FROM _schema") ?? 0);
+    const known = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);
+    this.schemaAhead = current > known ? current : null;
+    if (this.schemaAhead !== null) {
+      const message = `The database has schema version ${current}, and this code knows only version ${known}. Run the newer code again.`;
+      if (!this.aheadLogged) console.error(message);
+      this.aheadLogged = true;
+      if (opts.strict) throw new Error(message);
+      return current;
+    }
     for (const m of MIGRATIONS) {
       if (m.version <= current) continue;
       if (m.version > upTo) break;

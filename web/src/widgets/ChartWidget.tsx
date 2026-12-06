@@ -187,15 +187,37 @@ function tipRows(chart: ChartData, palette: string[], i: number, line = false): 
   return (some.length ? some : rows).map(({ v: _, ...r }) => r);
 }
 
+/** The largest of `f` over `items`, at least `start`. A loop, not `Math.max(...list)`: a spread of a long list throws. */
+function maxOf<T>(items: readonly T[], f: (item: T, i: number) => number, start = -Infinity): number {
+  let max = start;
+  for (let i = 0; i < items.length; i++) {
+    const v = f(items[i], i);
+    if (v > max) max = v;
+  }
+  return max;
+}
+
 /** The value range bars and lines cover (stacks add up their series). */
 function extent(chart: ChartData, stacked: boolean): [number, number] {
-  const vals = stacked
-    ? chart.categories.flatMap((_, i) => {
-      const parts = chart.series.map((s) => s.values[i] ?? 0);
-      return [parts.filter((v) => v > 0).reduce((a, b) => a + b, 0), parts.filter((v) => v < 0).reduce((a, b) => a + b, 0)];
-    })
-    : chart.series.flatMap((s) => s.values.filter((v): v is number => v !== null));
-  return [Math.min(0, ...vals), Math.max(0, ...vals)];
+  let lo = 0, hi = 0;
+  if (stacked) {
+    for (let i = 0; i < chart.categories.length; i++) {
+      let up = 0, down = 0;
+      for (const s of chart.series) {
+        const v = s.values[i] ?? 0;
+        if (v > 0) up += v; else down += v;
+      }
+      hi = Math.max(hi, up); lo = Math.min(lo, down);
+    }
+  } else {
+    for (const s of chart.series) {
+      for (const v of s.values) {
+        if (v === null) continue;
+        hi = Math.max(hi, v); lo = Math.min(lo, v);
+      }
+    }
+  }
+  return [lo, hi];
 }
 
 const AXIS = 12;  // axis text size
@@ -233,7 +255,7 @@ function places(chart: ChartData, i: number, packed: boolean): { at: number[]; c
 
 /** Bars side by side in the fullest category: what each bar's thickness is shared by. */
 const barGroups = (chart: ChartData, stacked: boolean, packed: boolean) =>
-  stacked ? 1 : Math.max(1, ...chart.categories.map((_, i) => places(chart, i, packed).count));
+  stacked ? 1 : maxOf(chart.categories, (_, i) => places(chart, i, packed).count, 1);
 
 /** A split's name cut to `max` px, or nothing when that would leave only a stub of it. */
 function splitFit(label: string, max: number): string {
@@ -333,13 +355,13 @@ const BarsUp = memo(function BarsUp({ chart, palette, w, h, setTip, stacked, spl
  *  small text under its bar (or, stacked, its part of the bar). */
 const BarsAcross = memo(function BarsAcross({ chart, palette, w, h, setTip, stacked, splits }: DrawProps & { stacked: boolean; splits: boolean }) {
   const ticks = niceTicks(...extent(chart, stacked));
-  const labelW = Math.min(w * 0.35, Math.max(...chart.categories.map((c) => textWidth(c.label, 400, AXIS))) + 10);
+  const labelW = Math.min(w * 0.35, maxOf(chart.categories, (c) => textWidth(c.label, 400, AXIS)) + 10);
   const groups = barGroups(chart, stacked, splits);
   // Room after the longest bar for its total.
-  const widest = Math.max(0, ...chart.categories.map((_, i) => {
+  const widest = maxOf(chart.categories, (_, i) => {
     const l = barLabels(chart, i, stacked);
-    return l.total ? textWidth(l.total, 600, AXIS) : l.each ? Math.max(...chart.series.map((s) => textWidth(formatValue(s, s.values[i]), 600, AXIS))) : 0;
-  }));
+    return l.total ? textWidth(l.total, 600, AXIS) : l.each ? maxOf(chart.series, (s) => textWidth(formatValue(s, s.values[i]), 600, AXIS)) : 0;
+  }, 0);
   const bottom = 20, top = 4, right = 12 + widest;
   const under = splits ? 13 : 0;  // a line under each bar for its split's name
   const band = Math.max((h - top - bottom) / chart.categories.length, groups * 10 + 6, under && (groups * (10 + under) + (groups - 1) * 2) / 0.85);
@@ -423,7 +445,7 @@ const LineChart = memo(function LineChart({ chart, palette, w, h, setTip }: Draw
   const x = (i: number) => left + (n === 1 ? pw / 2 : (pw * i) / (n - 1));
   const y = (v: number) => top + ph * (1 - (v - lo) / (hi - lo));
   const step = n > 1 ? pw / (n - 1) : pw;
-  const widest = Math.max(...chart.categories.map((c) => textWidth(c.short ?? c.label, 400, AXIS)));
+  const widest = maxOf(chart.categories, (c) => textWidth(c.short ?? c.label, 400, AXIS));
   const every = Math.max(1, Math.ceil((Math.min(widest, 120) + 12) / step));
   const markers = n <= 40;
   const move = (e: React.PointerEvent<SVGRectElement>) => {
@@ -506,8 +528,8 @@ const PieChart = memo(function PieChart({ chart, w, h, setTip }: DrawProps) {
 
 /** Series as rows, categories as columns, darker for more. */
 const Heatmap = memo(function Heatmap({ chart, w, h, setTip }: DrawProps) {
-  const max = Math.max(0, ...chart.series.flatMap((s) => s.values.map((v) => v ?? 0)));
-  const labelW = Math.min(w * 0.3, Math.max(...chart.series.map((s) => textWidth(s.label, 400, AXIS))) + 10);
+  const max = maxOf(chart.series, (s) => maxOf(s.values, (v) => v ?? 0, 0), 0);
+  const labelW = Math.min(w * 0.3, maxOf(chart.series, (s) => textWidth(s.label, 400, AXIS)) + 10);
   const bottom = 22, top = 2;
   const cols = chart.categories.length, rows = chart.series.length;
   const cw = Math.max(4, (w - labelW) / cols), ch = Math.max(14, Math.min(48, (h - top - bottom) / rows));

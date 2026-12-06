@@ -4,10 +4,13 @@ import {
   Day, DateTime, FormulaError, asDateTime, daysInMonth, flatten, formatFixedGrouped, isBlank, isDateLike, pad2,
   toBool, toDate, toNumber, toText,
 } from "./values";
+import { regexTest } from "./regex";
 
 export type Rng = () => number;
 type Fn = (args: unknown[], rng?: Rng) => unknown;
 
+/** The longest text one function gives. */
+export const MAX_TEXT = 100_000;
 export const FUNCTIONS: Record<string, Fn> = {};
 export const DOCS: Record<string, string> = {};
 
@@ -98,8 +101,10 @@ fn("CONCAT", "CONCAT(a, b, …) – join as text", (a) => a.map(toText).join("")
 fn("JOIN", "JOIN(list, separator=', ')", (a) => {
   arity("JOIN", a, 1, 2);
   const sep = a.length > 1 ? toText(a[1]) : ", ";
-  const items = Array.isArray(a[0]) ? a[0] : [a[0]];
-  return flatten(items).filter((x) => !isBlank(x)).map(toText).join(sep);
+  const items = flatten(Array.isArray(a[0]) ? a[0] : [a[0]]).filter((x) => !isBlank(x));
+  // Checked before the join: the separators alone can make a text that does not fit in memory.
+  if (sep.length * Math.max(0, items.length - 1) > MAX_TEXT) throw new FormulaError("Text result is too long");
+  return items.map(toText).join(sep);
 });
 fn("TEXT", "TEXT(value) – convert to text", (a) => {
   arity("TEXT", a, 1);
@@ -155,12 +160,19 @@ const replace: Fn = (a) => {
   arity("REPLACE", a, 3);
   const find = toText(a[1]);
   const text = toText(a[0]);
+  const rep = toText(a[2]);
+  // Checked before the join: many matches with a long replacement make a text that does not fit in memory.
+  const room = (matches: number): void => {
+    if (text.length + matches * rep.length > MAX_TEXT) throw new FormulaError("Text result is too long");
+  };
   if (find === "") {
     // Python's str.replace with "" inserts between every character.
-    const rep = toText(a[2]);
+    room(text.length + 1);
     return rep + [...text].join(rep) + (text ? rep : "");
   }
-  return text.split(find).join(toText(a[2]));
+  const parts = text.split(find);
+  room(parts.length - 1);
+  return parts.join(rep);
 };
 fn("REPLACE", "REPLACE(text, find, replacement)", replace);
 FUNCTIONS.SUBSTITUTE = replace;
@@ -190,24 +202,10 @@ fn("SPLIT", "SPLIT(text, separator) – returns a list", (a) => {
   return sep ? toText(a[0]).split(sep).map((p) => p.trim()) : [...toText(a[0])];
 });
 
-// Nested quantifiers like (a+)+ can backtrack catastrophically (ReDoS); JavaScript regexes have no timeout, so patterns
-// are short, nested repetition is refused, and the text is capped.
-const NESTED_QUANTIFIER = /\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)\s*[+*{]/;
-const ALTERNATION_REPEAT = /\((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*\)\s*[+*{]/;
-export const MAX_TEXT = 100_000;
+// A JavaScript regular expression has no time limit. regex.ts refuses the patterns that can take too long.
 fn("REGEXMATCH", "REGEXMATCH(text, pattern)", (a) => {
   arity("REGEXMATCH", a, 2);
-  const pattern = toText(a[1]);
-  if (pattern.length > 200) throw new FormulaError("Pattern is too long");
-  if (NESTED_QUANTIFIER.test(pattern)) throw new FormulaError("Nested repetition like (a+)+ is not allowed");
-  if (ALTERNATION_REPEAT.test(pattern)) throw new FormulaError("Repeated alternation like (a|aa)* is not allowed");
-  let re: RegExp;
-  try {
-    re = new RegExp(pattern, "u");
-  } catch (e) {
-    throw new FormulaError(`Bad pattern: ${(e as Error).message}`);
-  }
-  return re.test(toText(a[0]).slice(0, 10_000));
+  return regexTest(toText(a[0]), toText(a[1]));
 });
 fn("REPEAT", "REPEAT(text, n)", (a) => {
   arity("REPEAT", a, 2);

@@ -10,7 +10,7 @@
  *  ganttLayout.ts. */
 import { ChevronRightIcon } from "@radix-ui/react-icons";
 import { Popover } from "radix-ui";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useStableFn } from "../board/gridShared";
 import { PopoverBox } from "../components/ui/HoverScroll";
 import { Segmented } from "../components/ui/primitives";
@@ -20,7 +20,7 @@ import type { GanttScale, GanttShift } from "../lib/types";
 import { colorStyle, cvar, cx } from "../lib/util";
 import { localWeekStart } from "./calendarLayout";
 import {
-  arrowPath, cascade, chartRange, DAY_WIDTH, dayDate, dayNumber, dragged, extent, ganttGraph, ganttLines, inConflict, scaleTicks, SCALES, scheduleValues, shiftValues,
+  arrowPath, cascade, chartRange, clipSpan, DAY_WIDTH, dayDate, dayNumber, dragged, extent, ganttGraph, ganttLines, inConflict, scaleTicks, SCALES, scheduleValues, shiftValues,
   UNSCHEDULED, waitsFor, type DragKind, type GanttItem, type GanttLine, type GanttSection, type Span,
 } from "./ganttLayout";
 
@@ -37,8 +37,8 @@ type Drag =
   | { kind: "new"; item: GanttItem; a: number; b: number }
   | { kind: "link"; item: GanttItem; x: number; y: number; over: GanttItem | null };
 
-/** Where a chart is drawn: its first day, px per day, and how wide the side list and the days are. */
-interface Geometry { from: number; dayWidth: number; list: number; width: number }
+/** Where a chart is drawn: its first and last day, px per day, and how wide the side list and the days are. */
+interface Geometry { from: number; to: number; dayWidth: number; list: number; width: number }
 /** What a drag would do: the item held, and those it would carry along. */
 interface Preview { rowId: string; next: Span; moves: Map<string, Span> }
 /** What lines call. Stable across renders, or memoized lines would redraw for nothing. */
@@ -50,8 +50,21 @@ interface GanttActions {
 }
 
 const dayX = (g: Geometry, day: number) => (day - g.from) * g.dayWidth;
-const barLeft = (g: Geometry, item: GanttItem, s: Span) => (item.milestone ? dayX(g, s.to) + g.dayWidth / 2 - 8 : dayX(g, s.from));
-const barRight = (g: Geometry, item: GanttItem, s: Span) => (item.milestone ? dayX(g, s.to) + g.dayWidth / 2 + 8 : Math.max(dayX(g, s.to + 1), dayX(g, s.from) + MIN_BAR));
+// Bars, summaries and arrows are cut at the chart's edges (`clipSpan`): a date years away doesn't stretch the chart.
+const barLeft = (g: Geometry, item: GanttItem, span: Span) => {
+  const s = clipSpan(span, g);
+  return item.milestone ? dayX(g, s.to) + g.dayWidth / 2 - 8 : dayX(g, s.from);
+};
+const barRight = (g: Geometry, item: GanttItem, span: Span) => {
+  const s = clipSpan(span, g);
+  return item.milestone ? dayX(g, s.to) + g.dayWidth / 2 + 8 : Math.max(dayX(g, s.to + 1), dayX(g, s.from) + MIN_BAR);
+};
+/** A fade at each cut end of a bar: it goes on past the chart's edge. */
+function cutMask(cutStart: boolean, cutEnd: boolean): CSSProperties | undefined {
+  if (!cutStart && !cutEnd) return undefined;
+  const mask = `linear-gradient(to right, ${cutStart ? "transparent, #000 14px" : "#000"}, ${cutEnd ? "#000 calc(100% - 14px), transparent" : "#000"})`;
+  return { maskImage: mask, WebkitMaskImage: mask };
+}
 const spanIn = (preview: Preview | null, item: GanttItem) => (preview?.rowId === item.rowId ? preview.next : preview?.moves.get(item.rowId) ?? item.span);
 
 const daysLabel = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
@@ -71,6 +84,7 @@ const ItemLine = memo(function ItemLine({ item, top, geo, start, end, linking, m
   const { begin, open, nudge } = actions;
   const s = start === null ? null : { from: start, to: end! };
   const left = s ? barLeft(geo, item, s) : 0, barWidth = s ? Math.max(barRight(geo, item, s) - left, MIN_BAR) : 0;
+  const cut = s ? clipSpan(s, geo) : null, cutStart = !!cut?.cutStart, cutEnd = !!cut?.cutEnd;
   const fits = !item.milestone && barWidth > item.title.length * 6.2 + 16;
   return (
     <div className="gantt-line" data-gantt-row={item.rowId} style={{ top, height: ROW, width: geo.list + geo.width }}>
@@ -81,15 +95,16 @@ const ItemLine = memo(function ItemLine({ item, top, geo, start, end, linking, m
         {s && <>
           <div className={cx("gantt-bar", item.milestone && "milestone", held && "held", moved && "moved", target && "target")}
             style={{ ...colorStyle(item.color), left, width: barWidth }}>
-            <button className="gantt-bar-body" title={`${item.title}\n${spanLabel(s)} · ${daysLabel(s.to - s.from + 1)}\n${item.source}`}
+            <button className="gantt-bar-body" title={`${item.title}\n${spanLabel(s)} · ${daysLabel(s.to - s.from + 1)}${cutStart || cutEnd ? "\nGoes on past the edge of the chart" : ""}\n${item.source}`}
               aria-label={`${item.title}, ${spanLabel(s)}`} aria-keyshortcuts={item.movable ? "ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight" : undefined}
-              style={item.movable ? { cursor: "grab" } : undefined} onClick={() => open(item.rowId)} onKeyDown={(e) => nudge(e, item)}
+              style={{ ...(item.movable && { cursor: "grab" }), ...cutMask(cutStart, cutEnd) }} onClick={() => open(item.rowId)} onKeyDown={(e) => nudge(e, item)}
               onPointerDown={item.movable ? (e) => begin(e, "move", item) : undefined}>
               {fits && <span className="truncate">{item.title}</span>}
             </button>
+            {/* A cut end is not where the item ends: it has no grip. */}
             {item.movable && !item.milestone && <>
-              <span className="gantt-grip start" onPointerDown={(e) => begin(e, "start", item)} />
-              <span className="gantt-grip end" onPointerDown={(e) => begin(e, "end", item)} />
+              {!cutStart && <span className="gantt-grip start" onPointerDown={(e) => begin(e, "start", item)} />}
+              {!cutEnd && <span className="gantt-grip end" onPointerDown={(e) => begin(e, "end", item)} />}
             </>}
             {linking && item.canEdit && (
               <span className="gantt-dot" title="Drag to the item that waits for this one" onPointerDown={(e) => begin(e, "link", item)} />
@@ -121,10 +136,13 @@ const SectionLine = memo(function SectionLine({ line, top, geo, hint, actions }:
         <span className="truncate">{line.name}</span>
         <span className="subtle num">{line.count}</span>
       </button>
-      {line.span && (
-        <span className="gantt-summary" style={{ ...colorStyle(line.color), left: geo.list + dayX(geo, line.span.from), width: Math.max(MIN_BAR, (line.span.to - line.span.from + 1) * geo.dayWidth) }}
-          title={`${line.name}: ${spanLabel(line.span)}`} />
-      )}
+      {line.span && (() => {
+        const s = clipSpan(line.span, geo);
+        return (
+          <span className="gantt-summary" style={{ ...colorStyle(line.color), ...cutMask(s.cutStart, s.cutEnd), left: geo.list + dayX(geo, s.from), width: Math.max(MIN_BAR, (s.to - s.from + 1) * geo.dayWidth) }}
+            title={`${line.name}: ${spanLabel(line.span)}`} />
+        );
+      })()}
       {hint && <span className="hint gantt-sticky gantt-hint" style={{ left: geo.list + 12, marginLeft: 12 }}>Drag along a line to give an item its dates</span>}
     </div>
   );
@@ -186,8 +204,7 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
   const dayWidth = DAY_WIDTH[scale];
   const range = useMemo(() => chartRange(spans, today, scale, Math.ceil(chartWidth / dayWidth)), [spans, today, scale, chartWidth, dayWidth]);
   const width = (range.to - range.from + 1) * dayWidth;
-  const ticks = useMemo(() => scaleTicks(scale, range, weekStart), [scale, range, weekStart]);
-  const geo = useMemo<Geometry>(() => ({ from: range.from, dayWidth, list, width }), [range.from, dayWidth, list, width]);
+  const geo = useMemo<Geometry>(() => ({ from: range.from, to: range.to, dayWidth, list, width }), [range.from, range.to, dayWidth, list, width]);
   const x = (day: number) => dayX(geo, day);
 
   /** The day under a point of the screen. */
@@ -212,8 +229,8 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
     const el = scroller.current;
     if (!el || !chartWidth) return;
     if (!placed.current) {
-      // First today, if the work is under way, else where it starts.
-      const all = extent(spans);
+      // First today, if the work is under way, else where it starts (within the chart).
+      const whole = extent(spans), all = whole && clipSpan(whole, range);
       focus.current = { day: !all || (all.from <= today && today <= all.to) ? today : all.from, at: 1 / 4 };
     }
     if (focus.current) {
@@ -241,8 +258,9 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
   };
   const zoom = (s: GanttScale) => goTo(dayAt(scroller.current!.getBoundingClientRect().left + list + chartWidth / 3), 1 / 3, s);
   const fit = () => {
-    const all = extent(spans);
-    if (!all) return;
+    const whole = extent(spans);
+    if (!whole) return;
+    const all = clipSpan(whole, range);
     const days = all.to - all.from + 3;
     goTo(all.from - 1, 0, SCALES.find((s) => days * DAY_WIDTH[s.value] <= chartWidth)?.value ?? "quarter");
   };
@@ -399,6 +417,12 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
   const viewTop = firstLine * ROW, viewHeight = Math.max(0, Math.min(lineCount, lines.length - firstLine)) * ROW;
 
   const header = useMemo(() => {
+    // Ticks only for the days near the viewport: a chart can run for decades of days.
+    const near: Span = {
+      from: Math.max(range.from, geo.from + Math.floor(viewLeft / geo.dayWidth) - 1),
+      to: Math.min(range.to, geo.from + Math.ceil((viewLeft + viewWidth) / geo.dayWidth) + 1),
+    };
+    const ticks = near.to >= near.from ? scaleTicks(scale, near, weekStart) : { top: [], bottom: [] };
     const inView = (t: { day: number; days: number }) => dayX(geo, t.day + t.days) >= viewLeft && dayX(geo, t.day) <= viewLeft + viewWidth;
     const style = (t: { day: number; days: number }) => ({ left: dayX(geo, t.day), width: t.days * geo.dayWidth });
     const bottom = ticks.bottom.filter(inView);
@@ -413,7 +437,7 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
         {line !== null && <i className="gantt-today" style={{ left: line }} />}
       </>,
     };
-  }, [ticks, geo, viewLeft, viewWidth, today, range.to]);
+  }, [scale, weekStart, geo, viewLeft, viewWidth, today, range.from, range.to]);
 
   return (
     <div className="gantt">

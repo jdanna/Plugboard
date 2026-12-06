@@ -32,6 +32,9 @@ export const SHOWN = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp"
 /** What the Images binding reads. */
 export const RESIZABLE = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "heif", "tif", "tiff"]);
 const RESIZABLE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/heic", "image/heif", "image/tiff"]);
+/** The largest embedded picture that is inflated. The inflated chunks and their joined copy are in memory together with
+ *  the zip, so this limit is lower than MAX_SOURCE. */
+export const MAX_THUMB = 8 * 2 ** 20;
 /** Where Office and OpenDocument files keep a picture of themselves, if they do (render.py `THUMBS`). */
 export const THUMBS = ["docProps/thumbnail.jpeg", "docProps/thumbnail.jpg", "docProps/thumbnail.png", "Thumbnails/thumbnail.png",
   "preview.jpg", "QuickLook/Thumbnail.jpg"];
@@ -118,9 +121,34 @@ export async function zipThumbnail(zip: Uint8Array): Promise<Uint8Array | null> 
   const raw = zip.subarray(start, start + entry.size);
   if (entry.method === 0) return raw;
   if (entry.method !== 8) return null;
-  const out = new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw")));
-  const data = new Uint8Array(await out.arrayBuffer());
-  return data.byteLength && data.byteLength <= MAX_SOURCE ? data : null;
+  if (entry.full > MAX_THUMB) return null;
+  return inflateCapped(raw, MAX_THUMB);
+}
+
+/** Inflate raw deflate data. Null when the result is empty or longer than `max`. The size that a zip declares is not
+ *  reliable, so the stream is read in chunks and cancelled when the total passes `max`. */
+export async function inflateCapped(raw: Uint8Array, max: number): Promise<Uint8Array | null> {
+  const reader = new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  if (!total) return null;
+  const data = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    data.set(c, at);
+    at += c.length;
+  }
+  return data;
 }
 
 function mark(ctx: Ctx, fileIds: string[], state: string | null, only?: string): void {

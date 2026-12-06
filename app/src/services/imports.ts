@@ -28,8 +28,22 @@ export const MAX_READ_COLUMNS = 1000;
 /** Values left out that the response lists (it counts them all). */
 export const MAX_PROBLEMS = 200;
 export const EXTENSIONS = [".csv", ".tsv", ".txt", ".xlsx", ".xlsm", ".xls"];
-/** The most one part of an XLSX file may unpack to (a sheet's XML is held in memory while it is read). */
-const MAX_PART_BYTES = 48 * 1024 * 1024;
+/** The most one sheet of an XLSX file may unpack to. A sheet is read while it unpacks and only its rows are kept, so this
+ *  limit bounds the time, not the memory. 10,000 rows of 200 cells need about 30 MB. */
+export const MAX_PART_BYTES = 32 * 1024 * 1024;
+/** The most the shared strings of an XLSX file may unpack to. The strings stay in memory until the file is read. */
+export const MAX_STRINGS_BYTES = 16 * 1024 * 1024;
+/** The most a small part (the workbook, its relations, the styles) may unpack to. A small part is held as one text. */
+const MAX_SMALL_PART_BYTES = 8 * 1024 * 1024;
+/** The most all parts of one XLSX file may unpack to. */
+export const MAX_WORKBOOK_BYTES = 64 * 1024 * 1024;
+/** The most cells kept from one file, in all its sheets (10,000 rows of 200 columns). */
+export const MAX_CELLS = 2_000_000;
+/** The longest element (a row, a string) the XLSX reader holds while its end has not come. */
+const MAX_ELEMENT_CHARS = 8 * 1024 * 1024;
+/** Unpacked text goes to the reader in pieces of about this size. */
+const PIECE_CHARS = 256 * 1024;
+const TOO_LARGE = "The spreadsheet is too large to read here; split it or save a sheet as CSV";
 
 export type Cell = string | number | boolean | null;
 
@@ -44,7 +58,6 @@ export class Sheet {
 }
 
 // ── reading ──
-type Rows = Iterable<unknown[]>;
 
 /** The file's sheets (one for CSV): the first non-empty row is the header, empty rows and columns are dropped. Rows are
  *  read as they stream: past a board's limit they're only counted. */
@@ -154,7 +167,9 @@ export function* parseCsv(text: string, delimiter: string): Generator<string[]> 
 function readCsv(data: Uint8Array, tab: boolean): Sheet | null {
   const text = decodeText(data);
   const delimiter = tab ? "\t" : sniffDelimiter(text.slice(0, 16384));
-  return sheet("Sheet 1", parseCsv(text, delimiter));
+  const b = new SheetBuilder("Sheet 1", { cells: 0 });
+  for (const r of parseCsv(text, delimiter)) b.add(r);
+  return b.finish();
 }
 
 // ── XLSX ──
@@ -198,33 +213,193 @@ function zipEntries(data: Uint8Array): Map<string, ZipEntry> {
   return out;
 }
 
-async function unzipText(data: Uint8Array, entries: Map<string, ZipEntry>, path: string): Promise<string | null> {
-  const e = entries.get(path) ?? [...entries].find(([k]) => k.toLowerCase() === path.toLowerCase())?.[1];
-  if (!e) return null;
-  if (e.unpacked > MAX_PART_BYTES) throw new Invalid("The spreadsheet is too large to read here; split it or save a sheet as CSV");
+function findEntry(entries: Map<string, ZipEntry>, path: string): ZipEntry | null {
+  return entries.get(path) ?? [...entries].find(([k]) => k.toLowerCase() === path.toLowerCase())?.[1] ?? null;
+}
+
+/** The bytes all parts of one file may still unpack to. */
+interface Budget {
+  bytes: number;
+}
+
+/** The text of a zip part in pieces, decoded while the part unpacks. No copy of the whole part is made: each chunk of
+ *  bytes is dropped when it is decoded. The size the zip declares is not reliable, so the unpacked bytes are counted. */
+async function* partText(data: Uint8Array, e: ZipEntry, max: number, budget: Budget): AsyncGenerator<string> {
+  if (e.unpacked > max) throw new Invalid(TOO_LARGE);
+  if (e.method !== 0 && e.method !== 8) throw new Error("it is packed in a way that can't be read");
   const packed = data.subarray(e.start, e.start + e.size);
-  if (e.method === 0) return new TextDecoder().decode(packed);
-  if (e.method !== 8) throw new Error("it is packed in a way that can't be read");
-  const reader = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
-  const chunks: Uint8Array[] = [];
+  const source = e.method === 0 ? new Blob([packed]).stream() : new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  const reader = (source as ReadableStream<Uint8Array>).getReader();
+  const dec = new TextDecoder();
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > MAX_PART_BYTES) {
-      await reader.cancel();
-      throw new Invalid("The spreadsheet is too large to read here; split it or save a sheet as CSV");
+  let pieces: string[] = [];
+  let held = 0;
+  let ended = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      budget.bytes -= value.length;
+      if (total > max || budget.bytes < 0) throw new Invalid(TOO_LARGE);
+      const text = dec.decode(value, { stream: true });
+      pieces.push(text);
+      held += text.length;
+      if (held >= PIECE_CHARS) {
+        yield pieces.join("");
+        pieces = [];
+        held = 0;
+      }
     }
-    chunks.push(value);
+    ended = true;
+  } finally {
+    // The reader stopped early (a limit, or an error of the caller): stop the unpacking too.
+    if (!ended) await reader.cancel().catch(() => undefined);
   }
-  const all = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    all.set(c, at);
-    at += c.length;
+  pieces.push(dec.decode());
+  yield pieces.join("");
+}
+
+/** A small part as one text; null when the file has no such part. */
+async function smallPart(data: Uint8Array, entries: Map<string, ZipEntry>, path: string, budget: Budget): Promise<string | null> {
+  const e = findEntry(entries, path);
+  if (!e) return null;
+  const pieces: string[] = [];
+  for await (const piece of partText(data, e, MAX_SMALL_PART_BYTES, budget)) pieces.push(piece);
+  return pieces.join("");
+}
+
+/** Call `each` for every `<name>` element of a part, while the part unpacks. False when the file has no such part. */
+async function eachElement(data: Uint8Array, entries: Map<string, ZipEntry>, path: string, max: number, budget: Budget, name: string,
+  each: (attrs: string, inner: string | null) => void): Promise<boolean> {
+  const e = findEntry(entries, path);
+  if (!e) return false;
+  const scanner = new ElementScanner(name, each);
+  for await (const piece of partText(data, e, max, budget)) scanner.feed(piece);
+  scanner.finish();
+  return true;
+}
+
+// The XML scans below go forward only, with `indexOf`. The time is linear in the length of the text for every input.
+// (A lazy regular expression such as /<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g reads to the end of the text again
+// for each tag that has no end: 80,000 such tags took 12 seconds.)
+
+/** The position of the next start tag `<name`, from `pos`. -1: there is none. -2: the text ends inside a possible one. */
+function findTag(xml: string, name: string, pos: number): number {
+  for (;;) {
+    const i = xml.indexOf("<" + name, pos);
+    if (i < 0) return -1;
+    const after = i + 1 + name.length;
+    if (after >= xml.length) return -2;
+    const c = xml.charCodeAt(after);
+    // The name ends here: `>`, `/` or white space follows. (`<c` must not match `<col`.)
+    if (c === 62 || c === 47 || c === 32 || c === 9 || c === 10 || c === 13) return i;
+    pos = after;
   }
-  return new TextDecoder().decode(all);
+}
+
+/** The attribute text of every start tag `<name …>` or `<name …/>`, in order. */
+function* tags(xml: string, name: string): Generator<string> {
+  let pos = 0;
+  for (;;) {
+    const i = findTag(xml, name, pos);
+    if (i < 0) return;
+    const gt = xml.indexOf(">", i);
+    if (gt < 0) return;
+    yield xml.slice(i + 1 + name.length, xml.charCodeAt(gt - 1) === 47 ? gt - 1 : gt);
+    pos = gt + 1;
+  }
+}
+
+/** Every element `<name …>…</name>` (its inner text) and `<name …/>` (null) of a whole text, in order. */
+function elements(xml: string, name: string): [attrs: string, inner: string | null][] {
+  const out: [string, string | null][] = [];
+  const scanner = new ElementScanner(name, (attrs, inner) => out.push([attrs, inner]));
+  scanner.feed(xml);
+  scanner.finish();
+  return out;
+}
+
+/** Finds the elements of one name in a text that comes in pieces. It keeps only the element that has not ended yet. */
+class ElementScanner {
+  private buf = "";
+  /** 0: looks for a start tag. 1: looks for the `>` of the start tag at `open`. 2: looks for the end tag. */
+  private stage = 0;
+  private open = 0;
+  private gt = 0;
+  /** Where the search continues. The text before it is not read again. */
+  private scan = 0;
+  /** The text has no more end tags: only `<name/>` can still be found. */
+  private noClose = false;
+  private readonly close: string;
+
+  constructor(private readonly name: string, private readonly each: (attrs: string, inner: string | null) => void) {
+    this.close = `</${name}>`;
+  }
+
+  feed(piece: string): void {
+    this.buf += piece;
+    this.run();
+    // Drop the text that is done.
+    const from = this.stage === 0 ? this.scan : this.open;
+    if (from > 0) {
+      this.buf = this.buf.slice(from);
+      this.open -= from;
+      this.gt -= from;
+      this.scan -= from;
+    }
+    if (this.buf.length > MAX_ELEMENT_CHARS) throw new Invalid(TOO_LARGE);
+  }
+
+  /** The text is complete. An element without an end tag is not an element: the tags after its start are read. */
+  finish(): void {
+    if (this.stage === 2) {
+      this.noClose = true;
+      this.stage = 0;
+      this.scan = this.gt + 1;
+      this.run();
+    }
+    this.buf = "";
+  }
+
+  private run(): void {
+    const { name, close } = this;
+    for (;;) {
+      const buf = this.buf;
+      if (this.stage === 0) {
+        const i = findTag(buf, name, this.scan);
+        if (i < 0) {
+          // A start tag can begin in the last characters.
+          this.scan = Math.max(this.scan, buf.length - name.length - 1);
+          return;
+        }
+        this.open = i;
+        this.scan = i + 1 + name.length;
+        this.stage = 1;
+      } else if (this.stage === 1) {
+        const g = buf.indexOf(">", this.scan);
+        if (g < 0) {
+          this.scan = buf.length;
+          return;
+        }
+        this.gt = g;
+        this.scan = g + 1;
+        if (buf.charCodeAt(g - 1) === 47) {
+          this.each(buf.slice(this.open + 1 + name.length, g - 1), null);
+          this.stage = 0;
+        } else this.stage = this.noClose ? 0 : 2;
+      } else {
+        const c = buf.indexOf(close, this.scan);
+        if (c < 0) {
+          this.scan = Math.max(this.scan, buf.length - close.length + 1);
+          return;
+        }
+        this.each(buf.slice(this.open + 1 + name.length, this.gt), buf.slice(this.gt + 1, c));
+        this.scan = c + close.length;
+        this.stage = 0;
+      }
+    }
+  }
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -243,17 +418,34 @@ function unescapeXml(s: string): string {
   return s.includes("_x") ? s.replace(/_x([0-9A-Fa-f]{4})_/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))) : s;
 }
 
+const ATTR = new Map<string, RegExp>();
 const attr = (tag: string, name: string): string | null => {
-  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(tag);
+  let re = ATTR.get(name);
+  if (!re) ATTR.set(name, (re = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`)));
+  const m = re.exec(tag);
   return m ? unescapeXml(m[1] ?? m[2]) : null;
 };
 
 /** The text of a string item (`<si>` or `<is>`): its runs joined, phonetic guides left out. */
 function richText(inner: string): string {
-  const plain = inner.includes("<rPh") ? inner.replace(/<rPh\b[\s\S]*?<\/rPh>/g, "") : inner;
+  const plain = inner.includes("<rPh") ? without(inner, "rPh") : inner;
   let out = "";
-  for (const m of plain.matchAll(/<t\b[^>]*?(?:\/>|>([\s\S]*?)<\/t>)/g)) out += unescapeXml(m[1] ?? "");
+  for (const [, text] of elements(plain, "t")) out += unescapeXml(text ?? "");
   return out;
+}
+
+/** `xml` without its `<name>…</name>` elements. */
+function without(xml: string, name: string): string {
+  const close = `</${name}>`;
+  let out = "";
+  let pos = 0;
+  for (;;) {
+    const i = findTag(xml, name, pos);
+    const c = i < 0 ? -1 : xml.indexOf(close, i);
+    if (c < 0) return out + xml.slice(pos);
+    out += xml.slice(pos, i);
+    pos = c + close.length;
+  }
 }
 
 const BUILTIN_DATE_FORMATS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57, 58]);
@@ -287,77 +479,77 @@ function columnIndex(ref: string): number {
   return n - 1;
 }
 
-function* sheetRows(xml: string, strings: string[], dateStyles: boolean[], date1904: boolean): Generator<unknown[]> {
-  for (const rowMatch of xml.matchAll(/<row\b[^>]*?(?:\/>|>([\s\S]*?)<\/row>)/g)) {
-    const row: unknown[] = [];
-    let next = 0;
-    for (const c of (rowMatch[1] ?? "").matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const tag = c[1];
-      const ref = attr(tag, "r");
-      const col = ref ? columnIndex(ref) : next;
-      next = col + 1;
-      if (col < 0 || col >= MAX_READ_COLUMNS || c[2] === undefined) continue;
-      const type = attr(tag, "t") ?? "n";
-      const inner = c[2];
-      let value: unknown = null;
-      if (type === "inlineStr") value = richText(inner);
-      else {
-        const vm = /<v\b[^>]*>([\s\S]*?)<\/v>/.exec(inner);
-        const raw = vm ? unescapeXml(vm[1]) : null;
-        if (raw === null || raw === "") value = null;
-        else if (type === "s") value = strings[Number(raw)] ?? null;
-        else if (type === "b") value = raw === "1" || raw.toLowerCase() === "true";
-        else if (type === "str" || type === "e") value = raw;
-        else if (type === "d") {
-          const m = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?)?/.exec(raw);
-          value = m ? (m[2] && m[2] !== "00:00" ? `${m[1]}T${m[2]}` : m[1]) : raw;
-        } else {
-          const n = Number(raw);
-          value = Number.isNaN(n) ? raw : dateStyles[Number(attr(tag, "s") ?? 0)] ? serialText(n, date1904) : n;
-        }
+/** The cells of one `<row>` element (`inner`: its content). */
+function rowCells(inner: string, strings: string[], dateStyles: boolean[], date1904: boolean): unknown[] {
+  const row: unknown[] = [];
+  let next = 0;
+  for (const [tag, content] of elements(inner, "c")) {
+    const ref = attr(tag, "r");
+    const col = ref ? columnIndex(ref) : next;
+    next = col + 1;
+    if (col < 0 || col >= MAX_READ_COLUMNS || content === null) continue;
+    const type = attr(tag, "t") ?? "n";
+    let value: unknown = null;
+    if (type === "inlineStr") value = richText(content);
+    else {
+      const v = elements(content, "v").find(([, text]) => text !== null);
+      const raw = v ? unescapeXml(v[1]!) : null;
+      if (raw === null || raw === "") value = null;
+      else if (type === "s") value = strings[Number(raw)] ?? null;
+      else if (type === "b") value = raw === "1" || raw.toLowerCase() === "true";
+      else if (type === "str" || type === "e") value = raw;
+      else if (type === "d") {
+        const m = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?)?/.exec(raw);
+        value = m ? (m[2] && m[2] !== "00:00" ? `${m[1]}T${m[2]}` : m[1]) : raw;
+      } else {
+        const n = Number(raw);
+        value = Number.isNaN(n) ? raw : dateStyles[Number(attr(tag, "s") ?? 0)] ? serialText(n, date1904) : n;
       }
-      while (row.length < col) row.push(null);
-      row[col] = value;
     }
-    yield row;
+    while (row.length < col) row.push(null);
+    row[col] = value;
   }
+  return row;
 }
 
 async function readXlsx(data: Uint8Array): Promise<Sheet[]> {
   const entries = zipEntries(data);
-  const workbook = await unzipText(data, entries, "xl/workbook.xml");
+  const budget: Budget = { bytes: MAX_WORKBOOK_BYTES };
+  const workbook = await smallPart(data, entries, "xl/workbook.xml", budget);
   if (workbook === null) throw new Error("it has no workbook");
   const rels = new Map<string, [string, string]>();
-  for (const m of ((await unzipText(data, entries, "xl/_rels/workbook.xml.rels")) ?? "").matchAll(/<Relationship\b([^>]*?)\/?>/g)) {
-    const id = attr(m[1], "Id");
-    if (id) rels.set(id, [attr(m[1], "Target") ?? "", attr(m[1], "Type") ?? ""]);
+  for (const tag of tags((await smallPart(data, entries, "xl/_rels/workbook.xml.rels", budget)) ?? "", "Relationship")) {
+    const id = attr(tag, "Id");
+    if (id) rels.set(id, [attr(tag, "Target") ?? "", attr(tag, "Type") ?? ""]);
   }
-  const date1904 = /<workbookPr\b[^>]*\bdate1904\s*=\s*["'](1|true)["']/.test(workbook);
+  let date1904 = false;
+  for (const tag of tags(workbook, "workbookPr")) date1904 = date1904 || ["1", "true"].includes(attr(tag, "date1904") ?? "");
   const strings: string[] = [];
-  const shared = await unzipText(data, entries, "xl/sharedStrings.xml");
-  if (shared) for (const m of shared.matchAll(/<si\b[^>]*?(?:\/>|>([\s\S]*?)<\/si>)/g)) strings.push(richText(m[1] ?? ""));
+  await eachElement(data, entries, "xl/sharedStrings.xml", MAX_STRINGS_BYTES, budget, "si", (_, inner) => strings.push(richText(inner ?? "")));
   const dateStyles: boolean[] = [];
-  const styles = await unzipText(data, entries, "xl/styles.xml");
+  const styles = await smallPart(data, entries, "xl/styles.xml", budget);
   if (styles) {
     const custom = new Map<number, string>();
-    for (const m of styles.matchAll(/<numFmt\b([^>]*?)\/?>/g)) custom.set(Number(attr(m[1], "numFmtId")), attr(m[1], "formatCode") ?? "");
-    const xfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles);
-    for (const m of (xfs?.[1] ?? "").matchAll(/<xf\b([^>]*?)\/?>/g)) {
-      const id = Number(attr(m[1], "numFmtId") ?? 0);
+    for (const tag of tags(styles, "numFmt")) custom.set(Number(attr(tag, "numFmtId")), attr(tag, "formatCode") ?? "");
+    const xfs = elements(styles, "cellXfs").find(([, inner]) => inner !== null);
+    for (const tag of tags(xfs?.[1] ?? "", "xf")) {
+      const id = Number(attr(tag, "numFmtId") ?? 0);
       dateStyles.push(custom.has(id) ? isDateFormat(custom.get(id)!) : BUILTIN_DATE_FORMATS.has(id));
     }
   }
   const out: Sheet[] = [];
+  const kept = { cells: 0 };
   let n = 0;
-  for (const m of workbook.matchAll(/<sheet\b([^>]*?)\/?>/g)) {
-    const title = attr(m[1], "name") ?? `Sheet ${++n}`;
-    const rel = rels.get(attr(m[1], "r:id") ?? "");
+  for (const tag of tags(workbook, "sheet")) {
+    const title = attr(tag, "name") ?? `Sheet ${++n}`;
+    const rel = rels.get(attr(tag, "r:id") ?? "");
     if (!rel || !rel[1].endsWith("/worksheet")) continue; // chart sheets hold no rows
     const path = rel[0].startsWith("/") ? rel[0].slice(1) : `xl/${rel[0]}`;
-    const xml = await unzipText(data, entries, path);
-    if (xml === null) continue;
-    // One sheet's XML at a time: only its rows are kept.
-    const s = sheet(title, sheetRows(xml, strings, dateStyles, date1904));
+    // One sheet at a time, read while it unpacks: only its rows are kept.
+    const b = new SheetBuilder(title, kept);
+    const found = await eachElement(data, entries, path, MAX_PART_BYTES, budget, "row", (_, inner) => b.add(rowCells(inner ?? "", strings, dateStyles, date1904)));
+    if (!found) continue;
+    const s = b.finish();
     if (s) out.push(s);
   }
   return out;
@@ -377,34 +569,44 @@ export function cell(v: unknown): Cell {
   return s || null;
 }
 
-function sheet(title: string, raw: Rows): Sheet | null {
-  let header: Cell[] | null = null;
-  const body: Cell[][] = [];
-  let total = 0;
-  for (const r of raw) {
-    if (header !== null && body.length >= MAX_BOARD_ROWS) {
+/** Makes a sheet from rows as they come. `kept`: the cells kept from the file so far, in all its sheets. */
+class SheetBuilder {
+  private header: Cell[] | null = null;
+  private body: Cell[][] = [];
+  private total = 0;
+
+  constructor(private readonly title: string, private readonly kept: { cells: number }) {}
+
+  add(r: unknown[]): void {
+    if (this.header !== null && this.body.length >= MAX_BOARD_ROWS) {
       // Past the limit: only counted.
-      if (r.some((v) => cell(v) !== null)) total++;
-      continue;
+      if (r.some((v) => cell(v) !== null)) this.total++;
+      return;
     }
     const cells = r.slice(0, MAX_READ_COLUMNS).map(cell);
-    if (cells.every((v) => v === null)) continue;
-    if (header === null) header = cells;
+    if (cells.every((v) => v === null)) return;
+    this.kept.cells += cells.length;
+    if (this.kept.cells > MAX_CELLS) throw new Invalid(`The file has more than ${MAX_CELLS.toLocaleString("en-US")} cells; split it and import the parts`);
+    if (this.header === null) this.header = cells;
     else {
-      body.push(cells);
-      total++;
+      this.body.push(cells);
+      this.total++;
     }
   }
-  if (header === null) return null;
-  const head = header;
-  const width = Math.max(head.length, ...body.map((r) => r.length));
-  const used: number[] = [];
-  for (let i = 0; i < width; i++) {
-    if ((i < head.length && head[i] !== null) || body.some((r) => i < r.length && r[i] !== null)) used.push(i);
+
+  finish(): Sheet | null {
+    if (this.header === null) return null;
+    const head = this.header, body = this.body, title = this.title;
+    let width = head.length;
+    for (const r of body) width = Math.max(width, r.length);
+    const used: number[] = [];
+    for (let i = 0; i < width; i++) {
+      if ((i < head.length && head[i] !== null) || body.some((r) => i < r.length && r[i] !== null)) used.push(i);
+    }
+    if (used.length > MAX_COLUMNS) throw new Invalid(`'${title}' has ${used.length} columns; up to ${MAX_COLUMNS} can be imported`);
+    return new Sheet(String(title).slice(0, 100), headers(used.map((i) => (i < head.length ? head[i] : null))),
+      body.map((r) => used.map((i) => (i < r.length ? r[i] : null))), this.total);
   }
-  if (used.length > MAX_COLUMNS) throw new Invalid(`'${title}' has ${used.length} columns; up to ${MAX_COLUMNS} can be imported`);
-  return new Sheet(String(title).slice(0, 100), headers(used.map((i) => (i < head.length ? head[i] : null))),
-    body.map((r) => used.map((i) => (i < r.length ? r[i] : null))), total);
 }
 
 /** Usable, distinct column names (no braces, no leading $: FieldService's rules). */

@@ -29,8 +29,11 @@ export interface ChartData {
 
 /** Series and pie slices beyond this fold into "Other": colors come from a fixed palette of eight and never repeat. */
 export const MAX_SERIES = 8;
-/** Date axes fill the periods between their first and last with zeros, up to this many. */
-const MAX_FILLED = 400;
+/** The most categories a chart draws. Past this number, the smallest fold into "Other", so no data is lost. A date axis
+ *  fills the periods between its first and last with zeros only when the filled axis has at most this many. */
+export const MAX_CATEGORIES = 400;
+// Apart from pieSlices' own "other", which may fold this one in with the rest.
+const OTHER_KEY = "$other";
 
 interface Acc { n: number; sum: number; min: number; max: number; rows: number }
 const empty = (): Acc => ({ n: 0, sum: 0, min: Infinity, max: -Infinity, rows: 0 });
@@ -108,18 +111,43 @@ export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket 
   }
   let cats = [...categories.values()].sort(compareCategories);
   if (datesOnly && cats.length) {
-    // A timeline: every period between the first and the last, so gaps show as zero rather than vanishing.
+    // A timeline: every period between the first and the last, so gaps show as zero rather than vanishing. When the
+    // span holds more periods than a chart draws (a mistyped year), keep only the real periods: never drop data.
     const dated = cats.filter((c) => !c.none);
     if (dated.length) {
+      const nones = cats.length - dated.length;
+      const last = dated[dated.length - 1].sort as number;
       const filled: Category[] = [];
-      for (let d = new Date(dated[0].sort as number); d.getTime() <= (dated[dated.length - 1].sort as number) && filled.length < MAX_FILLED; d = nextBucket(d, bucket)) {
+      let d = new Date(dated[0].sort as number);
+      for (; d.getTime() <= last && filled.length + nones <= MAX_CATEGORIES; d = nextBucket(d, bucket)) {
         const c = bucketCategory(d, bucket);
         filled.push(categories.get(c.key) ?? c);
       }
-      cats = [...filled, ...cats.filter((c) => c.none)];
+      // Use the filled list only when it reached the last period and holds every real period.
+      const keys = new Set(filled.map((f) => f.key));
+      if (d.getTime() > last && filled.length + nones <= MAX_CATEGORIES && dated.every((c) => keys.has(c.key))) {
+        cats = [...filled, ...cats.filter((c) => c.none)];
+      }
     }
   }
   const agg: Aggregate = aggs.size === 1 ? [...aggs][0] : "count";
+  // Too many categories: the largest keep their place, the rest add up as "Other" (last), in every series and the totals.
+  if (cats.length > MAX_CATEGORIES) {
+    const ranked = [...cats].sort((a, b) => (result(totals.get(b.key), agg) ?? 0) - (result(totals.get(a.key), agg) ?? 0));
+    const folded = new Set(ranked.slice(MAX_CATEGORIES - 1).map((c) => c.key));
+    const other: Category = { key: OTHER_KEY, label: `Other (${folded.size})`, color: "slate", sort: Infinity };
+    const fold = (cells: Map<string, Acc>) => {
+      let sum: Acc | undefined;
+      for (const k of folded) {
+        const a = cells.get(k);
+        if (a) sum = merge(sum ?? empty(), a);
+      }
+      if (sum) cells.set(OTHER_KEY, sum);
+    };
+    for (const e of series.values()) fold(e.cells);
+    fold(totals);
+    cats = [...cats.filter((c) => !folded.has(c.key)), other];
+  }
   // Too many series: the largest keep their own color, the rest add up as "Other".
   let list = [...series.values()];
   if (list.length > MAX_SERIES) {

@@ -1,10 +1,12 @@
 /** Token buckets for the public endpoints (services/ratelimit.py): inbound hooks, invite links, password resets. Sign-in
  *  is limited by Better Auth itself.
  *
- *  State lives in memory, per customer (keys carry the tenant's id: one isolate may hold several TenantDOs). It is lost
- *  when the TenantDO leaves memory, which takes at least ten quiet seconds, so a steady stream of guesses is still held to
- *  the rate; that is fine for slowing guessing and floods. Client addresses come from Cloudflare (`CF-Connecting-IP`). */
+ *  The high-volume limits (`check`: public pages, hooks) live in memory, per customer (keys carry the tenant's id: one
+ *  isolate may hold several TenantDOs). That state is lost when the TenantDO leaves memory, which takes at least ten quiet
+ *  seconds. The low-volume security limits (`checkKept`: link passwords, invite links, password resets, invite emails,
+ *  sign-in) are kept in `_meta`, so they survive that. Client addresses come from Cloudflare (`CF-Connecting-IP`). */
 import type { Ctx } from "../ctx";
+import type { Db } from "../db/sql";
 import { RateLimited } from "./errors";
 
 export const MAX_KEYS = 10_000;
@@ -20,6 +22,13 @@ export const LIMITS = {
   unlock: 10, // per client address, passwords tried on public links
   form: 10, // per client address, public form submissions (a form takes 10× that from everyone)
   integrationHook: 120, // per integration connection, webhooks from its provider (they only wake a sync)
+} as const;
+
+/** Invite emails (a new invite and a resend), per hour: `[tokens, seconds]`. */
+export const INVITE_SEND = {
+  inviter: [30, 3600], // per person who invites
+  tenant: [100, 3600], // per customer, all inviters together
+  address: [3, 3600], // per invited address, so one mailbox does not get a flood
 } as const;
 
 export class Limiter {
@@ -54,5 +63,36 @@ export function clientIp(request: Request): string {
 /** Throws RateLimited (429 with Retry-After) when the key's bucket is empty. */
 export function check(ctx: Ctx, key: string, perMinute: number): void {
   const wait = limiter.hit(`${ctx.tenant.id}:${key}`, perMinute);
+  if (wait !== null) throw new RateLimited("Too many requests. Try again shortly.", wait);
+}
+
+// ── kept limits ──
+
+/** The `_meta` key of the kept buckets: `{key: epoch seconds at which the bucket is full again}`. */
+export const KEPT_META = "rate_limits";
+/** The most buckets kept. When there are more, the buckets nearest to full go first: they limit the least. */
+export const KEPT_MAX_KEYS = 200;
+
+/** Take a token from a bucket that is kept in `_meta`. The bucket holds `capacity` tokens and fills up again in
+ *  `windowSeconds`. Returns the seconds to wait when the bucket is empty, or null when the request can continue.
+ *  A write costs a billed row write, so the function writes only when it takes a token. A refused request writes nothing.
+ *  Full buckets are removed with each write. */
+export function hitKept(db: Db, key: string, capacity: number, windowSeconds = 60): number | null {
+  if (capacity <= 0) return null;
+  const now = Date.now() / 1000, cost = windowSeconds / capacity;
+  const kept = db.meta<Record<string, number>>(KEPT_META) ?? {};
+  const fullAt = Math.max(now, Number(kept[key]) || 0);
+  const tokens = capacity - (fullAt - now) / cost;
+  if (tokens < 1 - 1e-9) return (1 - tokens) * cost;
+  let live = Object.entries(kept).filter(([k, at]) => k !== key && Number(at) > now);
+  if (live.length >= KEPT_MAX_KEYS) live = live.sort((a, b) => b[1] - a[1]).slice(0, KEPT_MAX_KEYS - 1);
+  db.setMeta(KEPT_META, { ...Object.fromEntries(live), [key.slice(0, 200)]: fullAt + cost });
+  return null;
+}
+
+/** `check` for a low-volume security limit: the bucket survives when the TenantDO leaves memory. Do not use it on a
+ *  high-volume path. */
+export function checkKept(ctx: Ctx, key: string, capacity: number, windowSeconds = 60): void {
+  const wait = hitKept(ctx.db, key, capacity, windowSeconds);
   if (wait !== null) throw new RateLimited("Too many requests. Try again shortly.", wait);
 }

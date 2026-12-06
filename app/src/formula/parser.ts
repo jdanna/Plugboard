@@ -12,6 +12,11 @@ export type Node =
   | ["bin", string, Node, Node]
   | ["un", string, Node];
 
+/** The longest formula text. A longer text is refused before it is read. */
+export const MAX_FORMULA_LENGTH = 20_000;
+/** The deepest nesting of parentheses, calls and unary operators. The parser calls itself for each level. */
+export const MAX_NESTING = 200;
+
 const OPERATORS = ["<=", ">=", "<>", "!=", "==", "&&", "||", "+", "-", "*", "/", "%", "^", "&", "=", "<", ">", "!"];
 
 interface Token {
@@ -116,6 +121,7 @@ const UNARY_PRECEDENCE = 8;
 class Parser {
   tokens: Token[];
   i = 0;
+  private depth = 0;
   constructor(src: string) {
     this.tokens = tokenize(src);
   }
@@ -145,6 +151,12 @@ class Parser {
     return null;
   }
   expr(minPrec: number): Node {
+    if (++this.depth > MAX_NESTING) throw new FormulaError("Formula is nested too deeply");
+    const node = this.binary(minPrec);
+    this.depth--;
+    return node;
+  }
+  private binary(minPrec: number): Node {
     let left = this.unary();
     for (;;) {
       const op = this.binaryOp(this.peek());
@@ -211,6 +223,7 @@ const cache = new Map<string, Node>();
 /** Parse (memoized: formulas are parsed for every row otherwise). */
 export function parse(src: string): Node {
   src = src || "";
+  if (src.length > MAX_FORMULA_LENGTH) throw new FormulaError(`Formula is too long (up to ${MAX_FORMULA_LENGTH.toLocaleString("en-US")} characters)`);
   let n = cache.get(src);
   if (!n) {
     n = new Parser(src).parse();

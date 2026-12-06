@@ -250,6 +250,31 @@ export interface SendOptions {
   deliveryId?: number | string | null;
 }
 
+/** The most bytes read of a response. 4,000 characters are kept, and one character is at most 4 bytes in UTF-8. */
+export const MAX_RESPONSE_BYTES = 16_384;
+
+/** The start of a response body as text. The read stops at `maxBytes` and the rest of the body is cancelled, so a
+ *  large response does not fill the memory. */
+export async function readStart(r: Response, maxBytes: number): Promise<string> {
+  if (!r.body) return "";
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + dec.decode();
+    const part = total + value.length > maxBytes ? value.subarray(0, maxBytes - total) : value;
+    total += part.length;
+    text += dec.decode(part, { stream: true });
+    if (total >= maxBytes) {
+      // The peer can send without end. The cancel result is not important.
+      await reader.cancel().catch(() => {});
+      return text;
+    }
+  }
+}
+
 /** One HTTP request. BlockedURL when the URL isn't allowed; SendError when no answer came (worth a retry). Redirects
  *  aren't followed: the next address would go unchecked. */
 export async function send(url: string, opts: SendOptions): Promise<SendResponse> {
@@ -270,7 +295,7 @@ export async function send(url: string, opts: SendOptions): Promise<SendResponse
     const headers = new Headers();
     for (const [k, v] of hdrs.values()) headers.set(k, headerValue(v));
     r = await fetch(url, { method, headers, body: sendsBody ? opts.body : undefined, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_SECONDS * 1000) });
-    text = await r.text();
+    text = await readStart(r, MAX_RESPONSE_BYTES);
   } catch (e) {
     const err = e as Error;
     throw new SendError(`${err.name || "Error"}: ${err.message}`);

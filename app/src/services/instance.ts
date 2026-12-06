@@ -40,13 +40,15 @@ export function superadminIds(ctx: Ctx, opts: { active?: boolean } = {}): Set<st
   return new Set(ctx.db.raw<{ user_id: string }>(q).map((r) => r.user_id));
 }
 
-/** Make sure a user_setting row exists, with these values when new. */
+/** Make sure a user_setting row exists, with these values when new. `onboarded: true` is also set on a row that exists:
+ *  the insert does nothing then, and the first-run placement (services/workspaces.ts) must not run again. */
 export function ensureUserSetting(ctx: Ctx, userId: string, values: Record<string, unknown> = {}): void {
   ctx.db.run(
     `INSERT INTO user_setting (user_id, email_notifications, inapp_notifications, appearance, superadmin, onboarded, updated_at)
      VALUES (?, '{}', '{}', '{}', ?, ?, ?) ON CONFLICT(user_id) DO NOTHING`,
     userId, values.superadmin ? 1 : 0, values.onboarded ? 1 : 0, nowIso(),
   );
+  if (values.onboarded) ctx.db.run("UPDATE user_setting SET onboarded = 1, updated_at = ? WHERE user_id = ? AND onboarded = 0", nowIso(), userId);
 }
 
 export function setSuperadmin(ctx: Ctx, userId: string, on: boolean): void {
@@ -114,6 +116,17 @@ export function updateSettings(ctx: Ctx, changes: Record<string, unknown>): Reco
 export const INVITE_TTL_DAYS = 7;
 /** Per client address, invite links: looking one up and accepting it (RATE_LIMIT_INVITE_PER_MINUTE). */
 export const INVITE_RATE_PER_MINUTE = 10;
+
+/** Invites of one workspace that wait for an answer, at most. */
+export const MAX_PENDING_INVITES = 200;
+/** Characters of a workspace name, and of a person's display name, at most. */
+export const MAX_WORKSPACE_NAME = 100;
+export const MAX_DISPLAY_NAME = 100;
+
+/** A display name as the app stores it: single spaces, at most MAX_DISPLAY_NAME characters. Empty when there is none. */
+export function cleanDisplayName(name: string | null | undefined): string {
+  return [...String(name ?? "").split(/\s+/).filter(Boolean).join(" ")].slice(0, MAX_DISPLAY_NAME).join("");
+}
 
 /** Only the customer's owners (the original's superadmins) manage the installation. */
 export function requireSuperadmin(ctx: Ctx, userId: string | null | undefined): void {

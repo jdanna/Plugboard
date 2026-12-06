@@ -63,7 +63,7 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
   `scripts/create-owner.sh` inside the container. Caddy answers 404 for `/__setup/*` and `/__backup/*`.
 - There are no public sign-ups. Accounts come from the owner setup, invites and Settings → Users.
 - Backups: destinations (`s3.ts`, `sftp.ts`; `encrypt.ts` seals the objects when the owner gives a passphrase) are a list in
-  `_meta.backup_destinations` (secrets sealed with `SECRETS_KEY`). `runner.ts` writes a
+  `_meta.backup_destinations` (secrets sealed with the server's own secret, `_meta.secret`). `runner.ts` writes a
   full export with every table, copies it to each destination that is on, and removes what `settings.ts` `keep` no
   longer keeps. The pass `selfhost_backup` gives `due`. `server.ts` restores the whole server: `readDump` awaits,
   `applyDump` replaces the database in one transaction. A new `_meta` key that belongs to the server and not to its data

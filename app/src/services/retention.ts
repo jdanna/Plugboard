@@ -43,6 +43,17 @@ export const STATE_KEY = "retention_state";
 const OVERLAP_MS = 3_600_000;
 /** Files kept in a service, per sweep: each is a request there. */
 const REMOTE_BATCH = 100;
+/** Files the orphan sweep looks at per pass (flagged files, and files whose deletion is due). The sweep reads the rows
+ *  that can hold a file once per pass, whatever this number is, so the number bounds only the list of ids (2,000 ids
+ *  are about 80 kB) and the writes of one pass. More files wait for the next pass, an hour later: 48,000 a day. */
+export const SWEEP_FILES = 2000;
+/** Instance setting: the id of the last service file the sweep tried, so that files it cannot move now (no connection)
+ *  do not keep the next ones from their turn. */
+const REMOTE_CURSOR_KEY = "retention_remote_cursor";
+/** The shape of a file id that the one-scan check can find in a text. Any other id is checked with REFERENCED. */
+const CANONICAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Every place in a text where an id of that shape starts (a lookahead, so ids that overlap are all found). */
+const IDS_IN_TEXT = /(?=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))/g;
 const DAY_MS = 86_400_000;
 
 /** Run a DELETE and count the rows it removed (`rowsWritten` counts index entries too). */
@@ -122,22 +133,100 @@ async function deleteObjects(ctx: Ctx, storageKeys: string[]): Promise<void> {
   }
 }
 
+/** Which of these files a row or a notebook of the file's workspace still holds, by the rules of REFERENCED, as a set
+ *  of file ids.
+ *
+ *  REFERENCED answers for one file with a scan of every row that can hold a file. This function answers for all the
+ *  files with one scan: it reads each Files value, each notebook's list and each long text once, and looks each id up
+ *  in the set of candidates. Only ids are kept in memory; the texts pass one at a time.
+ *
+ *  Call it in the same synchronous stretch as the write that uses its answer: no request runs in between, so the
+ *  answer is still true at the write. */
+export function referencedFiles(ctx: Ctx, files: { id: string; workspace_id: string }[]): Set<string> {
+  const held = new Set<string>();
+  if (!files.length) return held;
+  const workspaceOf = new Map(files.map((f) => [f.id, f.workspace_id]));
+  const take = (workspaceId: unknown, id: unknown) => {
+    if (typeof id === "string" && workspaceOf.get(id) === workspaceId) held.add(id);
+  };
+  const list = ids(workspaceOf.keys());
+  // Files columns. The join order is fixed (CROSS JOIN): columns, their board, its rows, each row's items.
+  for (const r of ctx.db.raw<{ w: string; id: string }>(`
+      SELECT DISTINCT b.workspace_id AS w, ${ITEM_ID} AS id
+      FROM field f CROSS JOIN board b ON b.id = f.board_id CROSS JOIN "row" r ON r.board_id = f.board_id, ${FILE_ITEMS}
+      WHERE f.type = 'file' AND ${ITEM_ID} IN (SELECT value FROM json_each(?))`, list)) take(r.w, r.id);
+  for (const r of ctx.db.raw<{ w: string; id: string }>(`
+      SELECT DISTINCT n.workspace_id AS w, e.value AS id FROM notebook n, json_each(n.file_ids) e
+      WHERE e.value IN (SELECT value FROM json_each(?))`, list)) take(r.w, r.id);
+  // A Durable Object refuses a LIKE or GLOB pattern longer than 50 bytes: keep this one short.
+  // Long texts name files by id anywhere in the text. A text is read only when it can hold an id (the GLOB), and one
+  // at a time (the cursor), so a board of long texts is never in memory as a whole.
+  const texts = ctx.db.sql.exec(`
+      SELECT b.workspace_id AS w, json_extract(r.data, ${CELL}) AS t
+      FROM field f CROSS JOIN board b ON b.id = f.board_id CROSS JOIN "row" r ON r.board_id = f.board_id
+      WHERE f.type = 'long_text' AND json_type(r.data, ${CELL}) = 'text'
+        AND json_extract(r.data, ${CELL}) GLOB '*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-*'`);
+  for (const r of texts) {
+    for (const m of String(r.t).matchAll(IDS_IN_TEXT)) take(r.w, m[1]);
+  }
+  // An id of another shape (none is made here; an import could bring one) is not found by the text scan: ask REFERENCED.
+  for (const f of files) {
+    if (!CANONICAL_ID.test(f.id) && !held.has(f.id) && ctx.db.value(`SELECT 1 FROM stored_file sf WHERE sf.id = ? AND ${REFERENCED}`, f.id)) held.add(f.id);
+  }
+  return held;
+}
+
+interface Candidate {
+  id: string;
+  workspace_id: string;
+  storage_key: string;
+  unreferenced_since: string | null;
+  needs_check: number;
+  remote: string | null;
+}
+
 /** Mark files no row or notebook holds (`unreferenced_since`), unmark ones that are back, and delete those unreferenced
- *  for `days`. Only files that may have changed are looked at: new ones and those a row or notebook dropped
- *  (`needs_check`, see `files.markForCheck`), and those already marked. Database rows go first; R2 deletes are best
- *  effort, since a stray object is harmless and a dangling row isn't. */
+ *  for `days`. Database rows go first; R2 deletes are best effort, since a stray object is harmless and a dangling row
+ *  isn't.
+ *
+ *  A pass looks at no more than SWEEP_FILES files, and reads the rows that can hold a file once (`referencedFiles`):
+ *  - files that may have changed: new ones and those a row or notebook dropped (`needs_check`, see
+ *    `files.markForCheck`). The check clears the flag, so each pass takes the next ones;
+ *  - files whose deletion is due (unreferenced for `days`), oldest first. This is the one more check that a marked
+ *    file gets, immediately before it goes: a file that is held again is unmarked and stays.
+ *  A marked file that is not due and not flagged is not checked again: nothing about it can have changed that matters
+ *  before its deletion is due.
+ *
+ *  The check and the delete are one transaction with no await between them, so no file that is still held is deleted. */
 export async function sweepFiles(ctx: Ctx, days: number | null | undefined): Promise<number> {
-  ctx.db.tx(() => {
-    ctx.db.run(`UPDATE stored_file AS sf SET unreferenced_since = NULL, needs_check = 0
-                WHERE (needs_check = 1 OR unreferenced_since IS NOT NULL) AND ${REFERENCED}`);
-    ctx.db.run(`UPDATE stored_file AS sf SET unreferenced_since = COALESCE(unreferenced_since, ?), needs_check = 0
-                WHERE needs_check = 1 AND NOT ${REFERENCED}`, nowIso());
+  const cutoff = days === null || days === undefined ? null : new Date(Date.now() - days * DAY_MS).toISOString();
+  const columns = "id, workspace_id, storage_key, unreferenced_since, needs_check, remote";
+  const gone = ctx.db.tx(() => {
+    const found = new Map<string, Candidate>();
+    // The partial index ix_stored_file_to_check holds only flagged and marked files.
+    for (const f of ctx.db.raw<Candidate>(`SELECT ${columns} FROM stored_file WHERE needs_check = 1 ORDER BY id LIMIT ?`, SWEEP_FILES)) found.set(f.id, f);
+    if (cutoff !== null && found.size < SWEEP_FILES) {
+      for (const f of ctx.db.raw<Candidate>(`SELECT ${columns} FROM stored_file
+          WHERE unreferenced_since < ? AND needs_check = 0 AND remote IS NULL ORDER BY unreferenced_since, id LIMIT ?`, cutoff, SWEEP_FILES - found.size)) found.set(f.id, f);
+    }
+    if (!found.size) return [];
+    const files = [...found.values()];
+    const held = referencedFiles(ctx, files);
+    const back: string[] = [], lost: string[] = [], due: Candidate[] = [];
+    for (const f of files) {
+      if (held.has(f.id)) back.push(f.id);
+      else if (cutoff !== null && f.remote === null && f.unreferenced_since !== null && f.unreferenced_since < cutoff) due.push(f);
+      else lost.push(f.id);
+    }
+    if (back.length) ctx.db.run("UPDATE stored_file SET unreferenced_since = NULL, needs_check = 0 WHERE id IN (SELECT value FROM json_each(?))", ids(back));
+    if (lost.length) {
+      ctx.db.run("UPDATE stored_file SET unreferenced_since = COALESCE(unreferenced_since, ?), needs_check = 0 WHERE id IN (SELECT value FROM json_each(?))",
+        nowIso(), ids(lost));
+    }
+    if (due.length) ctx.db.run("DELETE FROM stored_file WHERE id IN (SELECT value FROM json_each(?))", ids(due.map((f) => f.id)));
+    return due.map((f) => f.storage_key);
   });
-  if (days === null || days === undefined) return 0;
-  const cutoff = new Date(Date.now() - days * DAY_MS).toISOString();
-  const gone = ctx.db.raw<{ storage_key: string }>(`DELETE FROM stored_file WHERE id IN (
-      SELECT sf.id FROM stored_file sf WHERE sf.unreferenced_since < ? AND sf.remote IS NULL AND NOT ${REFERENCED})
-    RETURNING storage_key`, cutoff).map((r) => r.storage_key);
+  if (cutoff === null) return 0;
   await deleteObjects(ctx, gone.flatMap((k) => [k, ...previewKeys(k)]));
   return gone.length + await sweepRemote(ctx, cutoff);
 }
@@ -145,31 +234,61 @@ export async function sweepFiles(ctx: Ctx, days: number | null | undefined): Pro
 /** Files a Files column kept in a service that no item holds any more: their rows go, and the files themselves go to the
  *  service's trash (restorable there for a while) only when their column says so (`deletes_removed`); otherwise they stay
  *  in the service. One the service can't take now (no working connection, the service down) stays as it is until a later
- *  sweep. */
+ *  sweep.
+ *
+ *  A sweep takes REMOTE_BATCH files, in the order of their ids, from where the last sweep stopped (a cursor), so files
+ *  that cannot go now do not hold the others back. It reads the rows once before the requests to the service (a file
+ *  that is held again is unmarked), and once after them, in the transaction that deletes the records. */
 async function sweepRemote(ctx: Ctx, cutoff: string): Promise<number> {
   const { deletesRemoved, trash, isUnavailable } = remoteStorage;
   if (!deletesRemoved || !trash) return 0;
-  const todo = ctx.db.all<{ id: string; workspace_id: string; storage_key: string; remote: Record<string, any> | null }>("stored_file",
+  type Remote = { id: string; workspace_id: string; storage_key: string; remote: Record<string, any> | null };
+  const after = ctx.db.one<{ value: string }>("instance_setting", "SELECT value FROM instance_setting WHERE key = ?", REMOTE_CURSOR_KEY)?.value ?? "";
+  const pick = (from: string) => ctx.db.all<Remote>("stored_file",
     `SELECT sf.id, sf.workspace_id, sf.storage_key, sf.remote FROM stored_file sf
-     WHERE sf.unreferenced_since < ? AND sf.remote IS NOT NULL AND NOT ${REFERENCED} LIMIT ${REMOTE_BATCH}`, cutoff);
-  let done = 0;
+     WHERE sf.unreferenced_since < ? AND sf.remote IS NOT NULL AND sf.id > ? ORDER BY sf.id LIMIT ${REMOTE_BATCH}`, cutoff, from);
+  let found = pick(typeof after === "string" ? after : "");
+  if (!found.length && after) found = pick("");
+  if (!found.length) return 0;
+  const todo = ctx.db.tx(() => {
+    const held = referencedFiles(ctx, found);
+    const back = found.filter((f) => held.has(f.id)).map((f) => f.id);
+    if (back.length) ctx.db.run("UPDATE stored_file SET unreferenced_since = NULL, needs_check = 0 WHERE id IN (SELECT value FROM json_each(?))", ids(back));
+    // A full batch: the next sweep goes on after it. A short one was the end of the list: the next starts over.
+    ctx.db.run("INSERT INTO instance_setting (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+      REMOTE_CURSOR_KEY, JSON.stringify(found.length < REMOTE_BATCH ? "" : found[found.length - 1].id), nowIso());
+    return found.filter((f) => !held.has(f.id));
+  });
+  const sent: Remote[] = [];
   for (const f of todo) {
     const remote = f.remote ?? {};
     try {
-      // The service first: the record stays if it can't take the file now. Awaiting lets requests in, so the record is
-      // checked again before it goes.
+      // The service first: the record stays if it can't take the file now.
       if (deletesRemoved(ctx, remote)) await trash(ctx, f.workspace_id, remote);
+      sent.push(f);
     } catch (e) {
       // No connection to the account (removed, not made again) is a state, not a failure: quiet until there's one.
       (isUnavailable?.(e) ? console.info : console.warn)(`couldn't move file ${f.id} to the ${remote.provider} trash:`, e);
-      continue;
     }
-    const gone = del(ctx, `DELETE FROM stored_file AS sf WHERE sf.id = ? AND sf.unreferenced_since < ? AND NOT ${REFERENCED}`, f.id, cutoff);
-    if (!gone) continue; // held again meanwhile
-    await deleteObjects(ctx, previewKeys(f.storage_key));
-    done += 1;
   }
-  return done;
+  if (!sent.length) return 0;
+  // Awaiting let requests in, so the records are checked again before they go, in the transaction that deletes them.
+  const gone = ctx.db.tx(() => {
+    const held = referencedFiles(ctx, sent);
+    const free = sent.filter((f) => !held.has(f.id)).map((f) => f.id);
+    if (!free.length) return [];
+    return ctx.db.raw<{ storage_key: string }>(
+      "DELETE FROM stored_file WHERE id IN (SELECT value FROM json_each(?)) AND unreferenced_since < ? RETURNING storage_key", ids(free), cutoff).map((r) => r.storage_key);
+  });
+  await deleteObjects(ctx, gone.flatMap((k) => previewKeys(k)));
+  return gone.length;
+}
+
+/** Sessions and verification values of the sign-in library (Better Auth) that have expired. The library removes an
+ *  expired session only when someone presents it again, so the tables otherwise only grow. */
+export function pruneAuth(ctx: Ctx): number {
+  const now = nowIso();
+  return ctx.db.tx(() => del(ctx, "DELETE FROM session WHERE expiresAt < ?", now) + del(ctx, "DELETE FROM verification WHERE expiresAt < ?", now));
 }
 
 /** Purges rows (`where` on `r`), flagging the files they held for the orphan sweep. */
@@ -238,7 +357,7 @@ function forgetPurged(ctx: Ctx, workspaceId: string, pages: { boards: Set<string
 
 type Prune = (ctx: Ctx) => number | Promise<number>;
 /** More to prune each pass, by name (integrations/sync.ts adds `integration_records`). */
-const EXTRA = new Map<string, Prune>([["password_resets", pruneResets]]);
+const EXTRA = new Map<string, Prune>([["password_resets", pruneResets], ["auth_sessions", pruneAuth]]);
 
 export function registerPrune(name: string, fn: Prune): void {
   EXTRA.set(name, fn);

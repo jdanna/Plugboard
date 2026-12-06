@@ -170,4 +170,4 @@ registerJob(RESTORE_BOARD_JOB, async (ctx, payload) => {
   } catch (e) {
     failRun(ctx, id, e);
   }
-});
+}, { restartable: true });

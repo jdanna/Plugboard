@@ -390,6 +390,20 @@ CREATE TRIGGER tr_field_dirty_delete AFTER DELETE ON field
 END;
 `,
   },
+  {
+    // Indexes for three statements that read every row of a board. Indexes only: no table, no trigger, no data change.
+    // - ix_row_live_board_cv: "does the board hold a live row of another version?" (services/computed.ts `ready` and
+    //   `backfill`) seeks the versions below and above the board's, and the count of a board's live rows
+    //   (services/rows.ts `ensureRoom`) reads these short entries and not the rows.
+    // - ix_row_board_parent_position: the last position among a board's items or a parent's subitems
+    //   (services/positions.ts `nextPosition`) is one seek.
+    version: 5,
+    name: "row_indexes",
+    sql: `
+CREATE INDEX ix_row_live_board_cv ON "row"(board_id, computed_cv) WHERE deleted_at IS NULL;
+CREATE INDEX ix_row_board_parent_position ON "row"(board_id, parent_row_id, position);
+`,
+  },
 ];
 
 /** Columns that hold JSON text, per table: `decode` parses them and `encode` serializes them. */

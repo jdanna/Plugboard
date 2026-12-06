@@ -9,7 +9,7 @@ import { SNAPSHOT_JOB, queueSnapshot } from "../src/selfhost/backups/runner";
 import { applyDump, readDump } from "../src/selfhost/backups/server";
 import { applyWorkspace as applyWorkspaceRaw } from "../src/selfhost/backups/workspace";
 import { CHUNK, encryptedStore, plainSize } from "../src/selfhost/backups/encrypt";
-import { s3Store } from "../src/selfhost/backups/s3";
+import { s3Store, type WritableStore } from "../src/selfhost/backups/s3";
 import { actor } from "../src/services/actor";
 import { dataTables } from "../src/backups/tables";
 import { DEFAULTS, due, keep, localParts, merge, nextRun, zonedInstant } from "../src/selfhost/backups/settings";
@@ -324,6 +324,95 @@ describe("encrypted snapshots", () => {
     await expect(encryptedStore(base(), "wrong passphrase!").list("manual/")).rejects.toThrow(/passphrase is not the one/);
     sealed[32 + CHUNK + 16 + 8] ^= 1;
     await expect(encryptedStore(base(), "correct horse battery").range("manual/x/a.tar", CHUNK, 10)).rejects.toThrow(/damaged/);
+  });
+
+  /** A store that keeps the rule of Cloudflare R2 for an upload in parts: every part but the last has the same
+   *  size, and the last is not larger. `sizes` lists the parts of each finished upload. */
+  function strictStore() {
+    const objects = new Map<string, Uint8Array>();
+    const sizes = new Map<string, number[]>();
+    const store: WritableStore = {
+      list: async (prefix) => [...objects].filter(([k]) => k.startsWith(prefix)).map(([key, v]) => ({ key, size: v.length })),
+      range: async (key, offset, length) => objects.get(key)!.slice(offset, offset + length),
+      json: async <T,>(key: string) => (objects.has(key) ? (JSON.parse(new TextDecoder().decode(objects.get(key)!)) as T) : null),
+      put: async (key, body) => void objects.set(key, typeof body === "string" ? new TextEncoder().encode(body) : body),
+      async upload(key) {
+        const parts: Uint8Array[] = [];
+        return {
+          part: async (data) => void parts.push(data.slice()),
+          async finish() {
+            const lengths = parts.map((p) => p.length);
+            if (lengths.slice(0, -1).some((n) => n !== lengths[0]) || lengths[lengths.length - 1] > lengths[0]) {
+              throw new Error(`All non-trailing parts must have the same length (got ${lengths.join(", ")})`);
+            }
+            const all = new Uint8Array(lengths.reduce((n, l) => n + l, 0));
+            let at = 0;
+            for (const p of parts) { all.set(p, at); at += p.length; }
+            objects.set(key, all);
+            sizes.set(key, lengths);
+          },
+          abort: async () => undefined,
+        };
+      },
+      delete: async (keys) => void keys.forEach((k) => objects.delete(k)),
+    };
+    return { store, objects, sizes };
+  }
+
+  it("send parts of one size to the storage (the last is shorter), and the object reads back", async () => {
+    const { store: base, objects, sizes } = strictStore();
+    const store = encryptedStore(base, "correct horse battery");
+    const PART = 2 * CHUNK;
+    const sealedPart = PART + 2 * 16;
+    const pattern = (n: number) => new Uint8Array(n).map((_, i) => (i * 7 + (i >> 9)) & 255);
+
+    // Four whole parts and a short one. Before the repair the first part was 32 bytes longer than the others.
+    const plain = pattern(4 * PART + 4321);
+    const up = await store.upload("manual/x/a.tar");
+    for (let at = 0; at < plain.length; at += PART) await up.part(plain.subarray(at, at + PART));
+    await up.finish();
+    const lengths = sizes.get("manual/x/a.tar")!;
+    expect(lengths.slice(0, -1)).toEqual([sealedPart, sealedPart, sealedPart, sealedPart]);
+    expect(lengths[lengths.length - 1]).toBe(32 + 4321 + 16);
+    // The object has the layout of every snapshot written before: the header, then the sealed chunks.
+    const sealed = objects.get("manual/x/a.tar")!;
+    expect(sealed.length).toBe(32 + plain.length + Math.ceil(plain.length / CHUNK) * 16);
+    expect(new TextDecoder().decode(sealed.subarray(0, 6))).toBe("PBENC1");
+    expect(plainSize(sealed.length)).toBe(plain.length);
+    const back = await store.range("manual/x/a.tar", 0, plain.length);
+    expect(back.length).toBe(plain.length);
+    expect(back.every((b, i) => b === plain[i])).toBe(true);
+    expect([...(await store.range("manual/x/a.tar", 3 * PART - 10, 30))]).toEqual([...plain.subarray(3 * PART - 10, 3 * PART + 20)]);
+
+    // Whole parts only: the header's 32 bytes that are left over are the last part.
+    const whole = pattern(3 * PART);
+    const up2 = await store.upload("manual/x/b.tar");
+    for (let at = 0; at < whole.length; at += PART) await up2.part(whole.subarray(at, at + PART));
+    await up2.finish();
+    expect(sizes.get("manual/x/b.tar")).toEqual([sealedPart, sealedPart, sealedPart, 32]);
+    expect((await store.range("manual/x/b.tar", 0, whole.length)).every((b, i) => b === whole[i])).toBe(true);
+
+    // A last part that fills a part of the storage with the bytes left over, and leaves some.
+    const near = pattern(PART + PART - 10);
+    const up3 = await store.upload("manual/x/c.tar");
+    await up3.part(near.subarray(0, PART));
+    await up3.part(near.subarray(PART));
+    await up3.finish();
+    expect(sizes.get("manual/x/c.tar")).toEqual([sealedPart, sealedPart, 32 - 10]);
+    expect((await store.range("manual/x/c.tar", 0, near.length)).every((b, i) => b === near[i])).toBe(true);
+
+    // One part only: one part of any size goes to the storage (no small first part, which S3 refuses).
+    const small = pattern(1000);
+    const up4 = await store.upload("manual/x/d.tar");
+    await up4.part(small);
+    await up4.finish();
+    expect(sizes.get("manual/x/d.tar")).toEqual([32 + 1000 + 16]);
+    expect([...(await store.range("manual/x/d.tar", 0, 1000))]).toEqual([...small]);
+
+    // A part after a short one is still refused.
+    const up5 = await store.upload("manual/x/e.tar");
+    await up5.part(small);
+    await expect(up5.part(small)).rejects.toThrow(/whole chunks/);
   });
 
   it("are written by a snapshot to a destination with a passphrase, and a board is read back", async () => {

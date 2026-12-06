@@ -28,10 +28,37 @@ export interface JobRow {
  *  `ctx.db.tx`). Throwing fails the attempt (retried with backoff until `max_attempts`). */
 export type JobHandler = (ctx: Ctx, payload: Record<string, any>, job: JobRow) => Promise<void> | void;
 
-export const JOB_HANDLERS = new Map<string, JobHandler>();
+export interface JobOptions {
+  /** Called when `housekeeping` marks a job of this kind as failed because the Worker stopped while the job ran (the
+   *  handler did not return, so it could not record the failure itself). Synchronous database work only. */
+  interrupted?: (ctx: Ctx, payload: Record<string, any>, job: JobRow) => void;
+  /** The handler is safe to run again from the start after the Worker stopped in the middle of it (a deploy, an
+   *  eviction): a second run does not repeat an effect that the first run already had. Such a job gets
+   *  MAX_RESTARTS more runs that do not count as attempts. Default: off. */
+  restartable?: boolean;
+}
 
-export function registerJob(kind: string, handler: JobHandler): void {
+export const JOB_HANDLERS = new Map<string, JobHandler>();
+export const JOB_OPTIONS = new Map<string, JobOptions>();
+
+export function registerJob(kind: string, handler: JobHandler, opts: JobOptions = {}): void {
   JOB_HANDLERS.set(kind, handler);
+  JOB_OPTIONS.set(kind, opts);
+}
+
+/** The payload key that counts how often the Worker stopped while the job ran. It is not an attempt: an attempt is a
+ *  run that ended with an error. The runner owns this key; `keepPayload` keeps it. */
+export const INTERRUPTED_KEY = "_interrupted";
+/** Runs that a `restartable` job gets back after interruptions. One: a deploy or an eviction is rare, and a job that
+ *  stops its own alarm each time (memory, CPU limit) must not run for ever. */
+export const MAX_RESTARTS = 1;
+
+const AFTER_HOUSEKEEPING: ((ctx: Ctx) => void)[] = [];
+
+/** Register work that follows each `housekeeping` (synchronous): a module that keeps its own record of a job's state
+ *  corrects the record there when the job is gone (src/backups/runs.ts). */
+export function afterHousekeeping(fn: (ctx: Ctx) => void): void {
+  if (!AFTER_HOUSEKEEPING.includes(fn)) AFTER_HOUSEKEEPING.push(fn);
 }
 
 /** A periodic pass. Without `due` it runs about every `everySeconds`. With `due` it runs when `due` says it has work,
@@ -73,9 +100,16 @@ export class Defer extends Error {
   }
 }
 
-/** Save a job's progress for its next attempt (the runner doesn't touch the payload). */
+/** Save a job's progress for its next attempt (the runner touches only INTERRUPTED_KEY, which stays). */
 export function keepPayload(ctx: Ctx, job: JobRow, payload: Record<string, any>): void {
-  ctx.db.update("job", { payload }, "id = ?", job.id);
+  const interrupted = job.payload?.[INTERRUPTED_KEY];
+  ctx.db.update("job", { payload: interrupted === undefined ? payload : { ...payload, [INTERRUPTED_KEY]: interrupted } }, "id = ?", job.id);
+}
+
+/** Whether a job may run now. `TenantDO` can ask this after a request that failed: jobs that the request queued outside
+ *  a transaction that rolled back are in the table, and the alarm must move for them (`TenantDO.schedule`). */
+export function hasDueJob(ctx: Ctx): boolean {
+  return ctx.db.value(`SELECT 1 FROM job j WHERE ${claimable(ctx)} AND j.run_at <= ? LIMIT 1`, nowIso()) !== undefined;
 }
 
 /** Whether another job is waiting to run now (a long job gives way between slices). */
@@ -88,8 +122,17 @@ export function othersWaiting(ctx: Ctx, jobId: number): boolean {
 const CLAIMABLE = `j.status = 'pending' AND NOT (j.kind = 'run_automations' AND j.row_id IS NOT NULL AND EXISTS (
   SELECT 1 FROM job e WHERE e.kind = 'run_automations' AND e.status IN ('pending', 'running') AND e.row_id = j.row_id AND e.id < j.id))`;
 
-/** One alarm's work stops claiming jobs after this long, and the alarm rings again at once (other events get a turn). */
+/** One alarm's work stops claiming jobs after this long, and the alarm rings again at once (other events get a turn).
+ *  This limit works only for jobs that wait for the network: on a deployed Worker `Date.now()` moves at I/O and not
+ *  during synchronous work. The two counts below are the limits that always work. */
 const BUDGET_MS = 20_000;
+/** The most jobs one alarm runs. The alarm then rings again at once (`nextWake` gives the waiting job's time), and the
+ *  new invocation has a new CPU limit. 100 jobs that each wait for the network stay near BUDGET_MS. */
+export const MAX_JOBS_PER_ALARM = 100;
+/** The most jobs in sequence that one alarm runs when none of them waited for I/O. During such a sequence the clock
+ *  does not move, BUDGET_MS never passes, and all the work counts against one CPU limit (30 s). A synchronous job and
+ *  the settle after it can recompute up to 10,000 rows (about 1 s), so 20 keeps the worst case below the limit. */
+export const MAX_SYNC_JOBS = 20;
 const PASSES_KEY = "passes";
 /** When a pass with `due` last failed (ISO, by name): it waits `everySeconds` before it tries again. */
 const FAILED_KEY = "passes_failed";
@@ -123,14 +166,41 @@ function text(e: unknown): string {
   return String(e instanceof Error ? e.message || e.name : e).slice(0, 2000);
 }
 
-/** Jobs left `running` by an alarm that died go back to pending, or fail once they've used every attempt (claiming counts
- *  the attempt), so a job that kills its alarm can't loop forever. Finished jobs are pruned by retention. */
+/** Jobs left `running` by an alarm that died (a deploy, an eviction, a crash). Alarms never overlap, so no such job is
+ *  still at work.
+ *  - A `restartable` kind goes back to pending without the loss of an attempt, at most MAX_RESTARTS times
+ *    (INTERRUPTED_KEY in the payload counts them).
+ *  - Any other job with an attempt left goes back to pending. The attempt stays counted (claiming counts it), so a job
+ *    that kills its alarm can't loop forever.
+ *  - A job with no attempt left fails. Its handler did not return, so its kind's `interrupted` hook runs.
+ *  Then the `afterHousekeeping` callbacks run. Finished jobs are pruned by retention. */
 export function housekeeping(ctx: Ctx): void {
   const now = nowIso();
-  ctx.db.run(`UPDATE job SET status = 'failed', finished_at = ?, last_error = 'Worker stopped while running the job'
-              WHERE status = 'running' AND attempts >= max_attempts`, now);
-  ctx.db.run(`UPDATE job SET status = 'pending', run_at = ?, locked_at = NULL, last_error = 'Worker stopped while running the job; retrying'
-              WHERE status = 'running'`, now);
+  for (const job of ctx.db.all<JobRow>("job", "SELECT * FROM job WHERE status = 'running'")) {
+    const opts = JOB_OPTIONS.get(job.kind);
+    const interruptions = Number(job.payload?.[INTERRUPTED_KEY]) || 0;
+    if (opts?.restartable && interruptions < MAX_RESTARTS) {
+      ctx.db.update("job", { status: "pending", run_at: now, locked_at: null, attempts: Math.max(0, job.attempts - 1),
+        payload: { ...(job.payload ?? {}), [INTERRUPTED_KEY]: interruptions + 1 }, last_error: "Worker stopped while running the job; starting it again" },
+      "id = ?", job.id);
+    } else if (job.attempts >= job.max_attempts) {
+      ctx.db.run("UPDATE job SET status = 'failed', finished_at = ?, locked_at = NULL, last_error = 'Worker stopped while running the job' WHERE id = ?", now, job.id);
+      try {
+        opts?.interrupted?.(ctx, job.payload ?? {}, job);
+      } catch (e) {
+        console.warn(`job ${job.id} (${job.kind}): its interrupted hook failed:`, e);
+      }
+    } else {
+      ctx.db.run("UPDATE job SET status = 'pending', run_at = ?, locked_at = NULL, last_error = 'Worker stopped while running the job; retrying' WHERE id = ?", now, job.id);
+    }
+  }
+  for (const fn of AFTER_HOUSEKEEPING) {
+    try {
+      fn(ctx);
+    } catch (e) {
+      console.warn("work after housekeeping failed:", e);
+    }
+  }
 }
 
 function claim(ctx: Ctx): JobRow | undefined {
@@ -143,10 +213,20 @@ function claim(ctx: Ctx): JobRow | undefined {
   return job;
 }
 
-async function execute(ctx: Ctx, job: JobRow): Promise<void> {
+/** Run one claimed job and record its result. Returns whether the handler waited for I/O.
+ *
+ *  A timer of 0 ms tells: its callback runs only when the event loop turns, and that happens only when the handler
+ *  waits for something outside (network, storage, a timer). A handler that only computes, or awaits only resolved
+ *  promises, ends before the callback can run. If the callback never ran the job counts as synchronous, which is the
+ *  safe side (see MAX_SYNC_JOBS). */
+async function execute(ctx: Ctx, job: JobRow): Promise<boolean> {
   const handler = JOB_HANDLERS.get(job.kind);
   const now = Date.now();
   let values: Record<string, unknown>;
+  let waited = false;
+  const probe = setTimeout(() => {
+    waited = true;
+  }, 0);
   try {
     if (!handler) throw new Error(`No handler for job kind ${job.kind}`);
     await handler(ctx, job.payload, job);
@@ -166,8 +246,10 @@ async function execute(ctx: Ctx, job: JobRow): Promise<void> {
       }
     }
   }
+  clearTimeout(probe);
   const sets = Object.keys(values).map((k) => `${k} = ?`).join(", ");
   ctx.db.run(`UPDATE job SET ${sets} WHERE id = ?`, ...Object.values(values).map((v) => v as string | number | null), job.id);
+  return waited;
 }
 
 function passTimes(ctx: Ctx): Record<string, string> {
@@ -192,15 +274,20 @@ export function passDueAt(ctx: Ctx, pass: Pass, times = passTimes(ctx), failed =
   return when;
 }
 
-/** Run what is due: every job whose time has come (within the budget), then every pass whose interval has passed. */
+/** Run what is due: the jobs whose time has come, then every pass whose interval has passed.
+ *
+ *  The job loop ends on the first of: no job left, MAX_JOBS_PER_ALARM jobs, MAX_SYNC_JOBS jobs in sequence that did not
+ *  wait for I/O, or BUDGET_MS. The counts bound the loop when the clock does not move. Jobs that are left stay pending
+ *  with a time in the past, so `nextWake` asks for an alarm at once. */
 export async function runDue(runner: Runner): Promise<void> {
   housekeeping(runner.ctx());
   const started = Date.now();
-  while (Date.now() - started < BUDGET_MS) {
+  let quiet = 0;
+  for (let n = 0; n < MAX_JOBS_PER_ALARM && quiet < MAX_SYNC_JOBS && Date.now() - started < BUDGET_MS; n++) {
     const ctx = runner.ctx();
     const job = claim(ctx);
     if (!job) break;
-    await execute(ctx, job);
+    quiet = (await execute(ctx, job)) ? 0 : quiet + 1;
     // Also after a failure: what a handler committed before it threw stays, and so do its messages.
     runner.after(ctx);
   }

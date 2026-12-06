@@ -1,6 +1,6 @@
 import { ArrowDownIcon, ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, CopyIcon, PlusIcon, TrashIcon } from "@radix-ui/react-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FilterEditor, GROUP } from "../board/Toolbar";
 import { useConfirm } from "../components/ui/confirm";
 import type { MenuEntry } from "../components/ui/menu";
@@ -11,10 +11,10 @@ import { filterFields, filterInput } from "../fields/types";
 import { api, errorMessage } from "../lib/api";
 import { useConnections, useMeta } from "../lib/hooks";
 import { stepAvailable } from "../lib/integrations";
-import type { Automation, Board, Filter, Meta } from "../lib/types";
+import type { Automation, Board, Filter } from "../lib/types";
 import { colorStyle } from "../lib/util";
 import {
-  addrKey, afterRemoving, BRANCH, canMove, insertStep, isBranch, isPathAddr, laneAt, lanesOf, MAX_PATHS, moveStep, removeStep, stepAt, stepsBefore, updateStep,
+  afterRemoving, BRANCH, canMove, draftKey, flowIssues, insertStep, isBranch, isPathAddr, laneAt, MAX_PATHS, moveStep, removeStep, stepAt, stepsBefore, updateStep,
   walkSteps, type Addr, type BranchPath, type Step,
 } from "./flow";
 import { FlowCanvas, pathColor, selectionKey, useDescribe, type AddKind, type Selection } from "./FlowCanvas";
@@ -27,15 +27,31 @@ const newPath = (): BranchPath => ({ name: "", conditions: [], actions: [] });
 export function AutomationEditor({ board, automation, open, onOpenChange }: {
   board: Board; automation: Automation | null; open: boolean; onOpenChange: (o: boolean) => void;
 }) {
+  const confirm = useConfirm();
+  // The editor's state lives in the dialog's content, which closing discards: EditorBody says here when it holds changes.
+  const edited = useRef(false);
+  /** Escape, a click outside and Cancel close the dialog only after a confirm when there are unsaved changes. */
+  const close = async () => {
+    if (edited.current && !(await confirm({ title: "Discard your changes?", confirm: "Discard", danger: true,
+      description: "The changes to this automation are not saved." }))) return;
+    edited.current = false;
+    onOpenChange(false);
+  };
+  const saved = () => {
+    edited.current = false;
+    onOpenChange(false);
+  };
   return (
-    <Modal open={open} onOpenChange={onOpenChange} className="flow-dialog" title={automation ? "Edit automation" : "New automation"}
+    <Modal open={open} onOpenChange={(o) => (o ? onOpenChange(true) : void close())} className="flow-dialog" title={automation ? "Edit automation" : "New automation"}
       description="Runs top to bottom, from the trigger. A branch sends each item down the first path it matches. Text accepts {Column} tokens.">
-      <EditorBody board={board} automation={automation} onClose={() => onOpenChange(false)} />
+      <EditorBody board={board} automation={automation} onCancel={() => void close()} onSaved={saved} onEdited={(v) => { edited.current = v; }} />
     </Modal>
   );
 }
 
-function EditorBody({ board, automation, onClose }: { board: Board; automation: Automation | null; onClose: () => void }) {
+function EditorBody({ board, automation, onCancel, onSaved, onEdited }: {
+  board: Board; automation: Automation | null; onCancel: () => void; onSaved: () => void; onEdited: (edited: boolean) => void;
+}) {
   const meta = useMeta();
   const qc = useQueryClient();
   const toast = useToast();
@@ -55,7 +71,13 @@ function EditorBody({ board, automation, onClose }: { board: Board; automation: 
     const d = describe.step(first);
     return d.detail ? `${d.label} · ${d.detail}` : d.label;
   })();
-  const issues = useMemo(() => findIssues(meta.data, trigger, steps), [meta.data, trigger, steps]);
+  const issueList = useMemo(() => flowIssues(meta.data, trigger, steps), [meta.data, trigger, steps]);
+  const issues = useMemo(() => new Set(issueList.map((i) => i.key)), [issueList]);
+  // What it held when it opened, to tell the dialog whether closing would lose changes.
+  const draft = draftKey({ name, trigger, conditions, steps });
+  const [opened] = useState(draft);
+  const isEdited = draft !== opened;
+  useEffect(() => { onEdited(isEdited); }, [isEdited]); // eslint-disable-line react-hooks/exhaustive-deps
   // A trigger firing on subitems: text may name the subitem's columns, and the subitem steps are offered.
   const onSubitems = !!meta.data?.triggers.find((t) => t.key === trigger.type)?.subitems;
   const earlier = useMemo(() => new Set(Array.isArray(selected) ? stepsBefore(steps, selected).map((s) => s.type) : []), [steps, selected]);
@@ -70,10 +92,24 @@ function EditorBody({ board, automation, onClose }: { board: Board; automation: 
       qc.invalidateQueries({ queryKey: ["automations", board.id] });
       qc.invalidateQueries({ queryKey: ["board", board.id] });
       toast.info(automation ? "Automation saved" : "Automation created");
-      onClose();
+      onSaved();
     },
     onError: (e) => setError(errorMessage(e)),
   });
+
+  /** Save, unless a node misses a required setting: then select the first such node (the canvas scrolls to it) and say so. */
+  const submit = () => {
+    const first = issueList[0];
+    if (first) {
+      setSelected(first.at);
+      setError(issueList.length > 1 ? `${issueList.length} marked parts need a setting. Complete them before you save.`
+        : first.at !== "trigger" ? "The marked step needs a setting. Complete it before you save."
+        : trigger.type ? "The trigger needs a setting. Complete it before you save." : "Choose a trigger before you save.");
+      return;
+    }
+    setError(null);
+    save.mutate();
+  };
 
   const add = (lane: Addr, index: number, kind: AddKind) => {
     const step: Step = kind === "branch" ? { type: BRANCH, paths: [newPath()], otherwise: [] } : { ...NEW_ACTION };
@@ -160,8 +196,8 @@ function EditorBody({ board, automation, onClose }: { board: Board; automation: 
       </div>
       <div className="dialog-footer">
         {error && <span className="error-text" style={{ marginRight: "auto", whiteSpace: "pre-wrap" }}>{error}</span>}
-        <button className="btn ghost" onClick={onClose}>Cancel</button>
-        <button className="btn primary" onClick={() => save.mutate()} disabled={save.isPending}>Save automation</button>
+        <button className="btn ghost" onClick={onCancel}>Cancel</button>
+        <button className="btn primary" onClick={submit} disabled={save.isPending}>Save automation</button>
       </div>
     </>
   );
@@ -321,19 +357,4 @@ function InspectorBody({ kind, title, hint, color, menu, children }: {
       {children}
     </div>
   );
-}
-
-/** Nodes missing a required setting, by address key ("trigger" for the trigger). */
-function findIssues(meta: Meta | undefined, trigger: Step, steps: Step[]): Set<string> {
-  const out = new Set<string>();
-  const empty = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length);
-  const tm = meta?.triggers.find((t) => t.key === trigger.type);
-  if (!tm || tm.settings.some((s) => s.required && empty(trigger[s.key]))) out.add("trigger");
-  const visit = (list: Step[], lane: Addr) => list.forEach((s, i) => {
-    const at = [...lane, i];
-    if (isBranch(s)) lanesOf(s).forEach((l, p) => visit(l, [...at, p]));
-    else if (meta?.actions.find((a) => a.key === s.type)?.settings.some((x) => x.required && empty(s[x.key]))) out.add(addrKey(at));
-  });
-  visit(steps, []);
-  return out;
 }

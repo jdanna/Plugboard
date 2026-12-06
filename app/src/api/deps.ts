@@ -1,7 +1,8 @@
 /** Request authentication (api/deps.py). Browser requests carry Better Auth's session cookie (`<token>.<signature>`);
- *  the token is looked up in the `session` table. External tools use personal API keys: `Authorization: Bearer tsk_…`.
+ *  the signature is checked with the customer's secret, then the token is looked up in the `session` table. External tools use personal API keys: `Authorization: Bearer tsk_…`.
  *  Neither works for a deactivated account (`user_setting.deactivated_at`). Route handlers call these with the Hono
  *  context; the results are memoized per request. */
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Context } from "hono";
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
@@ -31,7 +32,8 @@ export function parseCookies(header: string | null | undefined): Record<string, 
 }
 
 /** Browsers always send Origin on cross-site writes; require it to be us when present, or one `env` trusts besides
- *  (src/lan.ts: local-network origins in development, TRUSTED_ORIGINS on a self-hosted server). */
+ *  (src/lan.ts: local-network origins in development, TRUSTED_ORIGINS on a self-hosted server). A request without
+ *  Origin passes here: a write that a session cookie authenticates must also pass `ownWrite`. */
 export function sameOrigin(origin: string | null | undefined, host: string | null | undefined, publicOrigin: string,
   env?: Parameters<typeof trustedOrigin>[0]): boolean {
   if (!origin) return true;
@@ -52,16 +54,62 @@ export function sameOrigin(origin: string | null | undefined, host: string | nul
   return allowed.has(o);
 }
 
+/** Whether a write that a session cookie authenticates comes from the app itself. The rule:
+ *   1. `Origin` is present: it must be the app's origin, or one `env` trusts (`sameOrigin`).
+ *   2. `Origin` is absent and `Sec-Fetch-Site` is present: the value must be `same-origin` or `none`. Every current
+ *      browser sends this header, and a page cannot set or remove it.
+ *   3. Both are absent: the client must not be a browser (a script, `curl`, the starter-template job). A browser names
+ *      itself `Mozilla/…` in `User-Agent`; a browser old enough to send neither header is refused.
+ *  API keys (`Authorization: Bearer`) do not come here: a browser does not attach them by itself. */
+export function ownWrite(headers: Headers, publicOrigin: string, env?: Parameters<typeof trustedOrigin>[0]): boolean {
+  const origin = headers.get("origin");
+  if (origin) return sameOrigin(origin, headers.get("host"), publicOrigin, env);
+  const site = headers.get("sec-fetch-site");
+  if (site !== null) return ["same-origin", "none"].includes(site.trim().toLowerCase());
+  return !/^\s*mozilla\//i.test(headers.get("user-agent") ?? "");
+}
+
+/** `base64(HMAC-SHA256(secret, token))`: how Better Auth signs a cookie value (better-call `signCookieValue`). */
+function tokenSignature(secret: string, token: string): string {
+  return createHmac("sha256", secret).update(token).digest("base64");
+}
+
+/** The value of a session cookie for `token`, signed as Better Auth signs it (`<token>.<signature>`, URL-encoded), or
+ *  null when the customer has no secret yet. For code that calls the app as a person from inside the TenantDO. */
+export function sessionCookieValue(ctx: Ctx, token: string): string | null {
+  const secret = ctx.db.meta<string>("secret");
+  return secret ? encodeURIComponent(`${token}.${tokenSignature(secret, token)}`) : null;
+}
+
+/** The session token of a cookie value whose signature is right, or null. Better Auth reads the cookie the same way
+ *  (better-call `getSignedCookie`): the signature is after the last `.`, 44 characters that end with `=`. */
+export function verifiedToken(secret: string | undefined, raw: string): string | null {
+  if (!secret) return null;
+  let value: string;
+  try {
+    value = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  const i = value.lastIndexOf(".");
+  if (i < 1) return null;
+  const token = value.slice(0, i), signature = value.slice(i + 1);
+  if (signature.length !== 44 || !signature.endsWith("=")) return null;
+  const want = new TextEncoder().encode(tokenSignature(secret, token)), got = new TextEncoder().encode(signature);
+  return want.length === got.length && timingSafeEqual(want, got) ? token : null;
+}
+
+/** The account of a session cookie. A cookie without a signature, or with a wrong one, is no session: the token alone
+ *  (from a copy of the database, for example) does not sign anyone in. The check is synchronous (`node:crypto`), so the
+ *  live feed (realtime.ts `Hub.authorize`) uses it as it is. */
 export function userFromCookie(ctx: Ctx, cookies: Record<string, string>): User | undefined {
+  let secret: string | undefined;
   for (const name of SESSION_COOKIE_NAMES) {
     const raw = cookies[name];
     if (!raw) continue;
-    let token: string;
-    try {
-      token = decodeURIComponent(raw).split(".", 1)[0];
-    } catch {
-      continue;
-    }
+    secret ??= ctx.db.meta<string>("secret");
+    const token = verifiedToken(secret, raw);
+    if (!token) continue;
     const user = ctx.db.one<User>("user",
       `SELECT u.* FROM "user" u JOIN session s ON s.userId = u.id LEFT JOIN user_setting us ON us.user_id = u.id
        WHERE s.token = ? AND s.expiresAt > ? AND us.deactivated_at IS NULL`, token, nowIso());
@@ -102,7 +150,7 @@ export function authenticate(ctx: Ctx, req: Request): Auth {
   }
   const user = userFromCookie(ctx, parseCookies(req.headers.get("cookie")));
   if (!user) throw new HttpError(401, "Not signed in");
-  if (!SAFE_METHODS.has(method) && !sameOrigin(req.headers.get("origin"), req.headers.get("host"), ctx.tenant.origin, ctx.env)) {
+  if (!SAFE_METHODS.has(method) && !ownWrite(req.headers, ctx.tenant.origin, ctx.env)) {
     throw new Forbidden("Cross-origin request rejected");
   }
   return { user, actor: makeActor({ type: "user", user_id: user.id, label: user.name || user.email }) };

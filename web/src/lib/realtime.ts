@@ -2,7 +2,7 @@ import { QueryClient, type Query } from "@tanstack/react-query";
 import { api } from "./api";
 import { isComputed, linksBoards } from "../fields/types";
 import { eventType, eventTypesKnown } from "./events";
-import { ensureMeta, insertRow, mergeServerRow, refetchBoardLists, refetchOrderedLists, removeRow, subitemsOf } from "./hooks";
+import { ensureMeta, insertRow, keepPending, mergeServerRow, pendingEdits, refetchBoardLists, refetchOrderedLists, removeRow, subitemsOf } from "./hooks";
 import type { Board, NotebookRefs, Row, RowsPage } from "./types";
 
 /** `to`: sent to this user only (their notifications changed), with no workspace, board or row. */
@@ -10,6 +10,33 @@ interface Msg { t: string; w: string; b: string | null; r: string | null; u: str
 
 /** Per flush, single-row edits beyond this many refetch their boards' lists instead of each row. */
 const MAX_ROW_FETCHES = 20;
+
+/** The client sends "ping" this often; the server answers "pong". */
+const PING_MS = 25_000;
+/** With no message this long after a ping, the connection is taken as dead (half-open: the browser did not notice the
+ *  drop), closed, and opened again. */
+const PONG_MS = 10_000;
+/** After a reconnect, every query refetches after a random delay of up to this long, so the tabs that a deploy dropped
+ *  do not all fetch whole boards at the same moment. */
+const CATCH_UP_MS = 5_000;
+
+/** The delay before reconnect attempt `n` (1, 2, …): it doubles from 1 s up to 32 s, and each delay is a random point
+ *  between half of it and all of it (jitter), so dropped tabs do not all reconnect together. */
+export function reconnectDelay(n: number, random: () => number = Math.random): number {
+  const full = 500 * 2 ** Math.min(Math.max(n, 1), 6);
+  return Math.round(full / 2 + (random() * full) / 2);
+}
+
+/** Kinds of query that show a board's content. */
+const BOARD_KINDS = new Set(["board", "rows", "order", "subitems", "row"]);
+
+/** Board queries whose data arrived before `since` (the first open of the live connection) and that are not fetching now:
+ *  an edit made between their fetch and the open was not heard, so they fetch again. A query still in flight at the open
+ *  is left alone: it would download a big board twice on every page load. */
+export function heardTooLate(qc: QueryClient, since: number): Query[] {
+  return qc.getQueryCache().getAll().filter((q) => BOARD_KINDS.has(q.queryKey[0] as string) && q.state.dataUpdatedAt > 0
+    && q.state.dataUpdatedAt <= since && q.state.fetchStatus !== "fetching");
+}
 
 /** Boards the open pages show: the server only sends row and schema events for these (board events always come). */
 function shownBoards(qc: QueryClient): string[] {
@@ -244,7 +271,11 @@ export function connectRealtime(qc: QueryClient): () => void {
       for (const [rowId, b, isPlaced] of fetches) {
         api.get<Row>(`/rows/${rowId}?format=values`)
           .then((row) => (isPlaced ? place(row)
-            : mergeServerRow(qc, row, (r) => ({ subitem_count: recount.has(rowId) ? row.subitem_count : r.subitem_count }))))
+            : mergeServerRow(qc, row, (r) => ({
+              subitem_count: recount.has(rowId) ? row.subitem_count : r.subitem_count,
+              // This tab's own edits of the row that are still on their way stay on screen.
+              ...keepPending(r, row, pendingEdits(qc, rowId)),
+            }))))
           // A row this reader can't see (a view-restricted member) isn't theirs to show.
           .catch((e) => !(isPlaced && e?.status === 404) && refetchLists(b));
       }
@@ -271,21 +302,62 @@ export function connectRealtime(qc: QueryClient): () => void {
     flush();
   };
 
+  let reconnect: number | undefined;
+  let catchUp: number | undefined;
+  let pong: number | undefined;
+
+  /** Forget a socket: no more of its events, and its timers stop. */
+  const drop = (sock: WebSocket) => {
+    window.clearInterval(ping);
+    window.clearTimeout(pong);
+    sock.onopen = sock.onmessage = sock.onclose = null;
+    if (ws === sock) ws = null;
+    try {
+      sock.close();
+    } catch {
+      /* already closed */
+    }
+  };
+  const retryLater = () => {
+    if (closed) return;
+    retry = Math.min(retry + 1, 6);
+    window.clearTimeout(reconnect);
+    reconnect = window.setTimeout(connect, reconnectDelay(retry));
+  };
+
   const connect = () => {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}/api/ws`);
-    ws.onopen = () => {
-      // Back after a drop (sleep, a deploy, a network change): whatever happened meanwhile wasn't heard, so everything
-      // shown refetches, /meta included (the server may have been updated). Boards and rows rely on this: they don't
-      // refetch on tab focus (lib/hooks.ts).
-      if (opened) qc.invalidateQueries();
+    const sock = new WebSocket(`${proto}://${location.host}/api/ws`);
+    ws = sock;
+    sock.onopen = () => {
+      if (opened) {
+        // Back after a drop (sleep, a deploy, a network change): whatever happened meanwhile wasn't heard, so everything
+        // shown refetches, /meta included (the server may have been updated). Boards and rows rely on this: they don't
+        // refetch on tab focus (lib/hooks.ts). A random delay spreads the tabs' refetches.
+        window.clearTimeout(catchUp);
+        catchUp = window.setTimeout(() => void qc.invalidateQueries(), Math.random() * CATCH_UP_MS);
+      } else {
+        // The first open: what the page fetched before it may have missed edits made in between.
+        for (const q of heardTooLate(qc, Date.now())) void qc.invalidateQueries({ queryKey: q.queryKey, exact: true });
+      }
       opened = true;
       retry = 0;
       sent = null;
       sendSubscription();
-      ping = window.setInterval(() => ws?.readyState === 1 && ws.send("ping"), 25000);
+      window.clearInterval(ping);
+      ping = window.setInterval(() => {
+        if (sock.readyState !== 1) return;
+        sock.send("ping");
+        window.clearTimeout(pong);
+        pong = window.setTimeout(() => {
+          drop(sock);
+          retryLater();
+        }, PONG_MS);
+      }, PING_MS);
     };
-    ws.onmessage = (e) => {
+    sock.onmessage = (e) => {
+      // Any message shows the connection is alive.
+      window.clearTimeout(pong);
       if (e.data === "pong") return;
       try {
         const m = JSON.parse(e.data) as Msg;
@@ -298,11 +370,9 @@ export function connectRealtime(qc: QueryClient): () => void {
         /* ignore */
       }
     };
-    ws.onclose = () => {
-      window.clearInterval(ping);
-      if (closed) return;
-      retry = Math.min(retry + 1, 6);
-      window.setTimeout(connect, 500 * 2 ** retry);
+    sock.onclose = () => {
+      drop(sock);
+      retryLater();
     };
   };
   connect();
@@ -310,6 +380,9 @@ export function connectRealtime(qc: QueryClient): () => void {
     closed = true;
     unwatch();
     window.clearTimeout(subTimer);
-    ws?.close();
+    window.clearTimeout(reconnect);
+    window.clearTimeout(catchUp);
+    window.clearTimeout(timer);
+    if (ws) drop(ws);
   };
 }

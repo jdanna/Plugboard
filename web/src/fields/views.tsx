@@ -7,7 +7,7 @@ import { BoardContext, findField, useBoardCtx } from "../board/context";
 import { useMeta } from "../lib/hooks";
 import { entityOf, statusColor } from "../lib/integrations";
 import type { Field, FileRef, RecordValue } from "../lib/types";
-import { colorStyle, cx, formatBytes, formatDate, formatNumber } from "../lib/util";
+import { colorStyle, cx, formatBytes, formatDate, formatNumber, webHref } from "../lib/util";
 import { dateVariants, isPast } from "./dates";
 import { formatClock, formatDuration, timerOf, totalSeconds, useNow } from "./durations";
 import { textWidth } from "./measure";
@@ -234,13 +234,15 @@ export function RecordView({ field, value }: ViewProps) {
   if (!value || typeof value !== "object") return null;
   const rec = value as RecordValue;
   const entity = entityOf(meta.data, field.config.provider, field.config.entity);
+  // A record's address comes from the service: only a web page opens, never a script or embedded content.
+  const href = webHref(rec.url);
   // The status is a colored stripe (and the tooltip): names matter more in a narrow cell, and lookups can show it in full.
   return (
     <span className={cx("chip record", rec.status && "has-status", rec.missing && "missing")} style={rec.status ? colorStyle(statusColor(entity, rec.status)) : undefined}
       title={rec.missing ? "No longer found in the service" : rec.status ? `${rec.name} · ${rec.status}` : rec.name}>
       <span className="truncate">{rec.name}</span>
-      {rec.url && (
-        <a className="record-open" href={rec.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} aria-label={`Open ${rec.name}`}>
+      {href && (
+        <a className="record-open" href={href} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} aria-label={`Open ${rec.name}`}>
           <ExternalLinkIcon />
         </a>
       )}

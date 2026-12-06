@@ -12,7 +12,7 @@ import type { Ctx } from "../../ctx";
 import { ids, nowIso, uuid } from "../../db/sql";
 import { registeredTypes } from "../../fields/base";
 import { type Board, type Field, type Notebook, type PublicLink, type Row, type StoredFile, type User, type View, type Workspace } from "../../models";
-import { RowGate, requireBoard, requireNotebook, requirePane, rowGate } from "../../services/access";
+import { RowGate, requireBoard, requireNotebook, requirePane, rowGate, visibleViews } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
 import { boardFields } from "../../services/fields";
@@ -81,7 +81,8 @@ const PublicLinkPatch = z.object({
 type TargetIds = { view_id?: string | null; pane_id?: string | null; notebook_id?: string | null; board_id?: string | null };
 type Target = { kind: string; workspace_id: string; board_id?: string; view_id?: string; pane_id?: string; notebook_id?: string };
 
-/** The page a link points at, which the caller must be able to edit (viewers can't publish pages). */
+/** The page a link points at, which the caller must be able to edit (viewers can't publish pages). A member who was
+ *  granted only some views of a board reaches the links of those views only: another view answers as one that is not there. */
 function target(ctx: Ctx, act: Actor, t: TargetIds): Target {
   if (t.board_id) {
     const board = requireBoard(ctx, t.board_id, act, { write: true });
@@ -92,6 +93,8 @@ function target(ctx: Ctx, act: Actor, t: TargetIds): Target {
     const view = ctx.db.get<View>("board_view", t.view_id);
     if (!view) throw new NotFound("View not found");
     const board = requireBoard(ctx, view.board_id, act, { write: true });
+    const granted = visibleViews(ctx, board, act);
+    if (granted !== null && !granted.has(view.id)) throw new NotFound("View not found");
     if (board.kind !== "board") throw new Invalid("Subitem boards can't be shared");
     return { kind: "view", workspace_id: board.workspace_id, board_id: board.id, view_id: view.id };
   }
@@ -238,13 +241,16 @@ publicRouter.get("/public/:token", (c) => {
 });
 
 const UnlockIn = z.object({ password: z.string().max(200) });
+/** The largest body a visitor without a session sends: a password, or a form's answers. */
+const PUBLIC_BODY_BYTES = 256 * 1024;
 
 publicRouter.post("/public/:token/unlock", async (c) => {
   const ctx = c.get("ctx");
   const token = c.req.param("token");
-  const b = await body(c, UnlockIn);
-  ratelimit.check(ctx, `unlock:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.unlock);
-  ratelimit.check(ctx, `unlock-link:${token.slice(0, 64)}`, ratelimit.LIMITS.unlock * 3);
+  // Before the body is read, and kept (`_meta`): a guesser gets no new tries when the TenantDO leaves memory.
+  ratelimit.checkKept(ctx, `unlock:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.unlock);
+  ratelimit.checkKept(ctx, `unlock-link:${token.slice(0, 64)}`, ratelimit.LIMITS.unlock * 3);
+  const b = await body(c, UnlockIn, { maxBytes: PUBLIC_BODY_BYTES });
   const link = pl.byToken(ctx, token);
   if (link.kind === "calendar") throw new NotFound("Link not found");
   if (link.password_hash && !pl.checkPassword(b.password, link.password_hash)) throw new Forbidden("Wrong password");
@@ -360,10 +366,11 @@ const FormSubmitIn = z.object({ values: z.record(z.string(), z.any()).default({}
 /** Add an item from a visitor's answers, as the form's creator; nothing about it comes back. */
 publicRouter.post("/public/:token/form", async (c) => {
   const ctx = c.get("ctx");
-  const b = await body(c, FormSubmitIn);
+  // Before the body is read.
   const limit = ratelimit.LIMITS.form;
   ratelimit.check(ctx, `form:${ratelimit.clientIp(c.req.raw)}`, limit);
   ratelimit.check(ctx, `form-link:${c.req.param("token").slice(0, 64)}`, limit * 10);
+  const b = await body(c, FormSubmitIn, { maxBytes: PUBLIC_BODY_BYTES });
   ctx.db.tx(() => {
     const ls = scopeOf(c);
     const board = formBoard(ls);
@@ -378,8 +385,41 @@ function boardOf(ls: pl.LinkScope, boardId: string): Board {
   return board;
 }
 
+/** The ids of the columns of other boards that `fields` read: a reference's or a rollup's `target_field_id`, and
+ *  what such a column reads in turn (a reference to a reference, and the connection it goes through). */
+export function readColumns(fields: Record<string, any>[], others: Record<string, any>[]): Set<string> {
+  const byId = new Map(others.map((f) => [String(f.id), f]));
+  const need = new Set<string>();
+  let next = fields;
+  for (let hop = 0; hop < 4 && next.length; hop++) {
+    const found: Record<string, any>[] = [];
+    for (const f of next) {
+      for (const key of ["target_field_id", "connection_field_id"]) {
+        const id = String((f.config ?? {})[key] ?? "");
+        const target = byId.get(id);
+        if (target && !need.has(id)) {
+          need.add(id);
+          found.push(target);
+        }
+      }
+    }
+    next = found;
+  }
+  return need;
+}
+
+/** A connected board as a public page gets it: its name, and only the columns the page's columns need to show their
+ *  values (its name column for connections, the columns that references and rollups read). No other column, no
+ *  description, no author, nothing about its folder or who sees it. */
+export function publicLinkedBoard(b: Record<string, any>, need: Set<string>): Record<string, any> {
+  const fields = ((b.fields ?? []) as Record<string, any>[]).filter((f) => f.is_primary || need.has(String(f.id)))
+    .map((f) => ({ ...f, config: pl.publicConfig(f.config), description: null }));
+  return { id: b.id, workspace_id: b.workspace_id, name: b.name, kind: b.kind, color: b.color ?? null, icon: b.icon ?? null, fields };
+}
+
 /** The board's schema with only the columns and views the page shows; no subitems, nothing linked beyond what those
- *  columns name. Every group starts expanded (an empty list, so the browser's own memory doesn't fold any either). */
+ *  columns name (`publicLinkedBoard`). Every group starts expanded (an empty list, so the browser's own memory doesn't
+ *  fold any either). */
 publicRouter.get("/public/:token/boards/:board_id", (c) => {
   const ctx = c.get("ctx");
   const ls = scopeOf(c);
@@ -391,8 +431,10 @@ publicRouter.get("/public/:token/boards/:board_id", (c) => {
   const linked = new Set<string>();
   for (const f of fields) for (const b of types.get(f.type)?.linkedBoardIds(f.config) ?? []) linked.add(String(b));
   const views = (out.views as Record<string, any>[]).map((v) => ({ ...v, config: { ...(v.config ?? {}), collapsed: [] } }));
-  return c.json({ ...out, fields, views, linked_boards: ((out.linked_boards ?? []) as Record<string, any>[]).filter((b) => linked.has(b.id)),
-    subitems_board: null, views_locked: true, automation_count: 0, description: null, presets: [] });
+  const all = (out.linked_boards ?? []) as Record<string, any>[];
+  const need = readColumns(fields, all.flatMap((b) => (b.fields ?? []) as Record<string, any>[]));
+  return c.json({ ...out, fields, views, linked_boards: all.filter((b) => linked.has(b.id)).map((b) => publicLinkedBoard(b, need)),
+    subitems_board: null, views_locked: true, automation_count: 0, description: null, created_by: null, presets: [] });
 });
 
 /** Whether every scope showing the column is a files view of some types only. */

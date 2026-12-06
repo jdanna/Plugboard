@@ -20,7 +20,7 @@ import { DataGraph } from "../services/graph";
 import { RowService } from "../services/rows";
 import { createsWith, firstRecordItem, itemFor, relatedWanted, whereOf } from "./automations";
 import { IntegrationError, type Provider, type RecordData, type RemoteChange, type Snapshot, recordData } from "./base";
-import { canonical } from "./connections";
+import { SYNC_CURSOR_KEYS, canonical, providerCursor } from "./connections";
 import { Api } from "./http";
 import * as records from "./records";
 import { PROVIDERS, getProvider } from "./registry";
@@ -30,6 +30,31 @@ export const BULK_ROWS = 200;
 export const DUE_BATCH = 50;
 /** Linked records missing from the cache fetched per sync. */
 export const FILL_BATCH = 500;
+/** A provider that says it has more changes gets the next sync at once (after the runner's MIN_GAP_MS), for at most
+ *  this many syncs in a row. Then the syncs go on at the poll interval. */
+export const MAX_MORE_ROUNDS = 20;
+/** After failed syncs, the wait before the next sync doubles for each failure in a row, up to this many minutes (never
+ *  less than the poll interval). */
+export const MAX_BACKOFF_MINUTES = 240;
+/** What the sync keeps in the connection's cursor for itself (`SYNC_CURSOR_KEYS`; the provider never sees it):
+ *  `failures`, the failed syncs in a row; `more_rounds`, the syncs in a row that had more to read. `restatus` and `at` (a
+ *  provider's time of the sync) are no position in the feed. */
+const NO_POSITION = new Set([...SYNC_CURSOR_KEYS, "restatus", "at"]);
+
+/** The cursor's position in the provider's feed, as text: two cursors at the same place give the same text. */
+function position(cursor: Record<string, any>): string {
+  return canonical(Object.fromEntries(Object.entries(cursor).filter(([k]) => !NO_POSITION.has(k))));
+}
+
+/** The minutes between syncs that the admin set, else the provider's. */
+export function pollMinutes(conn: IntegrationConnection, provider?: Provider): number {
+  return Math.trunc(Number((conn.settings ?? {}).poll_minutes)) || provider?.pollMinutes || 5;
+}
+
+/** The minutes before the next sync after `failures` failed syncs in a row. */
+export function backoffMinutes(poll: number, failures: number): number {
+  return Math.max(poll, Math.min(poll * 2 ** Math.max(0, Math.min(failures - 1, 20)), MAX_BACKOFF_MINUTES));
+}
 
 export interface Changed {
   entity: string;
@@ -86,7 +111,7 @@ export function duePass(ctx: Ctx): number {
     for (const conn of due) {
       const provider = PROVIDERS.get(conn.provider);
       if (provider && Object.keys(provider.entities).length) requestSync(ctx, conn); // a provider without records has nothing to sync
-      const minutes = Math.trunc(Number((conn.settings ?? {}).poll_minutes)) || 5;
+      const minutes = pollMinutes(conn);
       ctx.db.run("UPDATE integration_connection SET next_sync_at = ? WHERE id = ?", new Date(now.getTime() + minutes * 60_000).toISOString(), conn.id);
     }
     return due.length;
@@ -157,7 +182,9 @@ function pyStr(v: unknown): string {
   return typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
-/** The `integration_sync` job. Provider failures are kept on the connection (the next poll tries again), not retried. */
+/** The `integration_sync` job. Provider failures are kept on the connection, not retried. The next sync waits longer
+ *  after each failure in a row (`backoffMinutes`), so a connection that fails for days does not poll at full rate. A
+ *  refused sign-in stops the polls (`Api.refused` sets `needs_reauth`). */
 export async function run(ctx: Ctx, connectionId: string): Promise<void> {
   const conn = ctx.db.get<IntegrationConnection>("integration_connection", connectionId);
   if (!conn || conn.status !== "connected") return;
@@ -170,8 +197,14 @@ export async function run(ctx: Ctx, connectionId: string): Promise<void> {
     const known = e instanceof IntegrationError;
     const message = known ? e.message : `Sync failed (${e instanceof Error ? e.name : "Error"}); see the server log`;
     if (!known) console.error(`sync of ${connectionId} (${provider.key}) failed`, e);
-    // A lost sign-in keeps the provider's own reason.
-    ctx.db.run("UPDATE integration_connection SET last_error = ?, updated_at = ? WHERE id = ? AND status = 'connected'", message, nowIso(), connectionId);
+    // A lost sign-in keeps the provider's own reason. Read again: the row can have changed during the sync's awaits.
+    const now = ctx.db.get<IntegrationConnection>("integration_connection", connectionId);
+    if (now && now.status === "connected") {
+      const failures = (Math.trunc(Number((now.cursor ?? {}).failures)) || 0) + 1;
+      const next = new Date(Date.now() + backoffMinutes(pollMinutes(now, provider), failures) * 60_000).toISOString();
+      ctx.db.run(`UPDATE integration_connection SET last_error = ?, cursor = json_set(cursor, '$.failures', ?), next_sync_at = ?, updated_at = ?
+                  WHERE id = ? AND status = 'connected'`, message, failures, next, nowIso(), connectionId);
+    }
     console.warn(`sync of ${connectionId} (${conn.provider}) failed: ${message}`);
   }
 }
@@ -181,11 +214,13 @@ export async function run(ctx: Ctx, connectionId: string): Promise<void> {
 export async function sync(ctx: Ctx, conn: IntegrationConnection, provider: Provider): Promise<Changed[]> {
   const now = new Date();
   const use = usage(ctx, conn);
-  let cursor: Record<string, any> = { ...(conn.cursor ?? {}) };
+  const rounds = Math.trunc(Number((conn.cursor ?? {}).more_rounds)) || 0;
+  let cursor: Record<string, any> = providerCursor(conn.cursor);
   const linked = use.entities.size ? linkedIds(ctx, use) : new Map<string, Set<string>>();
   const missing = missingRecords(ctx, conn, provider, linked);
   const api = await Api.open(ctx, conn, provider);
   if (!Object.keys(cursor).length) cursor = await provider.startCursor(api);
+  const from = position(cursor);
   // Also the kinds linked records name (an invoice's customer): their renames show in the records rows link (`naming`).
   const wanted = new Set(use.entities);
   for (const e of use.entities) if (e in provider.entities) for (const link of provider.links(e)) wanted.add(link.entity);
@@ -213,15 +248,22 @@ export async function sync(ctx: Ctx, conn: IntegrationConnection, provider: Prov
     const refresh = new Set<string>();
     for (const e of missing.keys()) for (const f of use.columns.get(e) ?? []) refresh.add(f.board_id);
     dispatch(ctx, conn, provider, use, changed, { refresh });
-    const poll = Math.trunc(Number((conn.settings ?? {}).poll_minutes)) || provider.pollMinutes;
-    conn.cursor = { ...cs.cursor, restatus: today };
+    const poll = pollMinutes(conn, provider);
+    const next = providerCursor(cs.cursor);
+    // More to read: the next sync at once, but only when the cursor moved and not for ever. A provider that says
+    // "more" and gives the same cursor again would otherwise sync every few seconds.
+    const stuck = cs.more && position(next) === from;
+    const tooMany = cs.more && rounds + 1 >= MAX_MORE_ROUNDS;
+    const fast = cs.more && !stuck && !tooMany;
+    conn.cursor = { ...next, restatus: today, ...(fast ? { more_rounds: rounds + 1 } : {}) };
     conn.last_sync_at = now.toISOString();
-    conn.last_error = null;
-    conn.next_sync_at = cs.more ? now.toISOString() : new Date(now.getTime() + poll * 60_000).toISOString();
+    conn.last_error = stuck ? `${provider.label} said it had more changes but did not move on: the next sync is at the usual time`
+      : tooMany ? `${provider.label} has many changes to send: syncs go on at the usual interval until they are all read` : null;
+    conn.next_sync_at = fast ? now.toISOString() : new Date(now.getTime() + poll * 60_000).toISOString();
     // Only what a sync owns: the tokens may have been refreshed, and an admin may have saved settings, meanwhile.
     ctx.db.update("integration_connection", { cursor: conn.cursor, last_sync_at: conn.last_sync_at, next_sync_at: conn.next_sync_at,
       updated_at: nowIso() }, "id = ?", conn.id);
-    ctx.db.run("UPDATE integration_connection SET last_error = NULL WHERE id = ? AND status = 'connected'", conn.id);
+    ctx.db.run("UPDATE integration_connection SET last_error = ? WHERE id = ? AND status = 'connected'", conn.last_error, conn.id);
     return changed;
   });
 }

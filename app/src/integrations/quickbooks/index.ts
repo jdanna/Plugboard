@@ -254,6 +254,11 @@ export class QuickBooks extends Provider {
       ...(opts.json !== undefined ? { json: opts.json } : {}), ...(opts.content !== undefined ? { content: opts.content } : {}), headers });
     if (r.status >= 400) {
       if (r.status === 429) throw new IntegrationError("QuickBooks is busy (rate limit); try again in a minute");
+      // 401 after the token refresh (Api.request), or 403 on a read: the sign-in no longer gives access to the company.
+      // The connection then needs a new sign-in, and its syncs stop. A 403 on a write can be a limit of that one change.
+      if (r.status === 401 || (r.status === 403 && method.toUpperCase() === "GET")) {
+        await api.refused(`QuickBooks refused the sign-in (${fault(r)}): reconnect in Settings → Integrations`);
+      }
       throw new IntegrationError(`QuickBooks: ${fault(r)}`);
     }
     return r;
@@ -400,7 +405,12 @@ export class QuickBooks extends Provider {
           const created = parseWhen(meta.CreateTime);
           changes.push({ entity, record: rec, op: created && created >= since ? "created" : "updated" });
         }
-        if (raws.length >= CDC_PAGE) resume.push(latest);
+        // A full page whose changes all have the time of `since` (1,000 or more changes in one second) would give the
+        // same cursor again for ever: Change Data Capture has no offset inside a second. So the cursor moves one second
+        // on. The trade-off: changes of that second past the page are not read until the record changes again (or a
+        // row that links it reads it again).
+        if (raws.length >= CDC_PAGE) resume.push(Math.floor(latest.getTime() / 1000) > Math.floor(since.getTime() / 1000) ? latest
+          : new Date(since.getTime() + 1000));
       }
     }
     // A full page: continue from the last change its entity reached (the earliest such, so no entity skips any; records

@@ -36,6 +36,10 @@ const CRAWLER = /(slackbot|slack-imgproxy|discordbot|twitterbot|facebookexternal
 /** Public links and forms may be framed by any site; nothing else but by this server itself. */
 const PUBLIC_PAGE = /^\/p\/[A-Za-z0-9_-]{16,64}\/?$/;
 
+/** Paths that belong to the runtime (Cloudflare's /cdn-cgi/, and /__cf_local/ of `wrangler dev`). A self-hosted server
+ *  serves none of them. */
+export const RUNTIME_PATH = /^\/+(cdn-cgi|__cf_local)(\/|$)/i;
+
 function spaCsp(frameAncestors: string, extra?: Router["csp"]): string {
   const script = extra ? ` ${extra.script}` : "";
   const connect = extra ? ` ${extra.connect}` : "";
@@ -86,6 +90,11 @@ export function makeWorker(router: Router): ExportedHandler<Env> {
   return {
     async fetch(request: Request, env: Env): Promise<Response> {
       const url = new URL(request.url);
+      // A self-hosted server runs in `wrangler dev`, which keeps local tools under /cdn-cgi/ (the Local Explorer reads
+      // the database and the files). The container turns them off and Caddy refuses the path; this is the third guard.
+      if (env.MODE === "selfhost" && RUNTIME_PATH.test(url.pathname)) {
+        return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+      }
       const found = await router.resolve(env, url);
       if (found instanceof Response) return found;
       const { slug, route } = found;

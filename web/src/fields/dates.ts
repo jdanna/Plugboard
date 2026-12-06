@@ -99,8 +99,9 @@ export function filterOperators<O extends { key: string; label: string }>(f: Fie
   return f && holdsDates(f) ? ops.map((o) => (DATE_OPS[o.key] ? { ...o, label: DATE_OPS[o.key] } : o)) : ops;
 }
 
-/** What a value covers on a calendar: `end` is the last day (inclusive) for days, the end instant for times. */
-export interface DateSpan { start: Date; end: Date; allDay: boolean }
+/** What a value covers on a calendar: `end` is the last day (inclusive) for days, the end instant for times. `allDay`: the
+ *  start is a day without a time. `endTimed`: the end has a time (each end of a range is a day or a time on its own). */
+export interface DateSpan { start: Date; end: Date; allDay: boolean; endTimed: boolean }
 
 export function dateSpan(field: Field, value: unknown): DateSpan | null {
   if (!holdsDates(field)) return null;
@@ -109,7 +110,9 @@ export function dateSpan(field: Field, value: unknown): DateSpan | null {
   const start = parseDate(parts[0]);
   const end = parts[1] ? parseDate(parts[1]) : start;
   if (!start || !end) return null;
-  return { start, end: end < start ? start : end, allDay: !hasTime(parts[0]) };
+  const endTimed = hasTime(parts[1] ?? parts[0]);
+  return end < start ? { start, end: start, allDay: !hasTime(parts[0]), endTimed: hasTime(parts[0]) }
+    : { start, end, allDay: !hasTime(parts[0]), endTimed };
 }
 
 /** A value as a date input shows it ("YYYY-MM-DD", or local "YYYY-MM-DDTHH:MM" with times). */

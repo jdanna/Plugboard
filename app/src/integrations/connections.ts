@@ -12,7 +12,8 @@
  *
  *  Port notes: the original held one transaction over a sign-in. Here the service is asked first, with the connection
  *  in memory (`Api` detached), and the result is written in one synchronous stretch after it (`ctx.db.tx`), so a refused
- *  sign-in writes nothing. Sealing is async (WebCrypto), so `serialize` is too. */
+ *  sign-in writes nothing. That stretch writes only the columns the operation owns, into the row as it is then: a token
+ *  refresh or a sync during the awaits stays. Sealing is async (WebCrypto), so `serialize` is too. */
 import type { Ctx } from "../ctx";
 import { ids, nowIso, uuid } from "../db/sql";
 import { typesWith } from "../fields/base";
@@ -135,21 +136,50 @@ export async function webhookRegistered(ctx: Ctx, conn: IntegrationConnection): 
   }
 }
 
-const MUTABLE = ["name", "status", "credentials", "tokens", "account_id", "account_name", "settings", "cursor", "oauth_nonce",
-  "last_sync_at", "next_sync_at", "last_error"] as const;
+type Column = "name" | "status" | "credentials" | "tokens" | "account_id" | "account_name" | "settings" | "cursor" | "last_error" | "next_sync_at";
 
-/** Write the connection's row as it is in memory. NotFound when it was removed meanwhile. */
-export function saveConn(ctx: Ctx, conn: IntegrationConnection): void {
-  conn.updated_at = nowIso();
-  const patch: Record<string, unknown> = { updated_at: conn.updated_at };
-  for (const k of MUTABLE) patch[k] = conn[k] ?? null;
-  patch.settings = conn.settings ?? {};
-  patch.cursor = conn.cursor ?? {};
-  // `update` skips undefined only: NULLs are written (a cleared nonce or error).
-  const keys = Object.keys(patch);
-  const n = ctx.db.run(`UPDATE integration_connection SET ${keys.map((k) => `"${k}" = ?`).join(", ")} WHERE id = ?`,
-    ...keys.map((k) => (k === "settings" || k === "cursor" ? JSON.stringify(patch[k]) : (patch[k] as string | null))), conn.id);
+/** Writes only the given columns of the connection (and `updated_at`). Other columns keep what another request or a
+ *  sync wrote during this operation's awaits. NotFound when the connection was removed meanwhile. */
+function writeConn(ctx: Ctx, id: string, patch: Partial<Record<Column, unknown>>): void {
+  const keys = (Object.keys(patch) as Column[]).filter((k) => patch[k] !== undefined);
+  const values = keys.map((k) => (k === "settings" || k === "cursor" ? JSON.stringify(patch[k] ?? {}) : (patch[k] as string | null) ?? null));
+  const n = ctx.db.run(`UPDATE integration_connection SET ${[...keys, "updated_at"].map((k) => `"${k}" = ?`).join(", ")} WHERE id = ?`,
+    ...values, nowIso(), id);
   if (!n) throw new NotFound("Connection not found");
+}
+
+/** The settings as stored now, with the keys that this operation changed (from `before` to `after`). Another admin's
+ *  save of other keys during the awaits stays. */
+function mergeSettings(stored: Record<string, any>, before: Record<string, any>, after: Record<string, any>): Record<string, any> {
+  const out = { ...stored };
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (canonical(before[k]) === canonical(after[k])) continue;
+    if (k in after) out[k] = after[k];
+    else delete out[k];
+  }
+  return out;
+}
+
+/** What the sync keeps in the cursor for itself (integrations/sync.ts): the provider never sees it. */
+export const SYNC_CURSOR_KEYS = ["failures", "more_rounds"];
+
+/** The cursor without what the sync keeps for itself. */
+export function providerCursor(cursor: Record<string, any> | null | undefined): Record<string, any> {
+  return Object.fromEntries(Object.entries(cursor ?? {}).filter(([k]) => !SYNC_CURSOR_KEYS.includes(k)));
+}
+
+/** The columns a sign-in owns (`signedIn` made them in memory), from the row as it is now. A cursor that a sync moved
+ *  during the sign-in stays; the sync's count of failures starts again. Invalid when the row was signed in to another
+ *  account meanwhile. */
+function signInPatch(stored: IntegrationConnection, conn: IntegrationConnection): Partial<Record<Column, unknown>> {
+  if (stored.account_id && conn.account_id && stored.account_id !== conn.account_id) {
+    throw new Invalid(`This connection is for ${stored.account_name || "another account"}: sign in to that one, or add a new connection`);
+  }
+  const kept = providerCursor(stored.cursor);
+  return {
+    status: conn.status, account_id: conn.account_id, account_name: conn.account_name, last_error: null, next_sync_at: conn.next_sync_at,
+    cursor: Object.keys(kept).length ? kept : providerCursor(conn.cursor),
+  };
 }
 
 /** The workspace's connection to a provider that takes one at a time, unless it's a sign-in never finished (then it's
@@ -195,7 +225,8 @@ export async function update(ctx: Ctx, conn: IntegrationConnection, changes: { n
   settings?: Record<string, any> | null; actor: Actor }): Promise<void> {
   const provider = getProvider(conn.provider);
   if (changes.name !== null && changes.name !== undefined) conn.name = changes.name.trim().slice(0, 200) || provider.label;
-  let current = { ...(conn.settings ?? {}) };
+  const before = { ...(conn.settings ?? {}) };
+  let current = { ...before };
   let changed = false;
   if (changes.credentials !== null && changes.credentials !== undefined) {
     const keys = plainKeys(provider);
@@ -212,8 +243,16 @@ export async function update(ctx: Ctx, conn: IntegrationConnection, changes: { n
   const retry = provider.registersWebhooks && Boolean(current.webhook_error); // saving tries the webhook again
   const check = !provider.oauth && (changed || conn.status !== "connected" || retry);
   if (check) await checkCredentials(ctx, conn, provider);
+  // After the awaits: only the columns this update owns, merged into the row as it is now.
   ctx.db.tx(() => {
-    saveConn(ctx, conn);
+    const stored = ctx.db.get<IntegrationConnection>("integration_connection", conn.id);
+    if (!stored) throw new NotFound("Connection not found");
+    const patch: Partial<Record<Column, unknown>> = { settings: mergeSettings(stored.settings ?? {}, before, conn.settings ?? {}) };
+    if (changes.name !== null && changes.name !== undefined) patch.name = conn.name;
+    if ((changes.credentials !== null && changes.credentials !== undefined) || (check && provider.registersWebhooks)) patch.credentials = conn.credentials;
+    if (check) Object.assign(patch, signInPatch(stored, conn));
+    writeConn(ctx, conn.id, patch);
+    Object.assign(conn, ctx.db.get<IntegrationConnection>("integration_connection", conn.id));
     if (check && conn.account_id) adopt(ctx, conn, changes.actor);
   });
 }
@@ -299,12 +338,20 @@ export async function complete(ctx: Ctx, state: string, code: string, params: Re
   ctx.db.run("UPDATE integration_connection SET oauth_nonce = NULL WHERE id = ? AND oauth_nonce = ?", conn.id, conn.oauth_nonce);
   conn.oauth_nonce = null;
   const api = await Api.open(ctx, conn, provider, { detached: true }); // the tokens aren't stored yet: a refresh stays in memory
+  const before = { ...(conn.settings ?? {}) };
   api.tokens = await provider.exchangeCode(api, code, redirectUri(ctx));
   const [accountId, accountName] = await provider.accountInfo(api, params);
   await signedIn(ctx, conn, provider, api, accountId, accountName);
   conn.tokens = await crypto.seal(ctx, api.tokens);
+  // After the awaits: only the columns a sign-in owns, merged into the row as it is now.
   ctx.db.tx(() => {
-    saveConn(ctx, conn);
+    const stored = ctx.db.get<IntegrationConnection>("integration_connection", conn.id);
+    if (!stored) throw new NotFound("Connection not found");
+    writeConn(ctx, conn.id, {
+      tokens: conn.tokens, settings: mergeSettings(stored.settings ?? {}, before, conn.settings ?? {}),
+      ...(provider.registersWebhooks ? { credentials: conn.credentials } : {}), ...signInPatch(stored, conn),
+    });
+    Object.assign(conn, ctx.db.get<IntegrationConnection>("integration_connection", conn.id));
     if (conn.account_id) adopt(ctx, conn, actor);
   });
   return conn;
@@ -316,7 +363,7 @@ async function signedIn(ctx: Ctx, conn: IntegrationConnection, provider: Provide
     throw new Invalid(`This connection is for ${conn.account_name || "another account"}: sign in to that one, or add a new connection`);
   }
   api.accountId = accountId;
-  if (!conn.cursor || !Object.keys(conn.cursor).length) conn.cursor = await provider.startCursor(api);
+  if (!Object.keys(providerCursor(conn.cursor)).length) conn.cursor = await provider.startCursor(api);
   await writeAccess(conn, provider, api);
   await registerWebhook(ctx, conn, provider, api);
   conn.account_id = accountId;

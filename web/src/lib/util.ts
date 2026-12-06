@@ -92,6 +92,14 @@ export function formatDuration(seconds: number): string {
   return (seconds < 0 ? "-" : "") + (h && m ? `${h}h ${m}m` : h ? `${h}h` : `${m}m`);
 }
 
+/** `url` when it is a web page's address (http or https), else undefined: never a script, data or file address. */
+export function webHref(url: unknown): string | undefined {
+  if (typeof url !== "string") return undefined;
+  // eslint-disable-next-line no-control-regex
+  const bare = url.replace(/[\u0000- ]/g, "");
+  return /^https?:\/\//i.test(bare) ? url.trim() : undefined;
+}
+
 /** Position between two neighbors for fractional ordering. */
 export function between(before: number | undefined, after: number | undefined): number {
   if (before === undefined && after === undefined) return 1;

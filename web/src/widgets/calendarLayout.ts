@@ -2,9 +2,10 @@
  *  in lanes: an item spanning days (a date range) is one bar across them, split where it crosses into the next row. Pure,
  *  for Calendar.tsx and its tests. */
 
-/** `parent`: a subitem's item (its title), shown with it. `details`: columns shown after the name (column name, value as text). */
+/** `parent`: a subitem's item (its title), shown with it. `details`: columns shown after the name (column name, value as text).
+ *  `allDay`: the start is a day without a time. `endTimed`: the end has a time (unset: the same as the start). */
 export interface CalItem {
-  id: string; rowId: string; title: string; start: Date; end: Date; allDay: boolean; color: string | null; source: string; parent?: string;
+  id: string; rowId: string; title: string; start: Date; end: Date; allDay: boolean; endTimed?: boolean; color: string | null; source: string; parent?: string;
   details?: CalDetail[];
 }
 export interface CalDetail { label: string; text: string }
@@ -21,10 +22,12 @@ const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), 
 /** Whole days from a to b (local dates; daylight saving changes don't shift it). */
 const daysBetween = (a: Date, b: Date) => Math.round((startOfDay(b).getTime() - startOfDay(a).getTime()) / DAY);
 
-/** The day an item ends on: a time range ending exactly at midnight ends the day before. */
-export function lastDay(item: Pick<CalItem, "start" | "end" | "allDay">): Date {
+/** The day an item ends on: a range whose end has a time of exactly midnight ends the day before. An end without a time
+ *  names its last day, whatever the start holds. */
+export function lastDay(item: Pick<CalItem, "start" | "end" | "allDay" | "endTimed">): Date {
   const end = startOfDay(item.end);
-  return !item.allDay && end.getTime() === item.end.getTime() && item.end > item.start ? addDays(end, -1) : end;
+  const timed = item.endTimed ?? !item.allDay;
+  return timed && end.getTime() === item.end.getTime() && item.end > item.start ? addDays(end, -1) : end;
 }
 
 /** The weeks showing a month: from the week holding its first day to the one holding its last. `weekStart`: 0 = Sunday. */
@@ -48,11 +51,30 @@ export function layoutWeek(week: Date[], items: CalItem[]): Placed[] {
     if (startOfDay(it.start) >= end || lastDay(it) < first) return [];
     return [{ it, i, from: Math.max(0, daysBetween(first, it.start)), to: Math.min(n - 1, daysBetween(first, lastDay(it))) }];
   }).sort((a, b) => a.from - b.from || (b.to - b.from) - (a.to - a.from) || a.it.start.getTime() - b.it.start.getTime() || a.i - b.i);
-  const lanes: boolean[][] = [];
+  // Each item takes the lowest lane free on all its days. Per day, `used` marks the lanes taken and `low` is the lowest lane
+  // that can be free (every lane under it is taken), so the search starts there: many items on one day cost no rescans.
+  const used: Uint8Array[] = Array.from({ length: n }, () => new Uint8Array(16));
+  const low = new Array<number>(n).fill(0);
+  const taken = (day: number, lane: number) => lane < used[day].length && used[day][lane] === 1;
+  const take = (day: number, lane: number) => {
+    if (lane >= used[day].length) {
+      const grown = new Uint8Array(Math.max(lane + 1, used[day].length * 2));
+      grown.set(used[day]);
+      used[day] = grown;
+    }
+    used[day][lane] = 1;
+    while (taken(day, low[day])) low[day]++;
+  };
   return crossing.map(({ it, from, to }) => {
     let lane = 0;
-    while (lanes[lane]?.slice(from, to + 1).some(Boolean)) lane++;
-    (lanes[lane] ??= Array(n).fill(false)).fill(true, from, to + 1);
+    for (let d = from; d <= to; d++) lane = Math.max(lane, low[d]);
+    for (;;) {
+      let d = from;
+      while (d <= to && !taken(d, lane)) d++;
+      if (d > to) break;
+      lane++;
+    }
+    for (let d = from; d <= to; d++) take(d, lane);
     return { item: it, col: from, span: to - from + 1, lane, cutStart: startOfDay(it.start) < first, cutEnd: lastDay(it) >= end };
   });
 }

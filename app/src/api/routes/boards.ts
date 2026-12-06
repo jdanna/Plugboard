@@ -287,7 +287,7 @@ router.post("/boards/:board_id/fields/reorder", async (c) => {
 router.get("/fields/:field_id/options", (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);
-  const { q, limit } = query(c, z.object({ q: z.string().default(""), limit: z.coerce.number().int().default(30) }));
+  const { q, limit } = query(c, z.object({ q: z.string().default(""), limit: z.coerce.number().int().min(1).max(200).default(30) }));
   const [f] = fieldAndBoard(ctx, uuidParam(c, "field_id"), act, false);
   const t = typeClass(f.type);
   if (!t || !t.linksBoards) throw new Invalid("Not a connection column");

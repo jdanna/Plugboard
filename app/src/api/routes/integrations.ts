@@ -56,7 +56,7 @@ const InboundHookIn = z.object({
   config: Dict.default({}),
   enabled: z.boolean().default(true),
 });
-const LimitQuery = z.object({ limit: z.coerce.number().int().default(50) });
+const LimitQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).default(50) });
 
 // ── API keys ────────────────────────────────────────────────────────────
 function keyOut(k: ApiKey, workspaceName: string | null): Record<string, unknown> {

@@ -18,7 +18,7 @@
  *  minute is up: sign-out, removal or lost access still cuts the feed before anything else is relayed. */
 import { SESSION_COOKIE_NAMES, userFromCookie } from "./api/deps";
 import type { Ctx } from "./ctx";
-import { visibleBoards, workspaceVisibility } from "./services/access";
+import { workspaceVisibility } from "./services/access";
 import { EVENT_TYPES } from "./services/events";
 
 export const REVALIDATE_SECONDS = 60;
@@ -46,6 +46,43 @@ interface Client {
   /** Boards the client shows; null = every visible board. */
   subscribed: Set<string> | null;
   checked: number;
+}
+
+/** One round of access checks: what each user can see, worked out once per workspace and once per user, and shared by
+ *  every socket that is checked in the round. A round lives for one synchronous stretch (one `warm`, `message` or
+ *  `broadcast`), so everything in it comes from one state of the database.
+ *
+ *  The check is the same as before, per socket: its session is looked up from its own cookies each time. Only the
+ *  result that depends on nothing but the user (the visible boards) is shared. Without the round, each socket loaded
+ *  every workspace of its user again: 50 sockets of 10 users in one workspace were 50 loads, and are now one. */
+export class Round {
+  private readonly users = new Map<string, Map<string, Set<string>>>();
+  private readonly workspaces = new Map<string, Map<string, Set<string>>>();
+
+  constructor(private readonly ctx: Ctx) {}
+
+  /** User id → visible page ids for every member of the workspace (`services/access.ts` `workspaceVisibility`). */
+  workspace(workspaceId: string): Map<string, Set<string>> {
+    let found = this.workspaces.get(workspaceId);
+    if (!found) this.workspaces.set(workspaceId, (found = workspaceVisibility(this.ctx, workspaceId)));
+    return found;
+  }
+
+  /** Workspace id → ids of every board, notebook and pane the user can see: what `visibleBoards` gives. Each call
+   *  returns a new map, because a client replaces single workspaces in its own map (`broadcast`). The sets are shared
+   *  and are never changed. */
+  boards(userId: string): Map<string, Set<string>> {
+    let found = this.users.get(userId);
+    if (!found) {
+      found = new Map();
+      for (const m of this.ctx.db.raw<{ workspace_id: string }>("SELECT workspace_id FROM workspace_member WHERE user_id = ?", userId)) {
+        const seen = this.workspace(m.workspace_id).get(userId);
+        if (seen) found.set(m.workspace_id, seen);
+      }
+      this.users.set(userId, found);
+    }
+    return new Map(found);
+  }
 }
 
 /** About a page as a whole (`EventType.page`: boards, and notebooks and panes, whose id rides in the board slot): every
@@ -98,11 +135,12 @@ export class Hub {
     state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
-  /** (session cookies, workspace → visible board ids) for a request's cookies, or null if they hold no valid session. */
-  static authorize(ctx: Ctx, cookies: Record<string, string>): { userId: string; cookies: Record<string, string>; boards: Map<string, Set<string>> } | null {
+  /** (session cookies, workspace → visible board ids) for a request's cookies, or null if they hold no valid session.
+   *  `round`: the round of checks this one belongs to, when more sockets are checked in the same stretch. */
+  static authorize(ctx: Ctx, cookies: Record<string, string>, round = new Round(ctx)): { userId: string; cookies: Record<string, string>; boards: Map<string, Set<string>> } | null {
     const kept = Object.fromEntries(SESSION_COOKIE_NAMES.filter((n) => cookies[n]).map((n) => [n, cookies[n]]));
     const user = userFromCookie(ctx, kept);
-    return user ? { userId: user.id, cookies: kept, boards: visibleBoards(ctx, user.id) } : null;
+    return user ? { userId: user.id, cookies: kept, boards: round.boards(user.id) } : null;
   }
 
   /** Take a new socket for an authorized session; returns the client's end. */
@@ -124,7 +162,8 @@ export class Hub {
     }
     if (sockets.every((ws) => this.clients.has(ws))) return;
     const ctx = this.makeCtx();
-    for (const ws of sockets) if (!this.clients.has(ws)) this.restore(ctx, ws);
+    const round = new Round(ctx);
+    for (const ws of sockets) if (!this.clients.has(ws)) this.restore(ctx, ws, round);
   }
 
   /** Subscriptions kept in `_meta` whose sockets are gone (closed while the object was down). */
@@ -136,9 +175,9 @@ export class Hub {
     for (const { key } of kept) if (!open.has(key.slice(SUB_KEY.length))) ctx.db.run("DELETE FROM _meta WHERE key = ?", key);
   }
 
-  private restore(ctx: Ctx, ws: WebSocket): Client | null {
+  private restore(ctx: Ctx, ws: WebSocket, round: Round): Client | null {
     const a = ws.deserializeAttachment() as Attachment | null;
-    const auth = a ? Hub.authorize(ctx, a.c) : null;
+    const auth = a ? Hub.authorize(ctx, a.c, round) : null;
     if (!a || !auth || auth.userId !== a.u) {
       this.drop(ws, 4401);
       return null;
@@ -150,10 +189,10 @@ export class Hub {
   }
 
   /** Re-check a client whose minute is up; false (and the socket is closed) if its session is no longer valid. */
-  private current(ctx: Ctx, ws: WebSocket, client: Client): boolean {
+  private current(ctx: Ctx, ws: WebSocket, client: Client, round: Round): boolean {
     if (Date.now() - client.checked < REVALIDATE_SECONDS * 1000) return true;
     const a = ws.deserializeAttachment() as Attachment | null;
-    const auth = a ? Hub.authorize(ctx, a.c) : null;
+    const auth = a ? Hub.authorize(ctx, a.c, round) : null;
     if (!auth || auth.userId !== client.userId) {
       this.drop(ws, 4401);
       return false;
@@ -207,8 +246,9 @@ export class Hub {
   message(ws: WebSocket, msg: string | ArrayBuffer): void {
     this.warm();
     const ctx = this.makeCtx();
-    const client = this.clients.get(ws) ?? this.restore(ctx, ws);
-    if (!client || !this.current(ctx, ws, client)) return;
+    const round = new Round(ctx);
+    const client = this.clients.get(ws) ?? this.restore(ctx, ws, round);
+    if (!client || !this.current(ctx, ws, client, round)) return;
     if (typeof msg !== "string") return;
     if (msg === "ping") {
       this.send(ws, "pong");
@@ -232,7 +272,9 @@ export class Hub {
       for (const [ws, c] of this.clients) if (c.boards.has(wsId)) seen.set(ws, new Set(c.boards.get(wsId)));
       before.set(wsId, seen);
     }
-    for (const [ws, c] of [...this.clients]) this.current(ctx, ws, c);
+    // One round for every client whose minute is up: each user and each workspace is worked out once.
+    const round = new Round(ctx);
+    for (const [ws, c] of [...this.clients]) this.current(ctx, ws, c, round);
     const refreshed = new Set<string>();
 
     for (const msg of messages) {
@@ -249,7 +291,8 @@ export class Hub {
       const seen = before.get(wsId)!;
       if (!refreshed.has(wsId)) {
         refreshed.add(wsId);
-        const fresh = workspaceVisibility(ctx, wsId);
+        // The same stretch as the checks above, so the round's snapshot of the workspace is current.
+        const fresh = round.workspace(wsId);
         for (const ws of seen.keys()) {
           const c = this.clients.get(ws);
           if (!c) continue;

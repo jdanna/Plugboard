@@ -19,12 +19,21 @@ RUN cd web && PLUGBOARD_EDITION=selfhost npm run build && rm -rf node_modules
 FROM node:22-bookworm-slim
 # workerd's outgoing HTTPS (integrations, webhooks, OAuth) needs the system's CA certificates.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
-ENV NODE_ENV=production WRANGLER_SEND_METRICS=false DATA_DIR=/data
+# X_LOCAL_EXPLORER and X_LOCAL_OBSERVABILITY turn off wrangler's local tools under /cdn-cgi/ (the Local Explorer reads
+# the database and the files of any Worker it runs). CLOUDFLARE_CF_FETCH_ENABLED stops miniflare's request for cf.json
+# at start. docker/entrypoint.sh sets the same values again.
+ENV NODE_ENV=production WRANGLER_SEND_METRICS=false DATA_DIR=/data \
+    X_LOCAL_EXPLORER=false X_LOCAL_OBSERVABILITY=false CLOUDFLARE_CF_FETCH_ENABLED=false
 WORKDIR /app
 COPY --from=build /app /app
-RUN chmod +x docker/entrypoint.sh
+# The server runs as the user `node` (uid 1000), which writes only to the data volume, to wrangler's build folder
+# (app/.wrangler) and to its home folder. A new volume takes the owner of /data from the image.
+RUN chmod +x docker/entrypoint.sh \
+  && mkdir -p /data /app/app/.wrangler /app/node_modules/.mf /app/node_modules/.cache \
+  && chown -R node:node /data /app/app/.wrangler /app/node_modules/.mf /app/node_modules/.cache
 EXPOSE 8787
 VOLUME /data
+USER node
 HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=6 \
   CMD node -e "fetch('http://127.0.0.1:8787/api/v1/meta').then(r=>process.exit(r.status<500?0:1),()=>process.exit(1))"
 ENTRYPOINT ["docker/entrypoint.sh"]

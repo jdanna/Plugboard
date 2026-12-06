@@ -8,13 +8,13 @@ import * as schedule from "../../automations/schedule";
 import { TRIGGERS } from "../../automations/triggers";
 import type { Ctx } from "../../ctx";
 import { nowIso, uuid } from "../../db/sql";
-import type { Automation, AutomationRun, Board, Group, Notebook } from "../../models";
-import { boardScope, notebookScope, requireBoard, requireNotebook } from "../../services/access";
-import type { Actor } from "../../services/actor";
-import { Invalid, NotFound } from "../../services/errors";
+import type { Automation, AutomationRun, Board, Group, Notebook, Row } from "../../models";
+import { boardScope, isRestricted, notebookScope, requireBoard, requireNotebook, requireRow, visibleViews } from "../../services/access";
+import { type Actor, trusted } from "../../services/actor";
+import { Forbidden, Invalid, NotFound } from "../../services/errors";
 import { AUTOMATION_TEST, domainEvent } from "../../services/events";
+import { getMembership } from "../../services/memberships";
 import { isUuid } from "../../services/refs";
-import { getRow } from "../../services/rows";
 import type { HonoEnv } from "../app";
 import { actorOf } from "../deps";
 import { body, query, uuidParam } from "../validate";
@@ -50,13 +50,56 @@ function shown(ctx: Ctx, a: Automation): Record<string, unknown> {
   return out(a, columns.shown(ctx, a.board_id, a.actions)[0]);
 }
 
+/** An automation runs as a trusted actor on every row of its board. A member with restricted access (some pages, or
+ *  some views of this board) sees only a part, so that member does not make, change, delete, test or inspect automations. */
+export function fullAccess(ctx: Ctx, board: Board, act: Actor): void {
+  if (trusted(act)) return;
+  const m = act.user_id ? getMembership(ctx, board.workspace_id, act.user_id) : undefined;
+  if (isRestricted(m) || visibleViews(ctx, board, act) !== null) {
+    throw new Forbidden("Your access to this workspace is limited to some pages or views, so you can't manage automations");
+  }
+}
+
+/** Whether the caller may change the board's automations: write access to the board, and no restricted access. */
+function manages(ctx: Ctx, board: Board, act: Actor): boolean {
+  try {
+    requireBoard(ctx, board.id, act, { write: true });
+    fullAccess(ctx, board, act);
+    return true;
+  } catch (e) {
+    if (e instanceof Forbidden) return false;
+    throw e;
+  }
+}
+
+export const MASK = "••••";
+
+/** Steps for a reader who may not change them (a viewer, a member with restricted access). A "Send webhook" step can
+ *  hold secrets: its header values (an `Authorization` header) are replaced by MASK, and the query string of its URL
+ *  (a token) by `?…`. The header names and the rest of the URL stay. */
+export function maskSecrets<T>(steps: T): T {
+  if (Array.isArray(steps)) return steps.map(maskSecrets) as unknown as T;
+  if (!steps || typeof steps !== "object") return steps;
+  const step = Object.fromEntries(Object.entries(steps as Record<string, unknown>).map(([k, v]) => [k, maskSecrets(v)])) as Record<string, any>;
+  if (step.type === "send_webhook") {
+    if (typeof step.url === "string") step.url = step.url.replace(/\?[\s\S]*$/, "?…");
+    const h = step.headers;
+    if (Array.isArray(h)) step.headers = h.map((x) => (Array.isArray(x) ? [x[0], MASK] : x && typeof x === "object" ? { ...x, value: MASK } : MASK));
+    else if (h && typeof h === "object") step.headers = Object.fromEntries(Object.keys(h).map((k) => [k, MASK]));
+    else if (h !== null && h !== undefined) step.headers = MASK;
+  }
+  return step as T;
+}
+
 router.get("/boards/:board_id/automations", (c) => {
   const ctx = c.get("ctx");
+  const act = actorOf(c);
   const boardId = uuidParam(c, "board_id");
-  requireBoard(ctx, boardId, actorOf(c));
+  const board = requireBoard(ctx, boardId, act);
   const autos = ctx.db.all<Automation>("automation", "SELECT * FROM automation WHERE board_id = ? ORDER BY created_at, rowid", boardId);
+  const full = manages(ctx, board, act);
   const steps = columns.shown(ctx, boardId, ...autos.map((a) => a.actions));
-  return c.json(autos.map((a, i) => out(a, steps[i])));
+  return c.json(autos.map((a, i) => out(a, full ? steps[i] : maskSecrets(steps[i]))));
 });
 
 router.post("/boards/:board_id/automations", async (c) => {
@@ -66,6 +109,7 @@ router.post("/boards/:board_id/automations", async (c) => {
   const b = await body(c, AutomationIn);
   const a = ctx.db.tx(() => {
     const board = requireBoard(ctx, boardId, act, { write: true });
+    fullAccess(ctx, board, act);
     const trigger = validateDefinition(b.trigger, b.actions, b.conditions);
     checkTargets(ctx, board, b.actions, act, trigger);
     const now = nowIso();
@@ -134,10 +178,12 @@ function checkTargets(ctx: Ctx, board: Board, actions: Step[], act: Actor, trigg
   }
 }
 
+/** The automation, for a caller who may change it (`write`) or read its runs. A member with restricted access may do
+ *  neither (`fullAccess`). */
 function get(ctx: Ctx, automationId: string, act: Actor, write = true): Automation {
   const a = ctx.db.get<Automation>("automation", automationId);
   if (!a) throw new NotFound("Automation not found");
-  requireBoard(ctx, a.board_id, act, { write });
+  fullAccess(ctx, requireBoard(ctx, a.board_id, act, { write }), act);
   return a;
 }
 
@@ -181,7 +227,7 @@ router.delete("/automations/:automation_id", (c) => {
   return c.json({ ok: true });
 });
 
-const RunsQuery = z.object({ limit: z.coerce.number().int().default(50) });
+const RunsQuery = z.object({ limit: z.coerce.number().int().min(1).max(500).default(50) });
 
 router.get("/automations/:automation_id/runs", (c) => {
   const ctx = c.get("ctx");
@@ -189,7 +235,7 @@ router.get("/automations/:automation_id/runs", (c) => {
   const q = query(c, RunsQuery);
   get(ctx, id, actorOf(c), false);
   const runs = ctx.db.all<AutomationRun>("automation_run", "SELECT * FROM automation_run WHERE automation_id = ? ORDER BY id DESC LIMIT ?",
-    id, Math.max(0, Math.min(q.limit, 500)));
+    id, q.limit);
   return c.json(runs.map((r) => ({
     id: r.id, row_id: r.row_id ?? null, event: r.event, status: r.status, log: r.log, error: r.error ?? null,
     started_at: r.started_at, finished_at: r.finished_at ?? null,
@@ -206,8 +252,15 @@ router.post("/automations/:automation_id/test", async (c) => {
   const id = uuidParam(c, "automation_id");
   const q = query(c, TestQuery);
   const a = get(ctx, id, act);
-  const row = getRow(ctx, q.row_id.toLowerCase());
-  if (!row || row.board_id !== a.board_id) throw new Invalid("Row is not on this automation's board");
+  // `requireRow`: the row must be one the caller may see. A row that is hidden answers like a row that does not exist.
+  let row: Row;
+  try {
+    [row] = requireRow(ctx, q.row_id.toLowerCase(), act);
+  } catch (e) {
+    if (e instanceof NotFound) throw new Invalid("Row is not on this automation's board");
+    throw e;
+  }
+  if (row.board_id !== a.board_id) throw new Invalid("Row is not on this automation's board");
   const board = ctx.db.get<Board>("board", a.board_id)!;
   const event = domainEvent({ type: AUTOMATION_TEST, workspace_id: board.workspace_id, board_id: a.board_id, row_id: row.id, actor: act });
   const run = await runAutomation(ctx, a.id, event);

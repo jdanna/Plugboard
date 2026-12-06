@@ -242,7 +242,7 @@ function Comments({ row, comments, loading }: { row: Row; comments: Comment[]; l
           )}
           <MentionTextarea className="textarea" placeholder="Write a comment… (@ to mention someone)" value={body} onChange={setBody} rows={3}
             members={ctx.members} onPick={(m) => setPicked((p) => [...p, m])}
-            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim() && post.mutate()} />
+            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim() && !post.isPending && post.mutate()} />
           <div className="row">
             <span className="hint">⌘/Ctrl + Enter to send</span>
             <span className="spacer" />

@@ -83,12 +83,26 @@ export function changeDict(c: Change): Record<string, unknown> {
   };
 }
 
-/** Write a row's columns back. */
+const SAVED_COLUMNS = ["board_id", "group_id", "parent_row_id", "position", "data", "title", "updated_by", "updated_at", "deleted_at", "deleted_by"] as const;
+
+/** Write a row's columns back. Only the changed ones: SQLite fires the trigger `tr_row_dirty_update` (`UPDATE OF data,
+ *  title, group_id, parent_row_id, board_id, deleted_at`) for a column in the SET list also when its value stays the
+ *  same. A move to another position, for example, must not make the row's kept values dirty. */
 export function saveRow(ctx: Ctx, row: Row): void {
-  ctx.db.update("row", {
+  const next: Record<string, unknown> = {
     board_id: row.board_id, group_id: row.group_id, parent_row_id: row.parent_row_id, position: row.position, data: row.data ?? {},
     title: row.title, updated_by: row.updated_by, updated_at: row.updated_at, deleted_at: row.deleted_at, deleted_by: row.deleted_by,
-  }, "id = ?", row.id);
+  };
+  // The stored texts, not decoded: `data` is compared as JSON text.
+  const stored = ctx.db.raw<Record<string, unknown>>(`SELECT ${SAVED_COLUMNS.join(", ")} FROM "row" WHERE id = ?`, row.id)[0];
+  if (!stored) return;
+  const patch: Record<string, unknown> = {};
+  for (const k of SAVED_COLUMNS) {
+    const v = next[k] === undefined ? null : next[k];
+    const same = k === "data" ? JSON.stringify(v) === stored[k] : k === "position" ? Number(v) === Number(stored[k]) : v === (stored[k] ?? null);
+    if (!same) patch[k] = v;
+  }
+  ctx.db.update("row", patch, "id = ?", row.id);
 }
 
 export function getRow(ctx: Ctx, id: string): Row | undefined {
@@ -314,6 +328,7 @@ export class RowService {
       for (const [name, msg] of Object.entries(refused)) problems.push([i, name, msg]);
       row.title = rowTitle(graph, row);
       saveRow(this.ctx, row);
+      graph.noteTitle(row);
       activity.log(this.ctx, row, this.actor, "created", { meta: { values: Object.fromEntries(changes.map((c) => [c.field.name, c.newText])) } });
       this.sideEffects(effects, row);
       this.event(board, ROW_CREATED, row, { changes: changes.map(changeDict), parent_row_id: row.parent_row_id, copied: true });
@@ -395,6 +410,7 @@ export class RowService {
     }
     for (const c of changes) activity.log(this.ctx, row, this.actor, "updated", { change: c });
     saveRow(this.ctx, row);
+    graph.noteTitle(row);
     this.sideEffects(effects, row);
     if (changes.length || groupChange) {
       this.event(board, ROW_UPDATED, row, { changes: [...changes.map(changeDict), ...(groupChange ? [groupChange] : [])] });
@@ -434,6 +450,12 @@ export class RowService {
   restore(row: Row): void {
     const board = this.board(row.board_id);
     const deletedAt = row.deleted_at;
+    if (deletedAt && row.parent_row_id) {
+      // A live subitem under a trashed item shows nowhere, and it does not go back to the trash with its parent's
+      // time, so a later restore of the parent does not find it as one of its own.
+      const parent = getRow(this.ctx, row.parent_row_id);
+      if (!parent || parent.deleted_at) throw new Invalid("This subitem's item is in the trash. Restore the item first.");
+    }
     if (deletedAt) {
       // Trashed rows don't count, so coming back may not fit.
       const need = new Map([[row.board_id, 1]]);
@@ -584,6 +606,7 @@ export class RowService {
       for (const [name, msg] of Object.entries(problems)) refused.push([r, name, msg]);
       r.title = rowTitle(graph, r);
       saveRow(this.ctx, r);
+      graph.noteTitle(r);
       const src = origin.get(r.id)!;
       activity.log(this.ctx, r, this.actor, "moved", { old: src.id, new: target.id, oldText: src.name, newText: target.name });
       this.sideEffects(effects, r);

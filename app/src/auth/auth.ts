@@ -7,6 +7,39 @@ import { DOSqliteDialect } from "../db/kysely";
 import { edition } from "../edition";
 import type { Env } from "../env";
 import { trustedOrigin } from "../lan";
+import { hitKept } from "../services/ratelimit";
+
+/** A rule with at most this many requests in its window is a security limit (sign-in, password change, sign-in
+ *  links): its count is kept in `_meta`. A rule with more is the general limit of every auth request: it stays in memory. */
+const KEPT_RULE_MAX = 30;
+const MEMORY_KEYS = 10_000;
+
+/** Better Auth's rate-limit storage (`rateLimit.customStorage`: one atomic `consume`). The strict rules survive when
+ *  the TenantDO leaves memory, so an attacker cannot reset the sign-in limit with a pause of some seconds. A kept
+ *  count costs a row write for each request that is let through; a refused request writes nothing. */
+export function rateLimitStorage(db: Db) {
+  /** key → [count, start of the window in ms], for the general rule. */
+  const memory = new Map<string, [number, number]>();
+  return {
+    consume: async (key: string, rule: { window: number; max: number }): Promise<{ allowed: boolean; retryAfter: number | null }> => {
+      if (rule.max <= KEPT_RULE_MAX) {
+        const wait = hitKept(db, `auth:${key}`, rule.max, rule.window);
+        return wait === null ? { allowed: true, retryAfter: null } : { allowed: false, retryAfter: Math.max(1, Math.ceil(wait)) };
+      }
+      const now = Date.now();
+      let [count, start] = memory.get(key) ?? [0, now];
+      if (now - start >= rule.window * 1000) [count, start] = [0, now];
+      memory.delete(key);
+      if (count >= rule.max) {
+        memory.set(key, [count, start]);
+        return { allowed: false, retryAfter: Math.max(1, Math.ceil((start + rule.window * 1000 - now) / 1000)) };
+      }
+      memory.set(key, [count + 1, start]);
+      while (memory.size > MEMORY_KEYS) memory.delete(memory.keys().next().value!);
+      return { allowed: true, retryAfter: null };
+    },
+  };
+}
 
 export interface AuthDeps {
   db: Db;
@@ -54,10 +87,11 @@ export function makeAuth({ db, env, origin, secret }: AuthDeps) {
       },
     },
     session: { expiresIn: 60 * 60 * 24 * 30, updateAge: 60 * 60 * 24 },
-    // In memory per TenantDO: every request of a customer goes through its one object.
+    // Every request of a customer goes through its one object. The strict rules are kept in `_meta`, the general rule
+    // in memory (`rateLimitStorage`).
     rateLimit: {
       enabled: true,
-      storage: "memory",
+      customStorage: rateLimitStorage(db),
       customRules: { "/sign-in/*": { window: 60, max: 10 }, "/sign-up/*": { window: 60, max: 5 } },
     },
     advanced: {

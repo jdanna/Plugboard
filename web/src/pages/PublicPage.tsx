@@ -1,5 +1,5 @@
-/** A public link (`/p/:token`): one board view, pane or notebook for anyone with the link, read-only and live (refetched
- *  every few seconds; there's no live feed without an account), or a board's form (PublicForm). Every call goes through the link (lib/api.ts
+/** A public link (`/p/:token`): one board view, pane or notebook for anyone with the link, read-only and live (polled while
+ *  the page is visible, lib/publicPoll.ts; there's no live feed without an account), or a board's form (PublicForm). Every call goes through the link (lib/api.ts
  *  `setPublicLink`), whose server routes answer only within what the page shows. The usual views, widgets and notebook
  *  editor render it, as a workspace viewer would see them. */
 import { LockClosedIcon, MagnifyingGlassIcon } from "@radix-ui/react-icons";
@@ -15,6 +15,7 @@ import { useWorkspace, WorkspaceContext } from "../layout/workspace";
 import { api, ApiError, apiUrl, needsGrant, publicPicture, setPublicLink } from "../lib/api";
 import { useBoard, useDebounced, useMembers, useMeta, useNotebook, usePane, useRows } from "../lib/hooks";
 import { useFileViewing } from "../lib/files";
+import { publicRefetchInterval } from "../lib/publicPoll";
 import { lazyNamed, useOpenedOnce } from "../lib/lazy";
 import type { ViewConfig, Workspace } from "../lib/types";
 import { colorStyle } from "../lib/util";
@@ -33,7 +34,6 @@ interface PublicInfo {
   board_id?: string | null; view_id?: string | null; pane_id?: string | null; notebook_id?: string | null;
 }
 
-const LIVE_MS = 10_000;
 const accessKey = (token: string) => `plugboard:public:${token}`;
 const readAccess = (token: string) => { try { return sessionStorage.getItem(accessKey(token)); } catch { return null; } };
 const noop = () => {};
@@ -45,7 +45,8 @@ export function PublicPage() {
   // Before any query of this render runs, so none reaches the signed-in API.
   setPublicLink({ token, access });
   useEffect(() => {
-    qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, refetchInterval: LIVE_MS, refetchOnWindowFocus: true } });
+    qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, refetchInterval: publicRefetchInterval, refetchIntervalInBackground: false,
+      refetchOnWindowFocus: true } });
   }, [qc]);
   const info = useQuery({ queryKey: ["public", token, access], queryFn: () => api.get<PublicInfo>(""), retry: false });
   const meta = useMeta();

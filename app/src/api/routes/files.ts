@@ -7,7 +7,7 @@ import { typeClass } from "../../fields/base";
 import type { Field, StoredFile } from "../../models";
 import { requireBoard, requireWorkspace } from "../../services/access";
 import type { Actor } from "../../services/actor";
-import { Conflict, Invalid, NotFound } from "../../services/errors";
+import { Conflict, HttpError, Invalid, NotFound } from "../../services/errors";
 import { canReadFile, checkUploadSize, maxUploadBytes, serializeFile, serveFile, servePreview, storeUpload } from "../../services/files";
 import { Uuid } from "../../services/layouts";
 import { isUuid } from "../../services/refs";
@@ -19,17 +19,27 @@ import { RequestInvalid, query, uuidParam } from "../validate";
 
 export const router = new Hono<HonoEnv>();
 
+const FORM_OVERHEAD_BYTES = 1024 * 1024;
+
+/** The body length a request declares: a whole number of bytes, or null when the header is missing or is no number. */
+export function declaredLength(header: string | null | undefined): number | null {
+  if (header === null || header === undefined || !/^\d{1,15}$/.test(header.trim())) return null;
+  return Number(header.trim());
+}
+
 /** Python's `bool` query parameter. */
 export const Flag = z.enum(["true", "false", "1", "0", "yes", "no", "on", "off", "True", "False"]).optional()
   .transform((v) => v !== undefined && ["true", "1", "yes", "on", "True"].includes(v));
 
 /** A multipart form with one file (FastAPI's `UploadFile`): the form, and its `file`. Refuses a body over the upload
- *  limit before reading it. */
+ *  limit before reading it: the whole form is read into memory, so the declared length is the only early check. A
+ *  request that does not declare its length is refused (411). */
 export async function uploadForm(c: Context<HonoEnv>, name = "file"): Promise<{ form: FormData; file: File }> {
   const ctx = c.get("ctx");
+  const length = declaredLength(c.req.header("content-length"));
+  if (length === null) throw new HttpError(411, "Send the Content-Length of the upload");
   // The form's other parts and its boundaries are small; a megabyte covers them.
-  const length = Number(c.req.header("content-length") ?? "0");
-  if (length > maxUploadBytes(ctx) + 1024 * 1024) checkUploadSize(ctx, length);
+  if (length > maxUploadBytes(ctx) + FORM_OVERHEAD_BYTES) checkUploadSize(ctx, length);
   let form: FormData;
   try {
     form = await c.req.raw.formData();
@@ -115,12 +125,14 @@ router.put("/files/:file_id/preview", async (c) => {
   requireWorkspace(ctx, f.workspace_id, act, "member");
   if (f.preview !== "client") throw new Conflict("This file's preview isn't waiting for a drawing");
   if (!/^image\/(png|jpeg|webp)$/.test(c.req.header("content-type") ?? "")) throw new Invalid("Send a PNG, JPEG or WebP picture");
-  const length = Number(c.req.header("content-length") ?? NaN);
-  if (!(length > 0)) throw new Invalid("Send the picture's length");
+  const length = declaredLength(c.req.header("content-length"));
+  if (length === null || length === 0) throw new Invalid("Send the picture's length");
   if (length > BROWSER_PREVIEW_MAX) return c.json({ detail: "That picture is too large" }, 413);
-  const body = await c.req.arrayBuffer();
-  if (body.byteLength > BROWSER_PREVIEW_MAX) return c.json({ detail: "That picture is too large" }, 413);
-  if (!(await saveBrowserPreview(ctx, f, new Blob([body]).stream()))) throw new Conflict("This file's preview isn't waiting for a drawing");
+  // The body is not read into memory here: it goes to the Images binding as a stream. Its length is the declared one
+  // (the runtime ends a body at its Content-Length), which was checked above.
+  const stream = c.req.raw.body;
+  if (!stream) throw new Invalid("Send a PNG, JPEG or WebP picture");
+  if (!(await saveBrowserPreview(ctx, f, stream))) throw new Conflict("This file's preview isn't waiting for a drawing");
   return c.body(null, 204);
 });
 

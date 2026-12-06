@@ -3,7 +3,8 @@
  *  forwards and links of G backwards, so both sides always agree without duplicated storage. */
 import { ids, nowIso, uuid } from "../db/sql";
 import type { Board, Field, Row, RowLink } from "../models";
-import { boardScope, getBoard } from "../services/access";
+import { type RowGate, boardScope, getBoard, requireBoard, rowGate } from "../services/access";
+import { trusted } from "../services/actor";
 import type { DataGraph } from "../services/graph";
 import { isUuid } from "../services/refs";
 import { freeName } from "../services/validation";
@@ -50,6 +51,16 @@ export class ConnectionField extends FieldType {
     const target = isUuid(String(cfg.target_board_id)) ? c.ctx.db.get<Board>("board", String(cfg.target_board_id)) : undefined;
     if (!target || target.deleted_at || target.workspace_id !== c.board.workspace_id) throw new FieldConfigError("Target board not found in this workspace");
     if (target.kind !== "board") throw new FieldConfigError("Connections must point at a top-level board");
+    // A person (or an API key) connects only to a board they can see: the column shows that board's rows and columns.
+    // A change to a column that exists does not ask again, unless it adds the mirror column to the target board.
+    const adds = !c.existing || (Boolean(cfg.two_way) && !(c.existing.config ?? {}).inverse_field_id);
+    if (c.actor && !trusted(c.actor) && c.actor.user_id && adds) {
+      try {
+        requireBoard(c.ctx, target.id, c.actor);
+      } catch {
+        throw new FieldConfigError("Target board not found in this workspace");
+      }
+    }
     // Links show the other board's rows, so both sides must be visible to the same people.
     if (boardScope(c.ctx, target) !== boardScope(c.ctx, c.board)) {
       throw new FieldConfigError("Connected boards must be visible to the same people (both shared, or both private to you)");
@@ -172,7 +183,42 @@ export class ConnectionField extends FieldType {
     return ((value as { title: string }[]) ?? []).map((v) => v.title.toLowerCase()).join(", ");
   }
 
+  /** Which rows of the target board the writer may link, for a person, an API key, a form or a hook (they act as a
+   *  person). null: every row (the system, an automation, a writer that is no account). A writer who cannot see the board
+   *  gets a gate that allows no row. */
+  private writerGate(w: WriteContext): Pick<RowGate, "allows"> | null {
+    if (!w.actor || trusted(w.actor) || !w.actor.user_id) return null;
+    const target = getBoard(w.ctx, this.targetBoardId);
+    if (!target) return null; // no board: no row is found below
+    try {
+      requireBoard(w.ctx, target.id, w.actor);
+    } catch {
+      return { allows: () => new Set<string>() };
+    }
+    return rowGate(w.ctx, target, w.actor);
+  }
+
+  /** Rows of the target board by title, only those `gate` allows: lowered title → row id (the first one). */
+  private allowedByTitle(titles: string[], w: WriteContext, gate: Pick<RowGate, "allows">): Map<string, string> {
+    const prim = w.graph.primaryField(this.targetBoardId);
+    const out = new Map<string, string>();
+    if (!prim) return out;
+    const rows = w.ctx.db.all<Row>("row",
+      `SELECT * FROM "row" WHERE board_id = ? AND deleted_at IS NULL
+         AND lower(json_extract(data, '$."' || ? || '"')) IN (SELECT value FROM json_each(?)) ORDER BY rowid`,
+      this.targetBoardId, prim.id, ids(titles.map((t) => t.toLowerCase())));
+    const ok = gate.allows(w.ctx, rows);
+    for (const r of rows) {
+      const k = String((r.data ?? {})[prim.id] ?? "").toLowerCase();
+      if (ok.has(r.id) && !out.has(k)) out.set(k, r.id);
+    }
+    return out;
+  }
+
+  /** The row ids that `raw` names (ids or titles). A row that the writer may not see is "not found", like a row that
+   *  does not exist: the answer does not tell them apart. */
   resolveTargets(raw: unknown, w: WriteContext): string[] {
+    const gate = this.writerGate(w);
     const items = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(",") : [raw];
     const ordered: { id?: string; title?: string }[] = [];
     for (let item of items) {
@@ -184,13 +230,14 @@ export class ConnectionField extends FieldType {
     const titles = ordered.filter((x) => x.title !== undefined).map((x) => x.title!);
     let found = new Map<string, string>();
     if (titles.length) {
-      found = w.graph.findRowsByTitle(this.targetBoardId, titles);
+      found = gate ? this.allowedByTitle(titles, w, gate) : w.graph.findRowsByTitle(this.targetBoardId, titles);
       const missing = titles.filter((t) => !found.has(t.toLowerCase()));
       if (missing.length) throw new FieldValueError(`No row titled ${missing.map((m) => `'${m}'`).join(", ")} in the connected board`);
     }
     let list = ordered.map((x) => (x.title !== undefined ? found.get(x.title.toLowerCase())! : x.id!));
     if (list.length) {
-      const valid = w.graph.existingRowIds(this.targetBoardId, list);
+      let valid = w.graph.existingRowIds(this.targetBoardId, list);
+      if (gate && valid.size) valid = gate.allows(w.ctx, [...valid].map((i) => w.graph.rows.get(i)).filter((r): r is Row => Boolean(r)));
       const bad = list.filter((i) => !valid.has(i));
       if (bad.length) throw new FieldValueError(`Row(s) not found on the connected board: ${bad.join(", ")}`);
     }
@@ -210,7 +257,19 @@ export class ConnectionField extends FieldType {
       const add = this.resolveTargets(r.add ?? [], w);
       const remove = new Set(this.resolveTargets(r.remove ?? [], w));
       wanted = [...current.filter((i) => !remove.has(i)), ...add.filter((i) => !current.includes(i))];
-    } else if (wanted === null) wanted = this.resolveTargets(raw, w);
+    } else {
+      if (wanted === null) wanted = this.resolveTargets(raw, w);
+      // A writer who sees only some rows of the target board replaces only the links they can see: the others stay.
+      const gate = current.length ? this.writerGate(w) : null;
+      if (gate) {
+        const seen = gate.allows(w.ctx, graph.linkedRows(this.field, row));
+        const hidden = current.filter((i) => !seen.has(i));
+        if (hidden.length) {
+          wanted = [...hidden, ...wanted.filter((i) => !hidden.includes(i))];
+          if (!(this.config.multiple ?? true)) wanted = wanted.slice(-1);
+        }
+      }
+    }
     const added = wanted!.filter((i) => !current.includes(i));
     const removed = current.filter((i) => !wanted!.includes(i));
     if (!added.length && !removed.length) return null;

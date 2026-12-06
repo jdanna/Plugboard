@@ -43,7 +43,9 @@ function Cell({ field, row, mode, edits }: { field: Field; row: Row; mode: "grid
       const targets = mode === "grid" && !writeAs ? bulkTargets(selection, row, field) : [];
       if (targets.length > 1) return edits.bulkSet(targets, field, v, display);
       const { field: to, value: as } = target!;
-      return edits.update({ rowId: row.id, values: { [to.id]: as(v) }, optimistic: display === undefined ? undefined : { [to.id]: as(display) } });
+      // `useUpdateRow` shows the failure and puts the cell back; editors call this bare, so the promise must not reject.
+      return edits.update({ rowId: row.id, values: { [to.id]: as(v) }, optimistic: display === undefined ? undefined : { [to.id]: as(display) } })
+        .catch(() => undefined);
     }} />;
 }
 

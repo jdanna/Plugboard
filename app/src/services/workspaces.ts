@@ -6,13 +6,15 @@ import { actor } from "./actor";
 import { BoardService } from "./boards";
 import { Conflict, Invalid, NotFound } from "./errors";
 import { enqueue } from "./events";
-import { ROLES, ensureUserSetting, setSuperadmin } from "./instance";
+import { ROLES, ensureUserSetting, setSuperadmin, superadminIds } from "./instance";
 import { addMembership, getMembership } from "./memberships";
 
 /** The job that builds the "Startup Templates" workspace for the first account (app/starter.py). */
 export const STARTER_JOB = "starter_templates";
 
-/** Runs once per account: the first user gets a fresh workspace and runs the installation. Later accounts come from
+/** Runs once per account: the first user gets a fresh workspace and runs the installation. "First" means that the
+ *  installation has no workspace and no superadmin: when the last workspace was deleted, an ordinary account does not
+ *  become a superadmin. Later accounts come from
  *  administrators with their memberships (invites, Settings → Users), so nothing changes for them; one made without a
  *  workspace stays out until an admin adds it. Afterwards it does nothing, so people who leave every workspace stay out. True when it changed something. The TenantDO runs one
  *  request at a time, so two first requests can't both create a workspace. */
@@ -27,7 +29,8 @@ export function ensureMembership(ctx: Ctx, user: Pick<User, "id" | "name">, opts
 function placeNewUser(ctx: Ctx, user: Pick<User, "id" | "name">, workspaceName?: string): void {
   if (Number(ctx.db.value("SELECT count(*) FROM workspace_member WHERE user_id = ?", user.id))) return;
   const oldest = ctx.db.one<Workspace>("workspace", "SELECT * FROM workspace ORDER BY created_at LIMIT 1");
-  if (!oldest) {
+  // A superadmin exists (deactivated ones count too): the installation has an owner, who makes the next workspace.
+  if (!oldest && superadminIds(ctx).size === 0) {
     const ws = insertWorkspace(ctx, workspaceName?.trim() || "Plugboard", user.id);
     addMembership(ctx, ws, user.id, "admin");
     setSuperadmin(ctx, user.id, true); // the first account runs the installation

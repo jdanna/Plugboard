@@ -169,7 +169,7 @@ registerJob(SNAPSHOT_JOB, async (ctx, payload) => {
   } else {
     patchRun(ctx, id, { status: "done", progress: null, finished_at: nowIso(), result });
   }
-});
+}, { restartable: true });
 
 // The nightly snapshot: queued once a day from the time the settings give. The pass says when it is next due, so the
 // server does not wake to look.

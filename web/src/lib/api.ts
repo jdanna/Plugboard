@@ -32,7 +32,8 @@ export async function fetchBytes(path: string, init: RequestInit = {}): Promise<
   const res = await fetch(apiUrl(path), publicLink
     ? { ...init, credentials: "omit", headers: { ...init.headers, ...(publicLink.access ? { "X-Public-Access": publicLink.access } : {}) } }
     : { ...init, credentials: "same-origin" });
-  if (!res.ok) throw new ApiError(res.status, res.statusText);
+  noteResponse(res);
+  if (!res.ok) throw new ApiError(res.status, res.statusText || `HTTP ${res.status}`);
   return res;
 }
 
@@ -68,8 +69,15 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   return data as T;
 }
 
+/** The message of a failed answer: the server's `detail`, else the status text, else the status. HTTP/2 sends no status
+ *  text, and a proxy's error page is not JSON, so without the last fallback the message was empty. */
+export function failureDetail(res: { status: number; statusText: string }, data: unknown): string {
+  const detail = data && typeof data === "object" && "detail" in data ? String((data as any).detail) : "";
+  return detail || res.statusText || `HTTP ${res.status}`;
+}
+
 function failure(res: { status: number; statusText: string }, data: unknown): ApiError {
-  const detail = (data && typeof data === "object" && "detail" in data ? String((data as any).detail) : null) ?? res.statusText;
+  const detail = failureDetail(res, data);
   const fields = (data as any)?.errors?.fields ?? {};
   if (res.status === 503 && (data as any)?.code === "maintenance") noteMaintenance(detail);
   // Not while following a restore: it signs everyone out, and its screen says so when it's done.
@@ -91,6 +99,7 @@ function sendForm<T>(path: string, form: FormData, onProgress: (sent: number) =>
     xhr.open("POST", path.startsWith("/api/") ? path : `/api/v1${path}`);
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
+      noteResponse({ headers: { get: (name: string) => xhr.getResponseHeader(name) } } as unknown as Response);
       const data = xhr.responseText ? safeJson(xhr.responseText) : null;
       if (xhr.status >= 200 && xhr.status < 300) resolve((xhr.status === 204 ? undefined : data) as T);
       else reject(failure(xhr, data));
@@ -105,6 +114,7 @@ export async function download(path: string, body: unknown, fallback: string): P
   const res = await fetch(`/api/v1${path}`, {
     method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
+  noteResponse(res);
   if (!res.ok) throw failure(res, safeJson(await res.text()));
   const header = res.headers.get("content-disposition") ?? "";
   const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
@@ -118,6 +128,7 @@ export async function postStream(path: string, body: unknown, onEvent: (event: u
   const res = await fetch(`/api/v1${path}`, {
     method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
+  noteResponse(res);
   if (!res.ok || !res.body) throw failure(res, safeJson(await res.text()));
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let rest = "";

@@ -22,14 +22,15 @@ import { schemeVars } from "../theme/engine";
 import { PRINT_SCHEME } from "../theme/schemes";
 import type { Widget } from "../widgets/types";
 import { WidgetGrid } from "../widgets/WidgetGrid";
+import { ExportBoundary, useFirst } from "./guard";
 import { boardPages, pageStarts, type Segment } from "./paginate";
-import { pdfDone, usePdfQueue, type PdfJob } from "./request";
+import { pdfDone, usePdfQueue, type QueuedPdf } from "./request";
 import { A4, buildPdf, canvasImage, landscape as turned, LETTER, type Paper, type PdfPage } from "./writer";
 
 // The editor (TipTap) loads only for notebooks.
 const NotebookBody = lazyNamed(() => import("./NotebookBody"), "NotebookBody");
 
-interface Run { job: PdfJob; onProgress: (message: string) => void; onDone: (error?: unknown) => void }
+interface Run { job: QueuedPdf; onProgress: (message: string) => void; onDone: (error?: unknown) => void }
 
 const MARGIN = 36; // points: half an inch
 const PT_PER_PX = 0.75;
@@ -58,16 +59,24 @@ export function PdfHost() {
   const [job] = usePdfQueue();
   const toast = useToast();
   const [progress, setProgress] = useState("");
+  // The key of the last run that ended. A run's render error and its capture can both report the end, and each report
+  // would take a job off the queue: only the first one counts.
+  const ended = useRef<number | null>(null);
   if (!job) return null;
   const Kind = KINDS[job.kind];
   const done = (e?: unknown) => {
+    if (ended.current === job.key) return;
+    ended.current = job.key;
     if (e) toast.error(`Couldn't export ${job.name} as a PDF`, e);
     setProgress("");
     pdfDone();
   };
+  const onProgress = (message: string) => { if (ended.current !== job.key) setProgress(message); };
   return (
     <>
-      <Kind key={job.key} job={job} onProgress={setProgress} onDone={done} />
+      <ExportBoundary key={job.key} onError={done}>
+        <Kind job={job} onProgress={onProgress} onDone={done} />
+      </ExportBoundary>
       <div className="pdf-progress" role="status"><Spinner /> Exporting {job.name}{progress ? ` · ${progress}` : "…"}</div>
     </>
   );
@@ -129,13 +138,15 @@ interface BoardLayout { pages: Segment[][]; cols: number[] }
 
 function BoardPdf(run: Run) {
   const { job } = run;
+  // One entry per run, read once: the page layout holds row indexes into this table, so nothing may refetch it meanwhile.
   const table = useQuery({
-    queryKey: ["export-table", job.id, job.selection ?? {}],
+    queryKey: ["export-table", job.id, job.key],
     queryFn: () => api.post<ExportTable>(`/boards/${job.id}/export`, { format: "table", ...selectionBody(job.selection ?? {}) }),
-    retry: false, staleTime: 0,
+    retry: false, staleTime: Infinity, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
   useEffect(() => { if (table.error) run.onDone(table.error); }, [table.error]); // eslint-disable-line react-hooks/exhaustive-deps
-  const t = table.data;
+  // The table as first loaded, even if something invalidates the query (a live update resets every query).
+  const t = useFirst(table.data);
   const groupAt = t ? t.columns.findIndex((c) => c.id === GROUP_COLUMN) : -1;
   const columns = t ? t.columns.filter((c) => c.id !== GROUP_COLUMN) : [];
   const sheet = useMemo(() => sheetFor(columns.length > PORTRAIT_COLUMNS), [columns.length]);

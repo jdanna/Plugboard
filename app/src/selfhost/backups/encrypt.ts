@@ -164,16 +164,39 @@ export function encryptedStore(base: WritableStore, passphrase: string): Writabl
       const up = await base.upload(key, contentType);
       let chunks = 0;
       let ended = false;
+      // The sealed object is the header and then the sealed chunks, so the sealed bytes of the first part are HEADER
+      // longer than those of the next parts. Some storage (Cloudflare R2) wants every part but the last to have one
+      // size. So the bytes are cut again: each part sent to the storage is `size` long (the sealed length of the
+      // caller's first part), and what is left over goes in front of the next part. The last part is shorter. The
+      // bytes of the object and their order do not change.
+      let size = 0;
+      let calls = 0;
+      let held: Uint8Array = new Uint8Array(0);
       return {
         async part(data) {
           // Only the last part may end inside a chunk: the chunks of an object are all CHUNK long but the last.
           if (ended) throw new Error("A part after a short one: parts must be whole chunks");
           if (data.length % CHUNK) ended = true;
           const sealed = await sealChunks(k, data, chunks);
-          await up.part(chunks ? sealed : join(head, sealed));
           chunks += Math.ceil(data.length / CHUNK);
+          calls += 1;
+          if (calls === 1) {
+            // Nothing is sent yet: when no part follows, `finish` sends the whole object as one part of any size.
+            size = sealed.length;
+            held = join(head, sealed);
+            return;
+          }
+          held = join(held, sealed);
+          while (size > 0 && held.length >= size) {
+            await up.part(held.subarray(0, size));
+            held = held.slice(size);
+          }
         },
-        finish: () => up.finish(),
+        async finish() {
+          if (held.length) await up.part(held);
+          held = new Uint8Array(0);
+          await up.finish();
+        },
         abort: () => up.abort(),
       };
     },

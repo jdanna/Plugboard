@@ -1,12 +1,14 @@
 /** The automation and webhook jobs (worker.py `handle_run_automations`, `handle_run_schedule`,
  *  `handle_fan_out_webhooks`, `handle_deliver_webhook`, `schedules_pass`). Importing this module registers them. */
 import type { Ctx } from "../ctx";
+import { edition } from "../edition";
 import { Defer, type JobRow, keepPayload, othersWaiting, registerJob, registerPass } from "../jobs";
 import type { Automation, Board } from "../models";
 import { actor } from "../services/actor";
+import { automationRunAllowed } from "../services/entitlements";
 import { AUTOMATION_SCHEDULED, type DomainEvent, eventFromDict } from "../services/events";
 import { deliver, fanOut } from "../services/webhooks";
-import { matchingAutomations, runAutomation } from "./engine";
+import { RUN_LIMIT_TEXT, TOO_MANY_RUNS, cascadeTurn, matchingAutomations, recordSkip, runAutomation } from "./engine";
 import * as schedule from "./schedule";
 
 /** The schedules pass runs when a firing is due (`schedule.nextDue`); after a failed run it tries again this many
@@ -21,42 +23,70 @@ export const SLICE_ROWS = 25, SLICE_MAX_ROWS = 200;
 /** Each automation commits on its own; a retry skips those already recorded for this event.
  *
  *  Automations for one row run one job at a time and in event order: the runner runs one job at a time, and doesn't
- *  claim a job while an earlier one for the same row is unfinished (src/jobs.ts), so no lock or deferral is needed here. */
+ *  claim a job while an earlier one for the same row is unfinished (src/jobs.ts), so no lock or deferral is needed here.
+ *
+ *  `payload.root`: the root event, when an automation's step made this event (engine.ts `runAutomation` sets it). The
+ *  runs of such an event count towards MAX_RUNS_PER_EVENT. */
 export async function handleRunAutomations(ctx: Ctx, payload: Record<string, any>): Promise<void> {
   const event = eventFromDict(payload.event);
   if (event.row_id === null) return;
+  const root = typeof payload.root === "string" && payload.root ? payload.root : event.id;
   const automations = matchingAutomations(ctx, event).map((a) => a.id);
   const ran = new Set(ctx.db.whereIn<{ automation_id: string }>("automation_run", "automation_id", automations, "AND event_id = ?", event.id).map((r) => r.automation_id));
   for (const aid of automations) {
     if (ran.has(aid)) continue;
-    const run = await runAutomation(ctx, aid, event);
+    if (root !== event.id) {
+      const turn = cascadeTurn(ctx, root);
+      if (turn === "stop") recordSkip(ctx, aid, event, TOO_MANY_RUNS);
+      if (turn !== "run") continue;
+    }
+    const run = await runAutomation(ctx, aid, event, { root });
     console.log(`automation ${aid} on ${event.type} -> ${run.status}`);
   }
 }
 
+/** One skipped run for the whole firing when the plan's monthly runs are used up (not one for each item). */
+async function skipFiring(ctx: Ctx, aid: string, at: string): Promise<void> {
+  recordSkip(ctx, aid, { id: await schedule.firingId(aid, at, "limit"), type: AUTOMATION_SCHEDULED, row_id: null }, RUN_LIMIT_TEXT);
+  edition.onRunLimit?.(ctx);
+}
+
 /** A scheduled firing: the automation on each item matching its conditions, one at a time. The items are fixed when it
- *  starts (`payload.rows`); it works through them in slices, giving way to other jobs between them, and saves what's left
- *  before it does. A retry skips items whose run is recorded (event ids are per firing and item). */
+ *  starts (`payload.rows`, written once); it works through them in slices, giving way to other jobs between them. Its
+ *  place in the list is a small `_meta` value (`schedule.cursorOf`), written before each item: the list is not written
+ *  again. A retry also skips items whose run is recorded (event ids are per firing and item). */
 export async function handleRunSchedule(ctx: Ctx, jobPayload: Record<string, any>, job: JobRow): Promise<void> {
   const payload = { ...jobPayload };
   const aid: string = payload.automation_id;
   if (!("rows" in payload)) {
+    // The allowance is checked once before the firing reads the board: past it, the firing does nothing.
+    if (!automationRunAllowed(ctx)) return skipFiring(ctx, aid, payload.at);
     const rows = schedule.matchingRows(ctx, aid);
     if (rows === null) return;
     payload.rows = rows;
     keepPayload(ctx, job, payload);
   }
-  const todo: string[] = [...payload.rows];
+  await work(ctx, job, payload);
+  // Done (also when the firing stopped early): the place in the list is not needed again. A Defer or an error keeps it.
+  schedule.dropCursor(ctx, job.id);
+}
+
+async function work(ctx: Ctx, job: JobRow, payload: Record<string, any>): Promise<void> {
+  const aid: string = payload.automation_id;
+  const rows: string[] = payload.rows;
+  let next = schedule.cursorOf(ctx, job.id);
   let tried = 0;
   const started = Date.now();
-  while (todo.length) {
+  while (next < rows.length) {
     const spent = (Date.now() - started) / 1000;
     // Each slice gets through one item at least, so a firing always moves on.
     if (tried && (spent > SLICE_MAX || tried >= SLICE_MAX_ROWS || ((spent > SLICE || tried % SLICE_ROWS === 0) && othersWaiting(ctx, job.id)))) {
-      keepPayload(ctx, job, { ...payload, rows: todo });
+      schedule.keepCursor(ctx, job.id, next);
       throw new Defer(0.5, { reason: "giving way to other jobs" });
     }
-    const rowId = todo.shift()!;
+    // The allowance can run out during the firing: one skipped run for the rest of it.
+    if (!automationRunAllowed(ctx)) return skipFiring(ctx, aid, payload.at);
+    const rowId = rows[next++];
     tried++;
     const a = ctx.db.get<Automation>("automation", aid);
     const board = a ? ctx.db.get<Board>("board", a.board_id) : undefined;
@@ -69,8 +99,8 @@ export async function handleRunSchedule(ctx: Ctx, jobPayload: Record<string, any
       occurred_at: new Date().toISOString(),
     };
     if (ctx.db.value("SELECT id FROM automation_run WHERE automation_id = ? AND event_id = ?", aid, event.id) !== undefined) continue;
-    // What's left is saved first: if this item's run dies with the alarm, the retry starts after it (its run is recorded).
-    keepPayload(ctx, job, { ...payload, rows: todo });
+    // The place is saved first: if this item's run dies with the alarm, the retry starts after it (its run is recorded).
+    schedule.keepCursor(ctx, job.id, next);
     await runAutomation(ctx, aid, event);
   }
 }

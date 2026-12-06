@@ -208,6 +208,13 @@ export class Paddle extends Provider {
     if (r.status >= 400) {
       if (r.status === 429) throw new IntegrationError("Paddle is busy (rate limit); try again in a minute");
       if ((r.status === 401 || r.status === 403) && path === "/") throw new IntegrationError("Paddle refused the API key");
+      // 401, or 403 on a read: the key was revoked or lost the permission to read. The connection then needs a new key,
+      // and its syncs stop. A 403 on a write can be a limit of that one change.
+      if (r.status === 401 || (r.status === 403 && method.toUpperCase() === "GET")) {
+        const message = `Paddle refused the API key (${errorOf(r)})`;
+        await api.refused(`${message}: enter a new one in Settings → Integrations`);
+        throw new IntegrationError(message);
+      }
       throw new IntegrationError(`Paddle: ${errorOf(r)}`);
     }
     try {

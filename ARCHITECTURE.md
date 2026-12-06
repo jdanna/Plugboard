@@ -104,7 +104,7 @@ environment. An unset or empty variable is left out.
 |---|---|---|
 | `PUBLIC_URL` | app | The address people use: links in email, sign-in, the allowed origin |
 | `TRUSTED_ORIGINS` | app | More origins that may sign in and call the API |
-| `SECRETS_KEY` | app | A key that seals integration credentials (see [Integrations](#integrations)) |
+| `SECRETS_KEY` | app | A spare key that can open sealed credentials. The server seals with its own secret (see [Integrations](#integrations)) |
 | `SETUP_TOKEN` | app | Lets `scripts/create-owner.sh` make the first account |
 | `MAIL_FROM`, `SMTP_RELAY_URL`, `SMTP_HOST`, `MAILER_TOKEN` | app | Email through the `mailer` container |
 | `SMTP_*`, `MAILER_TOKEN` | mailer | The SMTP server and the token the app must send |
@@ -446,8 +446,9 @@ Providers, one folder each:
 | `ssh/` | SSH servers | A step that runs commands (password or key; each host key pinned). |
 
 - **Sealing.** Credentials and tokens are sealed under keys derived with HKDF from the server's own secret, then from
-  `SECRETS_KEY`. The first key seals and every key opens, so a new key can go in front. Sealing is async, so it stays
-  out of `ctx.db.tx`.
+  `SECRETS_KEY`. The first key seals and every key opens. The server's own secret (`_meta.secret`) always exists and
+  is always first, so `SECRETS_KEY` never seals. A snapshot holds `_meta.secret`: without a passphrase, it holds the
+  key next to the sealed values. Sealing is async, so it stays out of `ctx.db.tx`.
 - **OAuth.** Sign-ins return to the SPA at `/integrations/callback`, which completes them through
   `POST /api/v1/integrations/oauth/complete`. A connection uses its own OAuth app, or the server's
   (`QUICKBOOKS_*`, `DROPBOX_*`, `GDRIVE_*`).

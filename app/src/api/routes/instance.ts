@@ -14,7 +14,7 @@ import type { Invite, User, Workspace, WorkspaceMember } from "../../models";
 import * as accounts from "../../services/accounts";
 import * as authAdmin from "../../services/authAdmin";
 import { Invalid, NotFound } from "../../services/errors";
-import { ROLES, getSettingsDict, requireSuperadmin, setSuperadmin, superadminIds, updateSettings } from "../../services/instance";
+import { ROLES, cleanDisplayName, getSettingsDict, requireSuperadmin, setSuperadmin, superadminIds, updateSettings } from "../../services/instance";
 import * as mail from "../../services/mail";
 import { addMembership, forgetMemberships, getMembership } from "../../services/memberships";
 import * as passwordResets from "../../services/passwordResets";
@@ -35,10 +35,10 @@ const InstanceSettingsPatch = z.object({
   retention: z.record(z.string(), z.record(z.string(), z.number().int().nullable())).nullable().optional(),
 });
 const TestEmailIn = z.object({ to: z.string().nullable().optional() });
-const InstanceInviteIn = z.object({ email: z.string(), workspace_id: Uuid, role: Role.default("member"), no_access: z.boolean().default(false) });
+const InstanceInviteIn = z.object({ email: z.string().max(320), workspace_id: Uuid, role: Role.default("member"), no_access: z.boolean().default(false) });
 const MembershipIn = z.object({ role: Role, no_access: z.boolean().default(false) });
 const NewUserIn = z.object({
-  name: z.string(), email: z.string(), password: z.string(), workspace_id: Uuid.nullable().optional(),
+  name: z.string().max(1000), email: z.string().max(320), password: z.string().max(1000), workspace_id: Uuid.nullable().optional(),
   role: Role.default("member"), no_access: z.boolean().default(false),
 });
 const PasswordIn = z.object({ password: z.string() });
@@ -135,7 +135,7 @@ router.post("/instance/users", async (c) => {
   const ws = b.workspace_id ? ctx.db.get<Workspace>("workspace", b.workspace_id) : undefined;
   if (b.workspace_id && !ws) throw new NotFound("Workspace not found");
   if (ws) checkSeat(ctx, "\u0000new"); // before the account exists, so a full plan leaves none behind
-  const created = await authAdmin.createUser(ctx, b.name, b.email, b.password);
+  const created = await authAdmin.createUser(ctx, cleanDisplayName(b.name), b.email, b.password);
   if (ws) ctx.db.tx(() => addMembership(ctx, ws, created.id, b.role, b.no_access));
   return c.json({ id: created.id, email: created.email, name: created.name }, 201);
 });

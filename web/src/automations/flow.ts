@@ -2,7 +2,7 @@
  *  own (`app/src/automations/engine.ts`). Places in it are addresses, the same as the run log's step ids: `[i]` is
  *  step i of the automation's list, `[i, p]` path p of the branch at i (p = its number of paths: Otherwise), `[i, p, j]`
  *  step j on that path, and so on. Odd lengths name steps, even ones paths. */
-import type { Filter } from "../lib/types";
+import type { Filter, Meta } from "../lib/types";
 
 export type Step = { type: string; [k: string]: any };
 export type BranchPath = { name?: string; conditions?: Filter[]; actions?: Step[] };
@@ -105,3 +105,23 @@ export function afterRemoving(gone: Addr): Addr | null {
   if (last > 0) return [...gone.slice(0, -1), last - 1];
   return gone.length > 1 ? gone.slice(0, -1) : null;
 }
+
+/** Nodes missing a required setting, in the order a reader meets them: `key` as FlowCanvas marks nodes ("trigger", or
+ *  the step's address key), `at` to select it. No trigger chosen is an issue of the trigger. */
+export function flowIssues(meta: Pick<Meta, "triggers" | "actions"> | undefined, trigger: Step, steps: Step[]): { key: string; at: "trigger" | Addr }[] {
+  const out: { key: string; at: "trigger" | Addr }[] = [];
+  const empty = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length);
+  const tm = meta?.triggers.find((t) => t.key === trigger.type);
+  if (!tm || tm.settings.some((s) => s.required && empty(trigger[s.key]))) out.push({ key: "trigger", at: "trigger" });
+  const visit = (list: Step[], lane: Addr) => list.forEach((s, i) => {
+    const at = [...lane, i];
+    if (isBranch(s)) lanesOf(s).forEach((l, p) => visit(l, [...at, p]));
+    else if (meta?.actions.find((a) => a.key === s.type)?.settings.some((x) => x.required && empty(s[x.key]))) out.push({ key: addrKey(at), at });
+  });
+  visit(steps, []);
+  return out;
+}
+
+/** An automation as the editor holds it, to tell whether anything changed since it opened. */
+export interface FlowDraft { name: string; trigger: Step; conditions: Filter[]; steps: Step[] }
+export const draftKey = (d: FlowDraft) => JSON.stringify([d.name.trim(), d.trigger, d.conditions, d.steps]);

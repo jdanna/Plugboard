@@ -20,6 +20,7 @@ import { textareaTabKeys } from "../lib/indent";
 import { entityOf, statusColor } from "../lib/integrations";
 import type { Field, FileRef, RecordOption, RecordValue, Row } from "../lib/types";
 import { COLORS, colorStyle, cx, formatBytes } from "../lib/util";
+import { numberDraft, parseNumber } from "../lib/numbers";
 import { nativeContextMenu } from "../components/ui/menu";
 import { SearchInput } from "../components/ui/SearchInput";
 import { dayValue, fromDateParts, joinRange, splitRange, toDateParts, type DateParts } from "./dates";
@@ -167,44 +168,94 @@ export const PhoneEditor = (p: EditorProps) => <PlainTextEditor {...p} inputMode
 /** A decimal keyboard, right-aligned. */
 export const NumberEditor = (p: EditorProps) => <PlainTextEditor {...p} inputMode="decimal" numeric />;
 
+/** A save to run if the editor unmounts while its draft is open. A table renders only the rows near the viewport, so a row
+ *  scrolled away unmounts its cells, and a live update can move a row to another group. Without this the typed draft was
+ *  lost. Set `current` while a draft is open, and set it to null when the draft is saved or cancelled, so that nothing
+ *  saves twice. */
+function useSaveOnUnmount() {
+  const pending = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    const save = pending.current;
+    pending.current = null;
+    save?.();
+  }, []);
+  return pending;
+}
+
+/** A draft compared with the cell's value: `changed` with the value to save, or an error for text that is not a number. */
+type DraftRead = { changed: false } | { changed: true; value: unknown } | { error: string };
+
 function PlainTextEditor({ field, value, onChange, mode, inputMode, numeric = false }: EditorProps & { inputMode?: "email" | "tel" | "decimal"; numeric?: boolean }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [invalid, setInvalid] = useState<string | null>(null);
   const ref = useRef<HTMLInputElement>(null);
   const display = useRef<HTMLDivElement>(null);
   const refocus = useRef(false);
+  const toast = useToast();
+  const unsaved = useSaveOnUnmount();
   const View = viewFor(field.type);
   const current = value === null || value === undefined ? "" : String(value);
+  // A number opens as the locale writes it ("1,5" in German), without group separators.
+  const initial = numeric ? numberDraft(value) : current;
   useEffect(() => {
     if (editing) {
       const el = ref.current;
       if (!el) return;
       el.focus();
-      if (el.value === current) el.select();
+      if (el.value === initial) el.select();
       else el.setSelectionRange(el.value.length, el.value.length);
     } else if (refocus.current) {
       refocus.current = false;
       display.current?.focus();
     }
-  }, [editing, current]);
-  const start = (initial?: string) => {
-    setDraft(initial ?? current);
+  }, [editing, initial]);
+  const read = (text: string): DraftRead => {
+    if (numeric) {
+      // The server reads every comma as a group separator, so the number is read here, in the browser's locale.
+      const r = parseNumber(text, field.config);
+      if (!r.ok) return { error: r.error };
+      const old = current === "" ? null : Number(value);
+      return r.value === old ? { changed: false } : { changed: true, value: r.value };
+    }
+    const next = text.trim();
+    return next === current ? { changed: false } : { changed: true, value: next === "" ? null : next };
+  };
+  const save = (v: unknown) => void onChange(v).catch(() => undefined); // the cell's writer shows the failure
+  const start = (first?: string) => {
+    setDraft(first ?? initial);
+    setInvalid(null);
     setEditing(true);
   };
+  useLayoutEffect(() => {
+    if (!editing) return;
+    unsaved.current = () => {
+      const r = read(draft);
+      if ("changed" in r && r.changed) save(r.value);
+    };
+  });
   const commit = (keepFocus = false) => {
+    const r = read(draft);
+    if ("error" in r) {
+      // Enter keeps the text to fix; leaving the cell keeps the old value and says why.
+      if (keepFocus) return setInvalid(r.error);
+      toast.error("Not saved", r.error);
+    }
+    unsaved.current = null;
     refocus.current = keepFocus;
     setEditing(false);
-    const next = draft.trim();
-    if (next !== current) onChange(next === "" ? null : next);
+    if ("changed" in r && r.changed) save(r.value);
   };
   if (editing) {
     return (
       <input
         ref={ref}
-        className="cell-input"
+        className={cx("cell-input", invalid && "invalid")}
         value={draft}
         inputMode={inputMode}
-        onChange={(e) => setDraft(e.target.value)}
+        aria-invalid={invalid ? true : undefined}
+        title={invalid ?? undefined}
+        onChange={(e) => { setDraft(e.target.value); setInvalid(null); }}
         onBlur={() => commit(false)}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === "Tab") {
@@ -213,12 +264,13 @@ function PlainTextEditor({ field, value, onChange, mode, inputMode, numeric = fa
           }
           if (e.key === "Escape") {
             e.stopPropagation();
+            unsaved.current = null;
             refocus.current = true;
             setEditing(false);
           }
         }}
         style={numeric ? { textAlign: "right" } : undefined}
-        aria-label={field.name}
+        aria-label={invalid ? `${field.name}: ${invalid}` : field.name}
         {...nativeContextMenu}
       />
     );
@@ -260,6 +312,11 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
   // What the quick editor opened with: only edits made there are saved, not over a change that came in meanwhile.
   const [start, setStart] = useState("");
   const ctx = useBoardCtx();
+  // The quick editor's draft, saved if the cell unmounts while it is open.
+  const unsaved = useSaveOnUnmount();
+  useLayoutEffect(() => {
+    unsaved.current = quick && draft !== start ? () => void onChange(draft || null).catch(() => undefined) : null;
+  });
   const openLarge = (start: string | null = null) => { setFrom(start); setOpen(true); };
   const dialog = <LongTextDialogMount open={open} onOpenChange={setOpen} field={field} row={row} value={from ?? text} canEdit onSave={(v) => onChange(v)} />;
   if (mode === "panel") return <>{text ? <LongTextPanel value={text} canEdit onOpen={() => openLarge()} /> : (
@@ -273,7 +330,8 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
     setQuick(true);
   };
   const closeQuick = () => {
-    if (draft !== start) onChange(draft || null);
+    unsaved.current = null;
+    if (draft !== start) void onChange(draft || null).catch(() => undefined);
     setQuick(false);
   };
   return (
@@ -384,6 +442,12 @@ export function DateEditor({ field, value, onChange, mode }: EditorProps) {
   const loaded = useRef<[DateParts, DateParts]>([blank, blank]);
   // The end inputs show for ranges, and once "End date" asks for one.
   const [adding, setAdding] = useState(false);
+  const same = (x: DateParts, y: DateParts) => x.date === y.date && (!x.date || x.time === y.time);
+  const changed = !same(start, loaded.current[0]) || !same(end, loaded.current[1]);
+  const save = () => void onChange(joinRange(fromDateParts(start), fromDateParts(end))).catch(() => undefined);
+  // The open popover's changes, saved if the cell unmounts before it closes.
+  const unsaved = useSaveOnUnmount();
+  useLayoutEffect(() => { unsaved.current = open && changed ? save : null; });
   const toggle = (o: boolean) => {
     setAdding(false);
     if (o) {
@@ -392,8 +456,8 @@ export function DateEditor({ field, value, onChange, mode }: EditorProps) {
       setStart(loaded.current[0]);
       setEnd(loaded.current[1]);
     } else {
-      const same = (x: DateParts, y: DateParts) => x.date === y.date && (!x.date || x.time === y.time);
-      if (!same(start, loaded.current[0]) || !same(end, loaded.current[1])) onChange(joinRange(fromDateParts(start), fromDateParts(end)));
+      unsaved.current = null;
+      if (changed) save();
     }
     setOpen(o);
   };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { between, crowded, spread } from "./util";
+import { between, crowded, spread, webHref } from "./util";
 
 describe("between", () => {
   it("starts at 1", () => expect(between(undefined, undefined)).toBe(1));
@@ -23,5 +23,21 @@ describe("spread", () => {
     expect(spread(undefined, 5, 3)).toEqual([2, 3, 4]);
     expect(spread(5, undefined, 2)).toEqual([6, 7]);
     expect(spread(undefined, undefined, 3)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("webHref", () => {
+  it("keeps web addresses", () => {
+    expect(webHref("https://example.com/a")).toBe("https://example.com/a");
+    expect(webHref(" HTTP://example.com ")).toBe("HTTP://example.com");
+  });
+  it("drops scripts, data, files and anything else", () => {
+    expect(webHref("javascript:alert(1)")).toBeUndefined();
+    expect(webHref("java\tscript:alert(1)")).toBeUndefined();
+    expect(webHref(" data:text/html,x")).toBeUndefined();
+    expect(webHref("file:///etc/passwd")).toBeUndefined();
+    expect(webHref("//evil.example")).toBeUndefined();
+    expect(webHref(null)).toBeUndefined();
+    expect(webHref(42)).toBeUndefined();
   });
 });

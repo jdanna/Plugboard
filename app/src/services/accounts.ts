@@ -3,7 +3,9 @@
  *  Deactivating keeps everything: memberships, People values, and what acts as the account (public links, forms, inbound
  *  hooks) keep working, while its sessions end and sign-in, cookies and API keys are refused (`api/deps.ts`, Better Auth's
  *  session hook). Deleting removes the account; whatever it owned (`OWNED`) passes to the superadmin deleting it, who
- *  becomes admin of every workspace where something needs them to see or act (`deletionPlan`). Authorship (rows,
+ *  becomes admin of every workspace where something needs them to see or act (`deletionPlan`). The public links and forms
+ *  of a member with restricted access do not pass on: they read as their creator, so the superadmin would show more
+ *  through them than the member could see. They are deleted with the account. Authorship (rows,
  *  comments, history, files) isn't handed over: those columns fall to NULL with the account, and history keeps the name. */
 import { checkSeat } from "./entitlements";
 import type { Ctx } from "../ctx";
@@ -44,6 +46,12 @@ export function setDeactivated(ctx: Ctx, userId: string, on: boolean, opts: { by
 
 type Counts = Map<string, Record<string, number>>;
 
+/** Workspaces where the account has restricted access (`access.isRestricted`: admins never have). */
+function restrictedIn(ctx: Ctx, userId: string): Set<string> {
+  return new Set(ctx.db.raw<{ workspace_id: string }>(
+    "SELECT workspace_id FROM workspace_member WHERE user_id = ? AND restricted = 1 AND role != 'admin'", userId).map((m) => m.workspace_id));
+}
+
 /** Per workspace, how many of each kind of thing the account owns (trashed pages included: restoring needs an owner). */
 function counts(ctx: Ctx, userId: string): Counts {
   const out: Counts = new Map();
@@ -52,9 +60,11 @@ function counts(ctx: Ctx, userId: string): Counts {
     c[key] = (c[key] ?? 0) + Number(n);
     out.set(ws, c);
   };
+  // The links of a restricted member are deleted, not handed over (`deleteUser`).
+  const restricted = restrictedIn(ctx, userId);
   for (const r of ctx.db.raw<{ ws: string; kind: string; n: number }>(
     "SELECT workspace_id AS ws, kind, count(*) AS n FROM public_link WHERE created_by = ? GROUP BY workspace_id, kind", userId)) {
-    add(r.ws, r.kind === "form" ? "forms" : "links", r.n);
+    if (!restricted.has(r.ws)) add(r.ws, r.kind === "form" ? "forms" : "links", r.n);
   }
   for (const [key, table] of [["hooks", "inbound_hook"], ["automations", "automation"]] as const) {
     for (const r of ctx.db.raw<{ ws: string; n: number }>(
@@ -120,6 +130,11 @@ export function deleteUser(ctx: Ctx, userId: string, by: Pick<User, "id" | "name
     `UPDATE board SET computed_version = computed_version + 1
      WHERE workspace_id IN (SELECT workspace_id FROM workspace_member WHERE user_id = ?)
         OR id IN (SELECT board_id FROM "row" WHERE created_by = ? OR updated_by = ?)`, userId, userId, userId);
+  // Before the hand-over: a restricted member's links must not start to read as the superadmin.
+  const restricted = restrictedIn(ctx, userId);
+  if (restricted.size) {
+    ctx.db.run("DELETE FROM public_link WHERE created_by = ? AND workspace_id IN (SELECT value FROM json_each(?))", userId, ids(restricted));
+  }
   for (const table of OWNED) ctx.db.run(`UPDATE ${table} SET created_by = ? WHERE created_by = ?`, by.id, userId);
   ctx.db.run('DELETE FROM "user" WHERE id = ?', userId); // sessions, accounts, memberships, settings, keys… cascade
   ctx.info.clear(); // cached boards and memberships named the account

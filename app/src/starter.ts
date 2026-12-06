@@ -18,6 +18,7 @@
  *  Difference from the original: the artwork pictures carry no lettering (the original drew the name with Pillow's
  *  font; here a PNG is written by hand: a gradient with circles). */
 import { handle } from "./api/app";
+import { sessionCookieValue } from "./api/deps";
 import type { Ctx } from "./ctx";
 import { nowIso } from "./db/sql";
 import { registerJob } from "./jobs";
@@ -46,7 +47,8 @@ function signedIn(ctx: Ctx, userId: string): { caller: Caller; close: () => void
   ctx.db.insert("session", { id: sid, token, userId, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), createdAt: now, updatedAt: now,
     userAgent: "Plugboard starter templates" });
   const base = `${ctx.tenant.origin.replace(/\/+$/, "")}/api/v1`;
-  const cookie = `better-auth.session_token=${token}.starter`;
+  // The API accepts only a signed session cookie (api/deps.ts `userFromCookie`).
+  const cookie = `better-auth.session_token=${sessionCookieValue(ctx, token)}`;
   const result = async (what: string, r: Response): Promise<Json> => {
     const text = await r.text();
     if (r.status >= 400) throw new Error(`${what} → ${r.status} ${text.slice(0, 500)}`);

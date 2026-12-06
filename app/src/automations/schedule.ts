@@ -165,13 +165,16 @@ export async function firingId(automationId: string, at: string, part = ""): Pro
 }
 
 /** When the schedules pass next has work (ms since the epoch), or null: the earliest next time of an enabled schedule;
- *  now when a schedule has no time yet and changed since the pass last ran (a copied board, an import, a new one). One
- *  the pass could give no time (an invalid schedule) doesn't wake it again until it changes. A schedule on a trashed board
- *  still counts: the pass moves it on, so a restored board keeps its times. */
+ *  now when a schedule on a live board has no time yet and it or its board changed since the pass last ran (a copied
+ *  board, an import, a new one, a board restored from the trash). One the pass could give no time (an invalid schedule)
+ *  doesn't wake it again until it changes. A schedule on a trashed board wakes the pass one time at most: the pass then
+ *  clears its time (`duePass`), and a restore gives it a new one. */
 export function nextDue(ctx: Ctx, lastRun: string | undefined): number | null {
   const fresh = ctx.db.value(
-    `SELECT 1 FROM automation WHERE json_extract("trigger", '$.type') = ? AND enabled = 1 AND next_run_at IS NULL AND (? IS NULL OR updated_at >= ?) LIMIT 1`,
-    TRIGGER, lastRun ?? null, lastRun ?? null);
+    `SELECT 1 FROM automation a JOIN board b ON b.id = a.board_id
+      WHERE json_extract(a."trigger", '$.type') = ? AND a.enabled = 1 AND a.next_run_at IS NULL AND b.deleted_at IS NULL
+        AND (? IS NULL OR a.updated_at >= ? OR b.updated_at >= ?) LIMIT 1`,
+    TRIGGER, lastRun ?? null, lastRun ?? null, lastRun ?? null);
   if (fresh !== undefined) return Date.now();
   const at = ctx.db.value<string | null>(
     `SELECT MIN(next_run_at) FROM automation WHERE next_run_at IS NOT NULL AND json_extract("trigger", '$.type') = ? AND enabled = 1`, TRIGGER);
@@ -179,11 +182,15 @@ export function nextDue(ctx: Ctx, lastRun: string | undefined): number | null {
 }
 
 /** Queue the firings that are due (the schedules pass: when `nextDue` says, src/jobs.ts). Moves each schedule on to its next time first, so an
- *  idle or slow tenant never builds a backlog. Automations without a next time yet (copied boards) just get one. */
+ *  idle or slow tenant never builds a backlog. Automations without a next time yet (copied boards) just get one. A
+ *  schedule on a trashed board loses its time and does not fire: it does not wake the customer while the board is in the
+ *  trash. The board's restore writes `board.updated_at`, so `nextDue` then gives the schedule a new time. */
 export async function duePass(ctx: Ctx): Promise<number> {
+  pruneCursors(ctx);
   const select = (now: string) => ctx.db.all<Automation & { trashed: string | null }>("automation",
     `SELECT a.*, b.deleted_at AS trashed FROM automation a JOIN board b ON b.id = a.board_id
      WHERE json_extract(a."trigger", '$.type') = ? AND a.enabled = 1 AND (a.next_run_at IS NULL OR a.next_run_at <= ?)
+       AND (a.next_run_at IS NOT NULL OR b.deleted_at IS NULL)
      ORDER BY a.next_run_at IS NOT NULL, a.next_run_at LIMIT ?`, TRIGGER, now, DUE_BATCH);
   const seen = select(nowIso());
   if (!seen.length) return 0;
@@ -195,7 +202,8 @@ export async function duePass(ctx: Ctx): Promise<number> {
     let queued = 0;
     for (const a of select(now.toISOString())) {
       const at = a.next_run_at;
-      ctx.db.update("automation", { next_run_at: nextRun((a.trigger ?? {}).schedule, now)?.toISOString() ?? null }, "id = ?", a.id);
+      const next = a.trashed !== null ? null : nextRun((a.trigger ?? {}).schedule, now)?.toISOString() ?? null;
+      ctx.db.update("automation", { next_run_at: next }, "id = ?", a.id);
       if (at === null || a.trashed !== null) continue;
       const busy = ctx.db.value("SELECT id FROM job WHERE kind = ? AND ref = ? AND status IN ('pending', 'running') LIMIT 1", JOB, a.id);
       if (busy !== undefined) {
@@ -214,6 +222,31 @@ export async function duePass(ctx: Ctx): Promise<number> {
     }
     return queued;
   });
+}
+
+/** The `_meta` key prefix of a firing's place in its list of items (by job id). */
+export const CURSOR_PREFIX = "schedule_cursor:";
+
+/** The index of the next item of the firing that job `jobId` runs (0 when it starts). */
+export function cursorOf(ctx: Ctx, jobId: number): number {
+  const n = ctx.db.meta<number>(CURSOR_PREFIX + jobId);
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+/** Writes the firing's place. A small value: the list of items stays as the job wrote it once. */
+export function keepCursor(ctx: Ctx, jobId: number, next: number): void {
+  ctx.db.setMeta(CURSOR_PREFIX + jobId, next);
+}
+
+export function dropCursor(ctx: Ctx, jobId: number): void {
+  ctx.db.run("DELETE FROM _meta WHERE key = ?", CURSOR_PREFIX + jobId);
+}
+
+/** Removes the places of firings whose job is not waiting or running any more (it failed for good, or was removed). */
+export function pruneCursors(ctx: Ctx): void {
+  ctx.db.run(`DELETE FROM _meta WHERE key >= ? AND key < ? AND CAST(substr(key, ?) AS INTEGER) NOT IN (
+                SELECT id FROM job WHERE kind = ? AND status IN ('pending', 'running'))`,
+    CURSOR_PREFIX, CURSOR_PREFIX.slice(0, -1) + ";", CURSOR_PREFIX.length + 1, JOB);
 }
 
 /** The items a firing runs on, in board order: the board's live rows matching the conditions (days read in the

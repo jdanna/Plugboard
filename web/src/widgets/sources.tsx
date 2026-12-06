@@ -12,7 +12,8 @@ import { Field as FormField, Modal, Select } from "../components/ui/primitives";
 import type { MenuEntry } from "../components/ui/menu";
 import { useWorkspace } from "../layout/workspace";
 import { activeFilters, FilterEditor, onlyTyped, SortEditor } from "../board/Toolbar";
-import { boardQuery, rowsQuery, useBoard, useBoards, useSettled } from "../lib/hooks";
+import { boardQuery, orderQuery, pickRows, rowsQuery, useBoard, useBoards, useSettled, type RowQuery } from "../lib/hooks";
+import { isPublic } from "../lib/api";
 import type { Board, Field, Filter, RowsPage } from "../lib/types";
 import { useFrame } from "./frame";
 import type { SourceRows } from "./chartData";
@@ -23,60 +24,120 @@ import { COUNT, GROUP, isReady, type Source, type Widget } from "./types";
  *  given). Filters and sorts on columns deleted since are left out. `data` holds the sources that have loaded, in order;
  *  `missing` counts those that failed (deleted since, or no longer visible). */
 export function useSources(sources: Source[], q = ""): { loading: boolean; missing: number; data: SourceRows[] } {
-  const boards = useQueries({ queries: sources.map((s) => boardQuery(s.board_id)) });
+  const boardSet = unique(sources.map((s) => boardQuery(s.board_id)));
+  const boardResults = useQueries({ queries: boardSet.list });
+  const boards = boardSet.at.map((i) => boardResults[i]);
   // A value typed into a source's filter asks for rows once typing pauses, not at each keystroke (the board page's way).
   const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
   const asked = useSettled(sources, JSON.stringify(sources.map((s) => [s.board_id, s.filters, s.sort])), (a, b) =>
     a.length === b.length && b.every((s, i) => s.board_id === a[i].board_id && same(s.sort, a[i].sort)
       && (same(s.filters, a[i].filters) || onlyTyped(boards[i]?.data, activeFilters(a[i].filters), activeFilters(s.filters)))));
-  const rows = useQueries({ queries: asked.map((s, i) => sourceRowsQuery(s, boards[i]?.data, q)) });
+  // Widgets of a page that read the same rows share one query (one per key, `unique`), and so does the board page.
+  const rowSet = unique(asked.map((s, i) => sourceRowsQuery(s, boards[i]?.data, q)));
+  const rowResults = useQueries({ queries: rowSet.list });
+  const rows = rowSet.at.map((i) => rowResults[i]);
+  const orderSet = unique(asked.map((s, i) => sourceOrderQuery(s, boards[i]?.data, q)));
+  const orderResults = useQueries({ queries: orderSet.list });
+  const orders = orderSet.at.map((i) => orderResults[i]);
+  const ordered = asked.map((s, i) => !!sourceOrderQuery(s, boards[i]?.data, q).enabled);
   // A source's last rows while its query changes (each character typed into a filter): useQueries gives a new key a new
   // observer, which has no previous data for placeholderData to keep, so the source would drop out of `data` (the
   // filter popover then lost its input) and the widget blank to a skeleton.
   const kept = useRef(new Map<string, RowsPage>());
   const pages = rows.map((r, i) => {
     const k = `${i}:${sources[i].board_id}`;
-    if (r.data) kept.current.set(k, r.data);
-    return r.data ?? kept.current.get(k);
+    const order = orders[i]?.data;
+    const page = r.data && (!ordered[i] ? r.data : order ? pickRows(r.data, order) : undefined);
+    if (page) kept.current.set(k, page);
+    return page ?? kept.current.get(k);
   });
   // The same list until a board or its rows refetch, so what widgets work out from it is kept between renders.
-  const stamp = [...boards, ...rows].map((x) => x.dataUpdatedAt).join();
+  const stamp = [...boards, ...rows, ...orders].map((x) => x?.dataUpdatedAt).join();
   const data = useMemo(() => sources.flatMap((source, i): SourceRows[] => {
     const board = boards[i]?.data, page = pages[i];
     return board && page ? [{ source, board, rows: page.rows }] : [];
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [sources, stamp]);
   return {
-    loading: boards.some((x) => x.isLoading) || rows.some((x, i) => x.isLoading && !pages[i]),
-    missing: boards.filter((x) => x.isError).length + rows.filter((x) => x.isError).length,
+    loading: boards.some((x) => x.isLoading) || rows.some((x, i) => (x.isLoading || (ordered[i] && orders[i].isLoading)) && !pages[i]),
+    missing: boards.filter((x) => x.isError).length + rows.filter((x, i) => x.isError || (ordered[i] && orders[i].isError)).length,
     data,
   };
 }
 
-/** A source's rows, as `useSources` asks for them: its filters and sort, less those on columns deleted since. */
-export function sourceRowsQuery(s: Source, board: Board | undefined, q = "") {
+/** Each distinct query of `options` once (`list`, for `useQueries`, which warns about repeated keys), and where each of
+ *  `options` is in it (`at`). */
+function unique<T extends { queryKey: readonly unknown[] }>(options: T[]): { list: T[]; at: number[] } {
+  const index = new Map<string, number>();
+  const list: T[] = [];
+  const at = options.map((o) => {
+    const key = JSON.stringify(o.queryKey);
+    let i = index.get(key);
+    if (i === undefined) {
+      index.set(key, (i = list.length));
+      list.push(o);
+    }
+    return i;
+  });
+  return { list, at };
+}
+
+/** Live updates (or a public page's polling) keep sources' rows current, so mounting a widget again (another tab of a
+ *  pane, the home page again) does not fetch them again within this time. */
+const SOURCE_STALE_MS = 5 * 60_000;
+
+/** A source's row query: its filters and sort, less those on columns deleted since, and the search `q`. */
+function sourceQuery(s: Source, board: Board | undefined, q = ""): RowQuery {
   const known = (id: string) => id === GROUP || id in ROW_META || !!board?.fields.some((f) => f.id === id);
-  return {
-    ...rowsQuery(s.board_id, { filters: activeFilters(s.filters?.filter((f) => known(f.field_id))), sort: s.sort?.filter((x) => known(x.field_id)) ?? [],
-      ...(q && { q }) }),
-    enabled: !!board,
-  };
+  return { filters: activeFilters(s.filters?.filter((f) => known(f.field_id))), sort: s.sort?.filter((x) => known(x.field_id)) ?? [], ...(q && { q }) };
+}
+
+/** True when a source reads its board's whole row list, which every widget of the page and the board page share, and
+ *  only the order of its sort. A source with filters or a search asks for its own rows instead: a few rows of a big board
+ *  should not cost all of it. A public page always asks for its own: its link serves only the page's own row queries. */
+const sharesWholeList = (query: RowQuery) => !isPublic() && !query.q && !query.filters?.length;
+
+/** A source's rows, as `useSources` asks for them: the board's whole list (`sharesWholeList`), else its own query. */
+export function sourceRowsQuery(s: Source, board: Board | undefined, q = "") {
+  const query = sourceQuery(s, board, q);
+  return { ...rowsQuery(s.board_id, sharesWholeList(query) ? {} : query), enabled: !!board, staleTime: SOURCE_STALE_MS };
+}
+
+/** The order of a source's sort over the board's whole list, when it reads that list and has a sort; else disabled. */
+export function sourceOrderQuery(s: Source, board: Board | undefined, q = "") {
+  const query = sourceQuery(s, board, q);
+  const enabled = !!board && sharesWholeList(query) && !!query.sort?.length;
+  return { ...orderQuery(s.board_id, query, enabled), staleTime: SOURCE_STALE_MS };
 }
 
 /** Start the boards (and sources' rows) a layout's widgets read as soon as the layout is known, while the widgets' code
  *  downloads: otherwise each widget asks for its boards once its chunk is in, and for their rows once those are. Only what
- *  isn't cached yet is fetched, with the very queries the widgets then run. */
+ *  isn't cached yet is fetched, with the very queries the widgets then run. The caller passes only the widgets that show
+ *  (the open tab's). */
 export function prefetchSources(qc: QueryClient, widgets: Widget[]) {
+  const started = new Set<string>();
+  const once = (key: readonly unknown[]) => {
+    const k = JSON.stringify(key);
+    if (started.has(k)) return false;
+    started.add(k);
+    return true;
+  };
   for (const w of widgets) {
     if (w.type === "board_view") {
-      if (w.board_id) void qc.ensureQueryData(boardQuery(w.board_id)).catch(() => undefined);
+      if (w.board_id && once(["board", w.board_id])) void qc.ensureQueryData(boardQuery(w.board_id)).catch(() => undefined);
       continue;
     }
     if (!("sources" in w) || !isReady(w)) continue;
     for (const s of w.sources) {
       if (!s.board_id) continue;
       void qc.ensureQueryData(boardQuery(s.board_id))
-        .then((board) => qc.ensureQueryData(sourceRowsQuery(s, board)))
+        .then((board) => {
+          const rows = sourceRowsQuery(s, board), order = sourceOrderQuery(s, board);
+          return Promise.all([
+            once(rows.queryKey) && qc.ensureQueryData(rows),
+            order.enabled && once(order.queryKey) && qc.ensureQueryData(order),
+          ]);
+        })
         .catch(() => undefined);  // the widget shows the failure itself
     }
   }

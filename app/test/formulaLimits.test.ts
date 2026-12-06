@@ -1,0 +1,143 @@
+/** Limits that keep one formula from filling the memory or blocking the thread of a Durable Object: the budget of an
+ *  evaluation, the length and depth of a formula, and the guard for REGEXMATCH patterns (src/formula/regex.ts). */
+import { describe, expect, it } from "vitest";
+import { Evaluator, MAX_TOTAL_TEXT, evaluate } from "../src/formula/evaluator";
+import { MAX_FORMULA_LENGTH, MAX_NESTING, parse } from "../src/formula/parser";
+import { MAX_OPEN, safeRegExp } from "../src/formula/regex";
+import { FormulaError } from "../src/formula/values";
+
+const run = (src: string, tokens: Record<string, unknown> = {}) => evaluate(src, (t) => tokens[t] ?? null);
+const str = (s: string) => JSON.stringify(s);
+const match = (text: string, pattern: string) => run(`REGEXMATCH({Text}, ${str(pattern)})`, { Text: text });
+
+describe("formula memory budget", () => {
+  it("stops a formula whose intermediate results are large, before they are all made", () => {
+    const arg = 'REPEAT(UPPER(REPEAT("abcdefghij",1000)),10)';
+    const ev = new Evaluator(() => null);
+    const t0 = performance.now();
+    expect(() => ev.eval(parse(`LEN(CONCAT(${Array(150).fill(arg).join(",")}))`))).toThrow("Formula builds too much text");
+    expect(performance.now() - t0).toBeLessThan(1000);
+    // The evaluation stopped near the budget: it did not make all 150 arguments (18,000,000 characters).
+    expect(ev.chars).toBeLessThan(MAX_TOTAL_TEXT + 200_000);
+  });
+
+  it("charges token values and list items", () => {
+    const big = "x".repeat(90_000);
+    expect(() => run(`LEN(CONCAT(${Array(80).fill("{Big}").join(",")}))`, { Big: big })).toThrow("Formula builds too much text");
+    const list = Array.from({ length: 9_000 }, (_, i) => i);
+    expect(() => run(`COUNT(${Array(30).fill("{L}").join(",")})`, { L: list })).toThrow("Formula builds too many list items");
+  });
+
+  it("IFERROR does not hide the budget", () => {
+    const arg = 'REPEAT(REPEAT("abcdefghij",1000),10)';
+    expect(() => run(`IFERROR(LEN(CONCAT(${Array(60).fill(arg).join(",")})), 0)`)).toThrow("Formula builds too much text");
+  });
+
+  it("refuses a join or a replace that would be too long, before the text is made", () => {
+    expect(() => run('LEN(JOIN(SPLIT(REPEAT("a,",5000),","), REPEAT("x",100000)))')).toThrow("Text result is too long");
+    expect(() => run('LEN(REPLACE(REPEAT("a",100000), "a", REPEAT("x",100000)))')).toThrow("Text result is too long");
+    expect(() => run('LEN(REPLACE(REPEAT("a",100000), "", REPEAT("x",100000)))')).toThrow("Text result is too long");
+  });
+
+  it("leaves normal formulas as they were", () => {
+    expect(run('CONCAT("a", "b", 1)')).toBe("ab1");
+    expect(run('JOIN(SPLIT("a, b,c", ","), "-")')).toBe("a-b-c");
+    expect(run('REPLACE("banana", "an", "AN")')).toBe("bANANa");
+    expect(run('REPLACE("abc", "", "-")')).toBe("-a-b-c-");
+    expect(run('LEN(REPEAT("ab", 1000))')).toBe(2000);
+    expect(run('IFERROR(1/0, "none")')).toBe("none");
+    expect(run('IF({A} > 2, UPPER({Name}), LOWER({Name}))', { A: 3, Name: "Ana" })).toBe("ANA");
+    expect(run('SUM({L}) + COUNT({L})', { L: [1, 2, 3] })).toBe(9);
+    // A long formula of the usual kind: 300 cases.
+    const cases = Array.from({ length: 300 }, (_, i) => `"k${i}", ${i}`).join(", ");
+    expect(run(`SWITCH({K}, ${cases}, -1)`, { K: "k299" })).toBe(299);
+    expect(run(Array.from({ length: 200 }, (_, i) => `"${i % 10}"`).join(" & "))).toHaveLength(200);
+  });
+});
+
+describe("formula length and depth", () => {
+  it("refuses a formula text over the limit", () => {
+    expect(() => parse(`"${"a".repeat(MAX_FORMULA_LENGTH)}"`)).toThrow("Formula is too long");
+    expect(parse(`"${"a".repeat(MAX_FORMULA_LENGTH - 2)}"`)).toEqual(["str", "a".repeat(MAX_FORMULA_LENGTH - 2)]);
+  });
+
+  it("refuses deep nesting with a formula error, not a stack overflow", () => {
+    for (const src of ["(".repeat(5000) + "1" + ")".repeat(5000), "-".repeat(5000) + "1", "1" + "^1".repeat(5000), "ABS(".repeat(4000) + "1" + ")".repeat(4000)]) {
+      expect(() => parse(src)).toThrow(FormulaError);
+    }
+    expect(() => run("1" + "+1".repeat(9000))).toThrow("Formula is nested too deeply");
+    expect(run("(".repeat(MAX_NESTING - 1) + "1" + ")".repeat(MAX_NESTING - 1))).toBe(1);
+    expect(run("1" + "+1".repeat(400))).toBe(401);
+  });
+});
+
+describe("REGEXMATCH guard", () => {
+  const slow = ["((a+))+$", "((a|a))+$", "a*a*a*a*a*a*a*a*a*a*b"];
+  for (const p of slow) {
+    it(`refuses ${p} at once`, () => {
+      const t0 = performance.now();
+      expect(() => match("a".repeat(26) + "!", p)).toThrow(FormulaError);
+      expect(performance.now() - t0).toBeLessThan(200);
+    });
+  }
+
+  it("refuses the other forms of nested repetition and of many optional parts", () => {
+    for (const p of ["(a+)+", "(a*)*b", "(?:a+)*", "(a|aa)+$", "(a|b)*c", "((?:ab|a)(?:b)?)+$", "(?<n>a+)+", "(.*a){12}", "(a?){20}a{20}",
+      "a?".repeat(12) + "a".repeat(12), "(\\w+\\s?)+$", "(?=(a+)+b)a", "([a-z]+)*$", "(a{1,9})+", "(x+x+)+y", "(a+){10}b"]) {
+      expect(() => safeRegExp(p), p).toThrow(FormulaError);
+    }
+    expect(() => safeRegExp("a*".repeat(MAX_OPEN + 2) + "b")).toThrow("too many repetitions");
+    expect(() => safeRegExp("a".repeat(201))).toThrow("Pattern is too long");
+    expect(() => safeRegExp("(a")).toThrow("Bad pattern");
+  });
+
+  it("accepts common patterns and gives the right answer", () => {
+    const cases: [string, string, boolean][] = [
+      ["INV-2024-001", "^INV-\\d{4}-\\d{3}$", true],
+      ["INV-24-001", "^INV-\\d{4}-\\d{3}$", false],
+      ["ana@example.com", "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", true],
+      ["ana@example", "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", false],
+      ["write to ana.b+x@ex-ample.co.uk now", "[\\w.+-]+@[\\w-]+\\.[\\w.-]+", true],
+      ["+1 555-123-4567", "^\\+?\\d{1,3}[- ]?\\d{3}[- ]?\\d{3}[- ]?\\d{4}$", true],
+      ["https://example.com/a/b?c=1", "^https?://[\\w.-]+(/\\S*)?$", true],
+      ["ftp://example.com", "^https?://[\\w.-]+(/\\S*)?$", false],
+      ["2026-12-06", "^\\d{4}-\\d{2}-\\d{2}$", true],
+      ["192.168.1.20", "^(\\d{1,3}\\.){3}\\d{1,3}$", true],
+      ["  Smith ,  Ana ", "^\\s*\\w+\\s*,\\s*\\w+\\s*$", true],
+      ["Passw0rdX", "^(?=.*\\d)(?=.*[a-z]).{8,}$", true],
+      ["password", "^(?=.*\\d)(?=.*[a-z]).{8,}$", false],
+      ["Urgent: call back", "(?:urgent|asap)", false],
+      ["this is urgent", "urgent|asap", true],
+      ["Hello World", "^[A-Z][a-z]+ [A-Z][a-z]+$", true],
+      ["abc123", "\\d+", true],
+      ["abc", "^[a-c]*$", true],
+      ["#ff00aa", "^#(?:[0-9a-f]{3}){1,2}$", true],
+      ["a-b_c", "^[\\w-]+$", true],
+      ["SKU 12 / 7", "(\\d+)\\s*/\\s*(\\d+)", true],
+      ["naïve café", "^\\p{L}+ \\p{L}+$", true],
+      ["aa", "^(a)\\1$", true],
+    ];
+    for (const [text, pattern, want] of cases) expect(match(text, pattern), pattern).toBe(want);
+  });
+
+  it("tests a long text with a simple pattern, cut at 10,000 characters as before", () => {
+    expect(match("x".repeat(9_990) + "needle", "needle")).toBe(true);
+    expect(match("x".repeat(20_000) + "needle", "needle")).toBe(false);
+    expect(match("word ".repeat(1900), "^[\\w ]+$")).toBe(true);
+    expect(safeRegExp("^\\s*\\w+\\s*,\\s*\\w+\\s*$").limit).toBe(10_000);
+    expect(safeRegExp("[\\w.+-]+@[\\w-]+\\.[\\w.-]+").limit).toBe(10_000);
+  });
+
+  it("gives a pattern with repetitions that share text a lower text limit, and stays fast at that limit", () => {
+    for (const p of ["a*a*b", "^a*a*a*b", "a*a*a*a*b", ".*.*=.*", "\\w+\\w+\\d", "(.*a){3}", "^(.*,){4}x", "a{0,50}a{0,50}a{0,50}b", "\\s*\\S*\\s*\\S*x"]) {
+      const { limit } = safeRegExp(p);
+      expect(limit, p).toBeLessThan(10_000);
+      for (const ch of ["a", ",", " "]) {
+        const t0 = performance.now();
+        match(ch.repeat(limit - 1) + "!", p);
+        expect(performance.now() - t0, `${p} on ${limit} x '${ch}'`).toBeLessThan(1500);
+      }
+      expect(() => match("a".repeat(limit + 1), p)).toThrow("The text is too long for this pattern");
+    }
+  });
+});

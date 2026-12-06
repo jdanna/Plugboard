@@ -4,14 +4,73 @@
 import { Hono } from "hono";
 import type { Ctx } from "../ctx";
 import { edition } from "../edition";
-import { API_KEY_HASH, type Auth } from "./deps";
+import { API_KEY_HASH, type Auth, parseCookies, userFromCookie } from "./deps";
 import { sha256Hex } from "../services/validation";
 import { mountRoutes } from "./routes";
-import { RequestInvalid } from "./validate";
-import { ServiceError } from "../services/errors";
+import { AVATAR } from "./routes/workspaces";
+import { RequestInvalid, limitedText } from "./validate";
+import { Forbidden, Invalid, ServiceError } from "../services/errors";
+import { cleanDisplayName } from "../services/instance";
 import type { TenantDO } from "../tenant";
 
 export type HonoEnv = { Bindings: { tenant: TenantDO }; Variables: { ctx: Ctx; auth?: Auth } };
+
+const AUTH_BODY_BYTES = 64 * 1024;
+
+/** A request to Better Auth as the app lets it through, and what to do when Better Auth accepted it. Two of its
+ *  endpoints change an account with fewer rules than the app's own routes, so the app applies its rules first:
+ *   - `update-user` sets only `name` and `image`. The name gets the app's form and length (`PATCH /me`). The picture is
+ *     null or the address of the caller's own uploaded picture (`POST /me/avatar`): never an address of another site,
+ *     which would tell that site who opens a page that shows the picture.
+ *   - `change-password` always signs the other devices out (`revokeOtherSessions`).
+ *  Every other request goes through as it is. */
+export async function authRequest(ctx: Ctx, req: Request): Promise<[Request, (() => void) | null]> {
+  if (req.method.toUpperCase() !== "POST") return [req, null];
+  let path = new URL(req.url).pathname;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    // keep the path as it is
+  }
+  path = path.toLowerCase().replace(/\/+$/, "");
+  const update = path.endsWith("/update-user"), password = path.endsWith("/change-password");
+  if (!update && !password) return [req, null];
+  let b: unknown;
+  try {
+    b = JSON.parse((await limitedText(req, AUTH_BODY_BYTES)) || "{}");
+  } catch (e) {
+    if (e instanceof ServiceError) throw e;
+    throw new RequestInvalid([{ type: "json_invalid", loc: ["body"], msg: "JSON decode error" }]);
+  }
+  if (!b || typeof b !== "object" || Array.isArray(b)) throw new RequestInvalid([{ type: "json_invalid", loc: ["body"], msg: "Expected an object" }]);
+  const sent = b as Record<string, unknown>;
+  let out: Record<string, unknown>;
+  let after: (() => void) | null = null;
+  if (password) out = { ...sent, revokeOtherSessions: true };
+  else {
+    out = {};
+    const user = userFromCookie(ctx, parseCookies(req.headers.get("cookie")));
+    if ("name" in sent) {
+      const name = cleanDisplayName(typeof sent.name === "string" ? sent.name : "");
+      if (!name) throw new Invalid("Display name is required");
+      out.name = name;
+      // Names show in rows' derived values, as in `PATCH /me` (computed.invalidate_user).
+      if (user && user.name !== name) {
+        after = () => ctx.db.run(
+          "UPDATE board SET computed_version = computed_version + 1 WHERE workspace_id IN (SELECT workspace_id FROM workspace_member WHERE user_id = ?)", user.id);
+      }
+    }
+    if ("image" in sent) {
+      if (sent.image === null || sent.image === "") out.image = null;
+      else if (user && typeof sent.image === "string" && AVATAR.key({ id: user.id, image: sent.image }) !== null) out.image = sent.image;
+      else throw new Forbidden("Upload a profile picture in the app. The address of a picture on another site is not accepted.");
+    }
+  }
+  const headers = new Headers(req.headers);
+  headers.delete("content-length");
+  headers.set("content-type", "application/json");
+  return [new Request(req.url, { method: req.method, headers, body: JSON.stringify(out) }), after];
+}
 
 function build(): Hono<HonoEnv> {
   const api = new Hono<HonoEnv>();
@@ -37,6 +96,7 @@ function build(): Hono<HonoEnv> {
     await next();
     // Live messages and queued jobs go out only for a request that succeeded (its transaction committed).
     if (!c.error) c.env.tenant.afterRequest(ctx);
+    else c.env.tenant.afterFailedRequest(ctx);
   });
 
   if (edition.gate) api.use("/api/*", edition.gate);
@@ -52,7 +112,13 @@ function build(): Hono<HonoEnv> {
 
   for (const m of edition.mount) m(api);
 
-  api.all("/api/auth/*", (c) => c.env.tenant.auth(c.get("ctx").tenant.origin).handler(c.req.raw));
+  api.all("/api/auth/*", async (c) => {
+    const ctx = c.get("ctx");
+    const [request, after] = await authRequest(ctx, c.req.raw);
+    const res = await c.env.tenant.auth(ctx.tenant.origin).handler(request);
+    if (after && res.ok) after();
+    return res;
+  });
 
   mountRoutes(api);
   return api;

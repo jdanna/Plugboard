@@ -66,7 +66,7 @@ To make someone else an owner, open their menu under *Settings → Organization 
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_SECURITY` | , `587`, , , `starttls` | Email: invites, password reset links, notifications. Empty `SMTP_HOST`: no email (create accounts yourself). `SMTP_SECURITY`: `starttls`, `ssl` or `none` |
 | `GITHUB_*`, `GOOGLE_*` | | Sign-in with GitHub or Google for existing accounts; callback `$PUBLIC_URL/api/auth/callback/<provider>` |
 | `QUICKBOOKS_*`, `DROPBOX_*`, `GDRIVE_*` | | OAuth apps for integrations; redirect `$PUBLIC_URL/integrations/callback`. Empty: each connection gives its own |
-| `SECRETS_KEY` | generated | Seals integration credentials and backup destination secrets. Keep it with your backups. |
+| `SECRETS_KEY` | generated | A spare key that can open sealed credentials. The server seals with its own secret, which is in the database. A restore does not need this key. |
 | `MAILER_TOKEN` | generated | Between the app and its mailer container |
 | `SETUP_TOKEN` | generated | Lets `scripts/create-owner.sh` make the first account |
 
@@ -93,6 +93,14 @@ docker compose up -d --build
 ```
 
 Database changes apply on their own when the server starts using the new version.
+
+The app container runs as the user `node`, not as root. A data volume that an older version made belongs to root.
+If the app stops at start and names this command, run it one time, then start the server again:
+
+```bash
+docker compose run --rm --user root --entrypoint chown app -R node:node /data
+docker compose up -d
+```
 
 ## Containers and data
 
@@ -128,8 +136,9 @@ A snapshot is one archive of the whole server: every table of the database, ever
 (when "Include files" is on). After each snapshot the server removes the old ones. It keeps the newest snapshot of
 each of the last 7 days, 4 weeks and 12 months (you can change these counts).
 
-- A snapshot holds password hashes and sealed credentials. Without a passphrase it is stored as it is: then use a
-  private bucket or folder.
+- A snapshot holds password hashes, sign-in sessions, sealed credentials and the server's secret, which opens those
+  credentials. Without a passphrase it is stored as it is: a person who can read the snapshot can read every
+  credential. Use a passphrase, or use a private bucket or folder that only you can read.
 - With a passphrase, each object is encrypted with AES-256-GCM. The key comes from the passphrase (PBKDF2). The file
   `plugboard-key.json` at the destination holds the salt, not the key. Do not delete it.
 - The server holds a snapshot's database in memory when it makes and restores one.
@@ -163,14 +172,16 @@ makes a snapshot of its current state.
 
 ### Recover on a new server
 
-1. Install Plugboard on the new machine with the same `SECRETS_KEY` as the old server. Without that key, the
-   credentials of integrations cannot be read, and you must connect the integrations again.
+1. Install Plugboard on the new machine (`scripts/setup.sh`). You do not need the `.env` of the old server.
 2. Create the first account (`scripts/create-owner.sh`).
 3. Add the same storage as a destination, with the same passphrase if the snapshots are encrypted. The Backups page
    lists the snapshots that are there.
 4. Restore the whole server from a snapshot. Sign in with an account of the old server.
+5. On the Backups page, remove the destination and add it again, with the same passphrase. The restore puts back the
+   old server's secret, and the destination from step 3 was sealed with the new one. Until you do this, backups fail.
 
-Keep `.env` (it holds `SECRETS_KEY`) in a safe place that is not this server.
+The snapshot holds the server's secret, so the integrations stay connected after the restore. To recover you need
+the storage credentials and the passphrase. Keep both in a safe place that is not this server.
 
 ## Limits
 

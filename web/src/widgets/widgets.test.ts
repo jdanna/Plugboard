@@ -3,8 +3,8 @@ import { dateSpan, formatDateValue, fromDateParts, isPast, joinRange, splitRange
 import { registerFieldTypes } from "../fields/types";
 import type { Board, Field, Meta, Row } from "../lib/types";
 import { subitemItems } from "./Calendar";
-import { layoutWeek, monthWeeks, periodRows, shiftPeriod, type CalItem } from "./calendarLayout";
-import { chartData, niceTicks, pieSlices, type SourceRows } from "./chartData";
+import { lastDay, layoutWeek, monthWeeks, periodRows, shiftPeriod, type CalItem } from "./calendarLayout";
+import { chartData, MAX_CATEGORIES, niceTicks, pieSlices, type SourceRows } from "./chartData";
 import { combineColumns, combinedBoard, combinedRows, matchColumns, NAME, rekeyView, sortRows, sourceFilters, toManual, withSources, writeTarget, type Combined } from "./combine";
 import { correlate, correlateAll, createLinked, linkedColumns, linkField, linkOf, unmatched, type Link } from "./correlate";
 import { GROUP, type CombineWidget, type Source, type Widget } from "./types";
@@ -51,6 +51,22 @@ describe("date ranges", () => {
     const span = dateSpan(field("d", "date"), "2026-05-01/2026-05-03")!;
     expect([span.start.getDate(), span.end.getDate(), span.allDay]).toEqual([1, 3, true]);
     expect(dateSpan(field("t", "text"), "2026-05-01")).toBeNull();
+  });
+
+  it("marks each end's time on its own, and ends on the end's day when the end has no time", () => {
+    const start = new Date(2026, 4, 1, 14).toISOString();
+    const span = dateSpan(field("d", "date"), `${start}/2026-05-03`)!;
+    expect([span.allDay, span.endTimed]).toEqual([false, false]);
+    expect(lastDay(span).getDate()).toBe(3);
+    const timed = dateSpan(field("d", "date"), `${start}/${new Date(2026, 4, 3).toISOString()}`)!;
+    expect([timed.allDay, timed.endTimed]).toEqual([false, true]);
+    expect(lastDay(timed).getDate()).toBe(2);
+    const dayToTime = dateSpan(field("d", "date"), `2026-05-01/${new Date(2026, 4, 3, 9).toISOString()}`)!;
+    expect([dayToTime.allDay, dayToTime.endTimed, lastDay(dayToTime).getDate()]).toEqual([true, true, 3]);
+    // On a calendar, the item covers May 1 to 3.
+    const week = monthWeeks(new Date(2026, 4, 1), 1)[0];
+    const [p] = layoutWeek(week, [{ id: "a", rowId: "a", title: "a", ...span, color: null, source: "" }]);
+    expect(week[p.col + p.span - 1].getDate()).toBe(3);
   });
 });
 
@@ -100,6 +116,32 @@ describe("chartData", () => {
     const data = chartData([{ source: { board_id: "b", x: "d" }, board: b, rows: [row("1", { d: "2026-01-15" }), row("2", { d: "2026-03-02/2026-03-05" })] }], [], "month");
     expect(data.categories.map((c) => c.key)).toEqual(["d:2026-01-01", "d:2026-02-01", "d:2026-03-01"]);
     expect(data.series[0].values).toEqual([1, 0, 1]);
+  });
+
+  it("keeps every real period when the span is too long to fill", () => {
+    const b = board("b", [field("d", "date")]);
+    // 600 days apart: too many days to fill, so the axis holds only the real ones.
+    const rows = [row("1", { d: "2025-01-01" }), row("2", { d: "2026-08-24" }), row("3", { d: "2026-08-24" }), row("4", {})];
+    const data = chartData([{ source: { board_id: "b", x: "d" }, board: b, rows }], [], "day");
+    expect(data.categories.map((c) => c.key)).toEqual(["d:2025-01-01", "d:2026-08-24", "none"]);
+    expect(data.totals).toEqual([1, 2, 1]);
+    // A mistyped year far in the past does not hide the real data either.
+    const typo = chartData([{ source: { board_id: "b", x: "d" }, board: b, rows: [row("1", { d: "1026-05-01" }), row("2", { d: "2026-05-01" })] }], [], "day");
+    expect(typo.categories.length).toBe(2);
+    expect(typo.totals).toEqual([1, 1]);
+  });
+
+  it("folds categories past the limit into Other, in every series and the totals", () => {
+    const b = board("b", [field("n", "text"), field("s", "single_select", { options: [{ id: "a", label: "A" }, { id: "z", label: "Z" }] })]);
+    const rows = Array.from({ length: MAX_CATEGORIES + 50 }, (_, i) => row(`r${i}`, { n: `name ${i}`, s: i % 2 ? "a" : "z" }));
+    rows.push(row("extra", { n: "name 7", s: "a" }));  // "name 7" holds two items: it keeps its place
+    const data = chartData([{ source: { board_id: "b", x: "n", by: "s" }, board: b, rows }], [], "month");
+    expect(data.categories.length).toBe(MAX_CATEGORIES);
+    expect(data.categories[MAX_CATEGORIES - 1]).toMatchObject({ key: "$other", label: "Other (51)" });
+    expect(data.categories.some((c) => c.label === "name 7")).toBe(true);
+    const sum = (vs: (number | null)[]) => vs.reduce<number>((s, v) => s + (v ?? 0), 0);
+    expect(sum(data.totals)).toBe(rows.length);
+    expect(data.series.reduce((s, x) => s + sum(x.values), 0)).toBe(rows.length);
   });
 
   it("folds slices past eight into Other", () => {
@@ -165,6 +207,25 @@ describe("calendar layout", () => {
     const week = monthWeeks(new Date(2026, 9, 1), 1)[1];
     const placed = layoutWeek(week, [item("b", "2026-10-06"), item("c", "2026-10-06"), item("a", "2026-10-06")]);
     expect(placed.map((p) => [p.item.id, p.lane])).toEqual([["b", 0], ["c", 1], ["a", 2]]);
+  });
+
+  it("fills holes in lanes the same way as a search from the top lane", () => {
+    const week = monthWeeks(new Date(2026, 9, 1), 1)[1];  // Oct 5–11
+    // p: Mon–Tue, lane 0. q: Mon, lane 1. r: Tue–Wed, lane 1. s: Wed takes lane 0 (free under r), t: Wed, lane 2.
+    const placed = layoutWeek(week, [item("p", "2026-10-05", "2026-10-06"), item("q", "2026-10-05"), item("r", "2026-10-06", "2026-10-07"),
+      item("s", "2026-10-07"), item("t", "2026-10-07")]);
+    expect(Object.fromEntries(placed.map((p) => [p.item.id, p.lane]))).toEqual({ p: 0, q: 1, r: 1, s: 0, t: 2 });
+  });
+
+  it("lays out 10,000 items on one day quickly", () => {
+    const week = monthWeeks(new Date(2026, 9, 1), 1)[1];
+    const many = Array.from({ length: 10_000 }, (_, i) => item(`i${i}`, "2026-10-06"));
+    const t0 = performance.now();
+    const placed = layoutWeek(week, many);
+    const ms = performance.now() - t0;
+    expect(placed.length).toBe(10_000);
+    expect(placed[9_999].lane).toBe(9_999);
+    expect(ms).toBeLessThan(500);
   });
 
   it("shows a week from its first day, and 5 or 3 days from the date shown", () => {

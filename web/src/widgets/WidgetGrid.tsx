@@ -7,11 +7,11 @@
  *  only, and what's below it moves up meanwhile (`tighten`). Maximizing one (its title bar's button) hides the others and
  *  fills the page's visible frame with it, until restored; the others stay mounted, keeping their state. Space over a
  *  widget does the same (when nothing else is selected), and Escape restores. */
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Skeleton } from "../components/ui/primitives";
 import { hoverKeyFree, hovered } from "../lib/hoverKeys";
 import { cx } from "../lib/util";
-import { FrameContext } from "./frame";
+import { FrameContext, type FrameCtx } from "./frame";
 import { minWidth, useWidgetModules, widgetComponent } from "./registry";
 import type { Widget } from "./types";
 
@@ -141,6 +141,53 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
 
 const WidgetLoading = () => <div className="widget card"><Skeleton rows={3} /></div>;
 
+/** A function that keeps its identity across renders and always calls the latest `fn` (as board/gridShared.ts
+ *  `useStableFn`; set during render, so children's layout effects see the latest one). */
+function useStable<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+  const ref = useRef(fn);
+  ref.current = fn;
+  return useCallback((...args: A) => ref.current(...args), []);
+}
+
+/** What a cell calls, by widget id. Stable across renders, so memoized cells skip the renders a gesture makes. */
+interface CellActions {
+  shade: (id: string) => void;
+  maximize: (id: string) => void;
+  begin: (id: string, kind: Gesture["kind"], e: React.PointerEvent) => void;
+  change: (id: string, patch: Partial<Widget>, immediate?: boolean) => void;
+  setMinHeight: (id: string, px: number) => void;
+  remove: (id: string) => void;
+}
+
+/** One widget's card. Takes plain values and stable actions only: a pointer move during a drag re-renders the cards that
+ *  move, not every widget. */
+const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maximized, hidden, resizeW, resizeH, left, top, width, height, actions }: {
+  w: Widget; editable: boolean; gesture: Gesture["kind"] | null; shaded: boolean; maximized: boolean; hidden: boolean;
+  resizeW: number | null; resizeH: number | null; left: number; top: number; width: number; height: number; actions: CellActions;
+}) {
+  const id = w.id;
+  const frame = useMemo<FrameCtx>(() => ({
+    widget: w, editable, active: !!gesture, shaded, maximized,
+    resizing: resizeW !== null && resizeH !== null ? { w: resizeW, h: resizeH } : null,
+    onShade: () => actions.shade(id), onMaximize: () => actions.maximize(id),
+    onGrab: (e) => actions.begin(id, "drag", e), onResizeStart: (e) => actions.begin(id, "resize", e),
+    onChange: (patch, immediate) => actions.change(id, patch, immediate),
+    setMinHeight: (px) => actions.setMinHeight(id, px),
+    onRemove: () => actions.remove(id),
+  }), [w, id, editable, gesture, shaded, maximized, resizeW, resizeH, actions]);
+  const Component = widgetComponent(w.type);
+  const style: CSSProperties = { width, height, transform: `translate(${left}px, ${top}px)` };
+  return (
+    <div className={cx("widget-cell", gesture && `is-${gesture}`, hidden && "hidden")} style={style} inert={hidden} data-widget-id={id}>
+      <FrameContext.Provider value={frame}>
+        <Suspense fallback={<WidgetLoading />}>
+          {Component ? <Component widget={w as never} /> : <WidgetLoading />}
+        </Suspense>
+      </FrameContext.Provider>
+    </div>
+  );
+});
+
 /** `fill` ("Window height"): rows are as tall as it takes for the layout to end at the bottom of the window, so the page
  *  doesn't scroll; a layout too long for that (rows under FILL_MIN) keeps scrolling. */
 export function WidgetGrid({ widgets, onChange, editable = true, className, fill = false }: {
@@ -176,19 +223,19 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
   const savedScroll = useRef<number | null>(null);
   const maximized = maximizedId && widgets.some((w) => w.id === maximizedId) ? maximizedId : null;
   /** Shading the maximized widget restores the layout first; maximizing a shaded one opens it. */
-  const shade = (id: string) => {
+  const shade = useStable((id: string) => {
     glide();
     if (id === maximized) setMaximized(null);
     setShaded((s) => { const next = new Set(s); if (!next.delete(id)) next.add(id); return next; });
-  };
-  const maximize = (id: string) => {
+  });
+  const maximize = useStable((id: string) => {
     glide();
     // Before the layout shrinks to the frame, which would clamp the page's scroll.
     const scroller = !maximized && rootRef.current && scrollParent(rootRef.current);
     if (scroller) savedScroll.current = scroller.scrollTop;
     setMaximized((m) => (m === id ? null : id));
     setShaded((s) => { if (!s.has(id)) return s; const next = new Set(s); next.delete(id); return next; });
-  };
+  });
 
   // A maximized widget's height (and a `fill` layout's): what the page's scroller shows below the grid's top when scrolled to the top. The page's
   // scroll is put back on restore, so the widget is where it was.
@@ -273,7 +320,14 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
     }
   };
 
-  const begin = (id: string, kind: Gesture["kind"], e: React.PointerEvent) => {
+  // The running gesture's clean-up (window listeners, animation frame), so an unmount mid-gesture leaves nothing behind.
+  const endGesture = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    endGesture.current?.();
+    window.clearTimeout(settleTimer.current);
+  }, []);
+
+  const begin = useStable((id: string, kind: Gesture["kind"], e: React.PointerEvent) => {
     const root = rootRef.current;
     const cell = (e.currentTarget as HTMLElement).closest<HTMLElement>(".widget-cell");
     // React bubbles events from portals (the widget's open menu) through here too; only the card itself starts a gesture.
@@ -322,13 +376,17 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
       if (!started && Math.hypot(pointer.x - sx, pointer.y - sy) > SLOP) startGesture();
       if (started) apply();
     };
-    const finish = (save: boolean) => {
+    const teardown = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("keydown", key);
       cancelAnimationFrame(raf);
       delete document.documentElement.dataset.widgetGesture;
+      if (endGesture.current === teardown) endGesture.current = null;
+    };
+    const finish = (save: boolean) => {
+      teardown();
       if (!started) return;
       // A drag that started on the title link mustn't also follow it.
       const stop = (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); };
@@ -341,11 +399,32 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
     const up = () => finish(true);
     const cancel = () => finish(false);
     const key = (ev: KeyboardEvent) => { if (ev.key === "Escape") finish(false); };
+    endGesture.current?.();
+    endGesture.current = teardown;
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);
     window.addEventListener("keydown", key);
-  };
+  });
+
+  const change = useStable((id: string, patch: Partial<Widget>, immediate?: boolean) => {
+    const w = widgets.find((x) => x.id === id);
+    if (!w) return;
+    const list = widgets.map((x) => (x.id === id ? { ...x, ...patch } as Widget : x));
+    const cur = start.find((x) => x.id === id)!;
+    // A settings dialog sends the whole widget, size included: only a size that differs is a resize.
+    const resized = (patch.w !== undefined && patch.w !== w.w) || (patch.h !== undefined && patch.h !== w.h);
+    if (!resized) return onChange(list, immediate);
+    const width = clamp(patch.w ?? cur.w, cur.mw, COLS);
+    const edited = Object.keys(patch).some((k) => !["w", "h", "x", "y"].includes(k));
+    commit(settle(start, { ...cur, x: Math.min(cur.x, COLS - width), w: width, h: Math.max(patch.h ?? cur.h, floor(id)) }), list, edited);
+  });
+  const setMinHeight = useStable((id: string, needed: number) => {
+    const n = Math.ceil((needed + GAP) / (row + GAP));
+    setMinRows((m) => (m[id] === n ? m : { ...m, [id]: n }));
+  });
+  const remove = useStable((id: string) => { glide(); onChange(widgets.filter((x) => x.id !== id), true); });
+  const actions = useMemo<CellActions>(() => ({ shade, maximize, begin, change, setMinHeight, remove }), [shade, maximize, begin, change, setMinHeight, remove]);
 
   const place = (r: Rect): React.CSSProperties =>
     ({ width: r.width, height: r.height, transform: `translate(${r.left}px, ${r.top}px)` });
@@ -366,36 +445,12 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
   const ordered = [...widgets].sort((a, b) => (a.id < b.id ? -1 : 1));
   const cells = width > 0 && ordered.map((w) => {
     const b = boxes.get(w.id)!;
-    const Component = widgetComponent(w.type);
     const mine = gesture?.id === w.id ? gesture : null;
-    const hidden = !!maximized && maximized !== w.id;
+    const r = rect(b);
     return (
-      <div key={w.id} className={cx("widget-cell", mine && `is-${mine.kind}`, hidden && "hidden")} style={place(rect(b))} inert={hidden} data-widget-id={w.id}>
-        <FrameContext.Provider value={{
-          widget: w, editable, active: !!mine, shaded: shaded.has(w.id), onShade: () => shade(w.id),
-          maximized: maximized === w.id, onMaximize: () => maximize(w.id), resizing: mine?.kind === "resize" ? { w: b.w, h: b.h } : null,
-          onGrab: (e) => begin(w.id, "drag", e), onResizeStart: (e) => begin(w.id, "resize", e),
-          onChange: (patch, immediate) => {
-            const list = widgets.map((x) => (x.id === w.id ? { ...x, ...patch } as Widget : x));
-            const cur = start.find((x) => x.id === w.id)!;
-            // A settings dialog sends the whole widget, size included: only a size that differs is a resize.
-            const resized = (patch.w !== undefined && patch.w !== w.w) || (patch.h !== undefined && patch.h !== w.h);
-            if (!resized) return onChange(list, immediate);
-            const width = clamp(patch.w ?? cur.w, cur.mw, COLS);
-            const edited = Object.keys(patch).some((k) => !["w", "h", "x", "y"].includes(k));
-            commit(settle(start, { ...cur, x: Math.min(cur.x, COLS - width), w: width, h: Math.max(patch.h ?? cur.h, floor(w.id)) }), list, edited);
-          },
-          setMinHeight: (needed) => {
-            const n = Math.ceil((needed + GAP) / (row + GAP));
-            setMinRows((m) => (m[w.id] === n ? m : { ...m, [w.id]: n }));
-          },
-          onRemove: () => { glide(); onChange(widgets.filter((x) => x.id !== w.id), true); },
-        }}>
-          <Suspense fallback={<WidgetLoading />}>
-            {Component ? <Component widget={w as never} /> : <WidgetLoading />}
-          </Suspense>
-        </FrameContext.Provider>
-      </div>
+      <WidgetCell key={w.id} w={w} editable={editable} gesture={mine?.kind ?? null} shaded={shaded.has(w.id)} maximized={maximized === w.id}
+        hidden={!!maximized && maximized !== w.id} resizeW={mine?.kind === "resize" ? b.w : null} resizeH={mine?.kind === "resize" ? b.h : null}
+        left={r.left} top={r.top} width={r.width} height={r.height} actions={actions} />
     );
   });
 

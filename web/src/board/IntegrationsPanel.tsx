@@ -108,9 +108,9 @@ function InboundHooks({ board }: { board: Board }) {
             <div className="hint mono truncate">{h.url}</div>
             <div className="hint">{h.last_used_at ? `last used ${timeAgo(h.last_used_at)}` : "never used"}</div>
           </div>
-          <button className="btn ghost sm" onClick={() => copy(h.url).then(() => toast.info("URL copied"))}><CopyIcon /> Copy</button>
+          <button className="btn ghost sm" onClick={() => copy(h.url).then(() => toast.info("URL copied"), (e) => toast.error("Couldn't copy", e))}><CopyIcon /> Copy</button>
           <button className="btn ghost sm" title="A curl command that sends an example value for every column"
-            onClick={() => copy(exampleCurl(h.url, board, members)).then(() => toast.info("Example curl command copied"))}>
+            onClick={() => copy(exampleCurl(h.url, board, members)).then(() => toast.info("Example curl command copied"), (e) => toast.error("Couldn't copy", e))}>
             <CodeIcon /> Copy example curl
           </button>
           <button className="btn ghost icon sm danger" aria-label="Delete hook" onClick={async () => {

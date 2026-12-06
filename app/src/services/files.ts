@@ -143,6 +143,58 @@ export function checkUploadSize(ctx: Ctx, size: number): number {
   return size;
 }
 
+// ── large request bodies ──
+
+/** A request body above this size is "large". The API reads an upload into memory (a multipart form is not streamed),
+ *  and a Durable Object has 128 MB: one upload of 100 MB fits, two at the same time do not. */
+export const LARGE_BODY_BYTES = 16 * 2 ** 20;
+
+/** True when the request brings a large body, or a body of unknown length (no Content-Length). */
+export function hasLargeBody(request: Pick<Request, "method" | "headers" | "body">): boolean {
+  if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS" || request.body === null) return false;
+  const raw = request.headers.get("content-length");
+  if (raw === null || !/^\d+$/.test(raw.trim())) return true;
+  return Number(raw) > LARGE_BODY_BYTES;
+}
+
+/** One request with a large body at a time (TenantDO.fetch). The others wait in the order they came; a waiting request
+ *  holds no body in memory (the API has not read it yet). `enter` gives the function that ends the turn, or null when
+ *  the wait was too long or too many requests wait: the caller then answers 429 with Retry-After. */
+export class LargeBodyGate {
+  private busy = false;
+  private waiting: (() => void)[] = [];
+
+  constructor(private readonly maxWaitMs = 120_000, private readonly maxWaiting = 8) {}
+
+  async enter(): Promise<(() => void) | null> {
+    if (this.busy) {
+      if (this.waiting.length >= this.maxWaiting) return null;
+      const turn = await new Promise<boolean>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          this.waiting = this.waiting.filter((w) => w !== wake);
+          resolve(false);
+        }, this.maxWaitMs);
+        this.waiting.push(wake);
+      });
+      if (!turn) return null;
+    }
+    this.busy = true;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      // The turn goes to the next request directly: `busy` stays set, so no new request can take it first.
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.busy = false;
+    };
+  }
+}
+
 /** What `storeUpload` takes: a `File` from a multipart form, or bytes with a name. */
 export interface Upload {
   name: string;
@@ -201,9 +253,12 @@ export async function storeUpload(ctx: Ctx, actor: Actor, workspaceId: string, f
   if (opts.field && remoteStorage.put) f = await remoteStorage.put(ctx, actor, workspaceId, opts.field, up);
   f ??= await putFile(ctx, actor, workspaceId, up);
   try {
+    // The check before the write does not see uploads that ran at the same time (each one awaited its own write). This
+    // check and the insert have no await between them, so the sum of the records never passes the plan's storage.
+    if (!f.remote) checkStorage(ctx, f.size);
     return saveFile(ctx, f);
   } catch (e) {
-    // The workspace went away meanwhile: don't leave the object behind.
+    // The storage is full, or the workspace went away meanwhile: don't leave the object behind.
     if (!f.remote) ctx.waitUntil(ctx.env.FILES.delete(objectKey(ctx, f.storage_key)).catch(() => undefined));
     throw e;
   }

@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { registerFieldTypes } from "../fields/types";
 import type { Board, Field, Meta, Row } from "../lib/types";
 import { ganttColumns, guessGantt } from "../views/ganttFields";
-import { arrowPath, cascade, chartRange, colorLegend, dayDate, dayNumber, dragged, ganttGraph, ganttItem, ganttLines, ganttSpan, inConflict, scaleTicks, scheduleValues, shiftPoint,
+import { arrowPath, cascade, chartRange, clipSpan, colorLegend, dayDate, dayNumber, dragged, ganttGraph, ganttItem, ganttLines, ganttSpan, inConflict, scaleTicks, scheduleValues, shiftPoint,
   shiftValues, UNSCHEDULED, waitsFor, type GanttColumns, type GanttItem, type GanttSection } from "./ganttLayout";
 
 const date = (id: string, config = {}) => ({ id, name: id, type: "date", config }) as unknown as Field;
@@ -74,6 +74,17 @@ describe("reading items", () => {
     expect(ganttSpan(row({ start: "2026-11-02", end: "2026-11-05" }), two)).toEqual({ from: day("2026-11-02"), to: day("2026-11-05") });
     expect(ganttSpan(row({ start: "2026-11-02" }), two)).toEqual({ from: day("2026-11-02"), to: day("2026-11-02") });
     expect(ganttSpan(row({ end: "2026-11-05" }), two)).toEqual({ from: day("2026-11-05"), to: day("2026-11-05") });
+  });
+
+  it("ends a range on its end's day when only the start has a time", () => {
+    // The end is a day without a time: it names the last day, as the table shows it.
+    const start = new Date(2026, 4, 1, 14).toISOString();
+    expect(ganttSpan(row({ when: `${start}/2026-05-03` }), one)).toEqual({ from: day("2026-05-01"), to: day("2026-05-03") });
+    // An end at exactly midnight (a time) ends the day before.
+    const midnight = new Date(2026, 4, 3).toISOString();
+    expect(ganttSpan(row({ when: `${start}/${midnight}` }), one)).toEqual({ from: day("2026-05-01"), to: day("2026-05-02") });
+    // A resize by one day writes the day after the one shown.
+    expect(shiftValues({ row: row({ when: `${start}/2026-05-03` }), columns: one }, 0, 1)).toEqual({ when: `${start}/2026-05-04` });
   });
 
   it("puts reversed columns in order", () => {
@@ -251,6 +262,17 @@ describe("time scale", () => {
     expect(dayDate(r.to + 1).getDate()).toBe(1);
     expect(r.from).toBeLessThanOrEqual(day("2026-09-21"));
     expect(r.to).toBeGreaterThanOrEqual(day("2026-12-24"));
+  });
+
+  it("stays within twenty years of today, and cuts bars outside at its edges", () => {
+    const today = day("2026-11-02");
+    const typo = { from: day("0026-05-01"), to: day("0026-05-03") };
+    const r = chartRange([typo, { from: day("2026-11-10"), to: day("2026-11-12") }], today, "day", 0);
+    expect(r.from).toBeGreaterThanOrEqual(day("2006-11-01"));
+    expect(r.to - r.from).toBeLessThan(366 * 41);
+    expect(clipSpan(typo, r)).toEqual({ from: r.from, to: r.from, cutStart: true, cutEnd: false });
+    expect(clipSpan({ from: day("2026-11-01"), to: day("2999-01-01") }, r)).toEqual({ from: day("2026-11-01"), to: r.to, cutStart: false, cutEnd: true });
+    expect(clipSpan({ from: day("2026-11-10"), to: day("2026-11-12") }, r)).toEqual({ from: day("2026-11-10"), to: day("2026-11-12"), cutStart: false, cutEnd: false });
   });
 
   it("fills the width it's given", () => {
