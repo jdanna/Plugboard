@@ -73,7 +73,7 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 - JSON columns and boolean columns decode only if the table lists them in `JSON_COLUMNS` and `BOOL_COLUMNS`.
 - A board holds at most 10,000 rows (`MAX_BOARD_ROWS`).
 - Row queries (`rowQuery`) work in SQL when SQL can read every value they ask about, else in a `DataGraph` in
-  JavaScript. Both paths must give the same rows in the same order (`app/test/rowQueries.test.ts`).
+  JavaScript. Both paths must give the same rows in the same order (`app/test/rowQueries.test.ts`, `rowQueryFilters.*.test.ts`).
 - Rows keep computed values and search text (`services/computed.ts`). A new value that can change without a row, link
   or column write (the clock, names outside the row) must make its type `volatile`.
 - A new table name must not start with `_`. A new foreign key to the same table or to a later table must be nullable.

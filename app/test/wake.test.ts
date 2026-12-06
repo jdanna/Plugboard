@@ -1,7 +1,7 @@
 /** When a customer's job alarm rings (src/jobs.ts `nextWake`): at the next due schedule or integration sync, never every
  *  30 seconds just to look. Runs the real schema on Node's SQLite through a small stand-in for the Durable Object's
  *  `SqlStorage`. */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schedule from "../src/automations/schedule";
 import { Ctx } from "../src/ctx";
 import { Db } from "../src/db/sql";
@@ -49,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   PASSES.clear();
   for (const [k, v] of saved) PASSES.set(k, v);
   PROVIDERS.delete("records");
@@ -81,7 +82,8 @@ describe("scheduled automations", () => {
   it("queue the firing when it is due, then wait for the next one", async () => {
     await runDue(runner);
     addAutomation("a1", { next_run_at: iso(Date.now() - 1000) });
-    await new Promise((r) => setTimeout(r, MIN_GAP_MS + 50));
+    // A pass runs again only after MIN_GAP_MS. The test moves the clock, so it does not wait.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + MIN_GAP_MS + 50 });
     await runDue(runner);
     expect(db.value("SELECT COUNT(*) FROM job WHERE kind = 'run_schedule'")).toBe(1);
     const next = Date.parse(db.value<string>("SELECT next_run_at FROM automation WHERE id = 'a1'")!);
@@ -89,7 +91,7 @@ describe("scheduled automations", () => {
     // The queued firing is due now; after it, the next firing.
     db.run("UPDATE job SET status = 'done'");
     expect(nextWake(ctx())).toBe(next);
-  }, 10_000);
+  });
 
   it("without a time yet (a copied board) run the pass at once", async () => {
     await runDue(runner);
