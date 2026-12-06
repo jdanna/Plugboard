@@ -132,6 +132,12 @@ export class TenantDO extends DurableObject<Env> {
     return s;
   }
 
+  /** After the stored secret changed (a whole-server restore): build Better Auth again, so it signs with the secret
+   *  that the API checks cookies against. */
+  resetAuth(): void {
+    this.authInstance = undefined;
+  }
+
   auth(origin: string): Auth {
     if (!this.authInstance || this.authOrigin !== origin) {
       this.authInstance = makeAuth({
@@ -277,6 +283,7 @@ export class TenantDO extends DurableObject<Env> {
     const gone = () => Response.json({ detail: "This workspace's data was deleted" }, { status: 410, headers: { "Cache-Control": "no-store" } });
     if (this.wiped) return gone();
     // One large upload in memory at a time: the next one waits here, with its body still at the client.
+    // A streamed upload (PUT /api/v1/files/raw) does not wait: its bytes go to R2 chunk by chunk, not into memory.
     const release = hasLargeBody(request) ? await this.largeBodies.enter() : undefined;
     if (release === null) {
       return Response.json({ detail: "Another large upload is in progress. Try again in a moment.", code: "upload_busy" },

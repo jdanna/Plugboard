@@ -118,5 +118,12 @@ export async function handleDeliverWebhook(ctx: Ctx, payload: Record<string, any
 registerJob("run_automations", handleRunAutomations);
 registerJob(schedule.JOB, handleRunSchedule);
 registerJob("fan_out_webhooks", handleFanOutWebhooks);
-registerJob("deliver_webhook", handleDeliverWebhook);
+registerJob("deliver_webhook", handleDeliverWebhook, {
+  // A delivery whose job never returned (the server stopped) must not stay "pending" for ever.
+  interrupted: (ctx, payload) => {
+    if (typeof payload.delivery_id !== "string" && typeof payload.delivery_id !== "number") return;
+    ctx.db.run("UPDATE webhook_delivery SET status = 'failed', response_body = ? WHERE id = ? AND status = 'pending'",
+      "The server stopped while this was sent. Send it again.", payload.delivery_id);
+  },
+});
 registerPass({ name: "schedules", everySeconds: SCHEDULES_EVERY, due: schedule.nextDue, run: async (ctx) => void (await schedule.duePass(ctx)) });

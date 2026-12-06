@@ -82,10 +82,14 @@ type TargetIds = { view_id?: string | null; pane_id?: string | null; notebook_id
 type Target = { kind: string; workspace_id: string; board_id?: string; view_id?: string; pane_id?: string; notebook_id?: string };
 
 /** The page a link points at, which the caller must be able to edit (viewers can't publish pages). A member who was
- *  granted only some views of a board reaches the links of those views only: another view answers as one that is not there. */
-function target(ctx: Ctx, act: Actor, t: TargetIds): Target {
+ *  granted only some views of a board reaches the links of those views only: another view answers as one that is not there.
+ *  The same member does not list, make, change or delete the board's form links: a form asks about any column of the board
+ *  and adds items as its creator, outside the granted views too (as `viewsEditable` in routes/boards.ts and `fullAccess`
+ *  in routes/automations.ts refuse). */
+export function target(ctx: Ctx, act: Actor, t: TargetIds): Target {
   if (t.board_id) {
     const board = requireBoard(ctx, t.board_id, act, { write: true });
+    if (visibleViews(ctx, board, act) !== null) throw new Forbidden("You only have access to some views of this board, so you can't manage its forms");
     if (board.kind !== "board") throw new Invalid("Subitem boards can't have forms");
     return { kind: "form", workspace_id: board.workspace_id, board_id: board.id };
   }
@@ -255,6 +259,24 @@ publicRouter.post("/public/:token/unlock", async (c) => {
   if (link.kind === "calendar") throw new NotFound("Link not found");
   if (link.password_hash && !pl.checkPassword(b.password, link.password_hash)) throw new Forbidden("Wrong password");
   return c.json({ access: pl.grant(link) });
+});
+
+/** Whether `If-None-Match` names `etag` (a list, or a weak tag: a proxy that compresses the answer makes it weak). */
+export function matchesTag(header: string | null | undefined, etag: string): boolean {
+  return (header ?? "").split(",").some((t) => t.trim().replace(/^W\//, "") === etag);
+}
+
+/** What the page shows, as one version (services/publicLinks.ts `contentVersion`): the page asks for it on each poll and
+ *  fetches its content again only when it changes. The browser keeps the answer (`private, no-cache`) and asks again with
+ *  its ETag; a version that did not change answers 304 with no body. `Vary`: a locked link answers 403 without the grant. */
+publicRouter.get("/public/:token/version", (c) => {
+  const ctx = c.get("ctx");
+  const ls = scopeOf(c);
+  const version = pl.contentVersion(ctx, ls);
+  const etag = `"${version}"`;
+  const headers = { ETag: etag, "Cache-Control": "private, no-cache", Vary: "X-Public-Access" };
+  if (matchesTag(c.req.header("if-none-match"), etag)) return new Response(null, { status: 304, headers });
+  return c.json({ version }, 200, headers);
 });
 
 /** The catalog signed-in pages read at `/meta`, for a link's page. */

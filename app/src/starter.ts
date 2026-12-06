@@ -62,7 +62,11 @@ function signedIn(ctx: Ctx, userId: string): { caller: Caller; close: () => void
   caller.upload = async (path, name, data, contentType) => {
     const form = new FormData();
     form.append("file", new File([data], name, { type: contentType }));
-    return result(`POST ${path} (${name})`, await handle(new Request(base + path, { method: "POST", headers: { cookie }, body: form }), ctx.owner));
+    // An upload must state its length (api/routes/files.ts `uploadForm`): send the form as bytes.
+    const sent = new Response(form);
+    const bytes = await sent.arrayBuffer();
+    const headers = { cookie, "content-type": sent.headers.get("content-type") ?? "", "content-length": String(bytes.byteLength) };
+    return result(`POST ${path} (${name})`, await handle(new Request(base + path, { method: "POST", headers, body: bytes }), ctx.owner));
   };
   return { caller, close: () => ctx.db.run("DELETE FROM session WHERE id = ?", sid) };
 }

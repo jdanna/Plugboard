@@ -172,7 +172,7 @@ function WidgetPage({ widgets, onChange, editable = true, adding, onAddingChange
   return (
     <>
       {!widgets ? <Skeleton rows={6} /> : widgets.length ? (
-        <PageSearchContext.Provider value={search}><WidgetGrid widgets={widgets} onChange={onChange} editable={editable} fill={fill} /></PageSearchContext.Provider>
+        <PageSearchContext.Provider value={search}><WidgetGrid widgets={widgets} onChange={onChange} editable={editable} fill={fill} lazy /></PageSearchContext.Provider>
       ) : (
         <div className="empty">
           <p>{empty}</p>

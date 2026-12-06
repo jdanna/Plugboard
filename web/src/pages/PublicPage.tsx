@@ -1,5 +1,6 @@
-/** A public link (`/p/:token`): one board view, pane or notebook for anyone with the link, read-only and live (polled while
- *  the page is visible, lib/publicPoll.ts; there's no live feed without an account), or a board's form (PublicForm). Every call goes through the link (lib/api.ts
+/** A public link (`/p/:token`): one board view, pane or notebook for anyone with the link, read-only and live (while the
+ *  page is visible it polls the page's version and fetches again only what a new version makes out of date,
+ *  lib/publicPoll.ts; there's no live feed without an account), or a board's form (PublicForm). Every call goes through the link (lib/api.ts
  *  `setPublicLink`), whose server routes answer only within what the page shows. The usual views, widgets and notebook
  *  editor render it, as a workspace viewer would see them. */
 import { LockClosedIcon, MagnifyingGlassIcon } from "@radix-ui/react-icons";
@@ -15,7 +16,7 @@ import { useWorkspace, WorkspaceContext } from "../layout/workspace";
 import { api, ApiError, apiUrl, needsGrant, publicPicture, setPublicLink } from "../lib/api";
 import { useBoard, useDebounced, useMembers, useMeta, useNotebook, usePane, useRows } from "../lib/hooks";
 import { useFileViewing } from "../lib/files";
-import { publicRefetchInterval } from "../lib/publicPoll";
+import { publicRefetchInterval, usePublicVersion } from "../lib/publicPoll";
 import { lazyNamed, useOpenedOnce } from "../lib/lazy";
 import type { ViewConfig, Workspace } from "../lib/types";
 import { colorStyle } from "../lib/util";
@@ -45,11 +46,14 @@ export function PublicPage() {
   // Before any query of this render runs, so none reaches the signed-in API.
   setPublicLink({ token, access });
   useEffect(() => {
+    // Only the version polls and refetches on focus (it sets its own `refetchOnWindowFocus`).
     qc.setDefaultOptions({ queries: { ...qc.getDefaultOptions().queries, refetchInterval: publicRefetchInterval, refetchIntervalInBackground: false,
-      refetchOnWindowFocus: true } });
+      refetchOnWindowFocus: false } });
   }, [qc]);
   const info = useQuery({ queryKey: ["public", token, access], queryFn: () => api.get<PublicInfo>(""), retry: false });
   const meta = useMeta();
+  // A form has nothing to keep current.
+  usePublicVersion(token, access, !!info.data && !info.data.locked && info.data.kind !== "form");
   useTab(info.data?.title, info.data?.icon);
   const unlock = (grant: string) => {
     try { sessionStorage.setItem(accessKey(token), grant); } catch { /* the grant just won't outlive this page */ }
@@ -209,7 +213,7 @@ function PublicPane({ paneId }: { paneId: string }) {
         </div>
         {widgets.length ? (
           <PageSearchContext.Provider value={search}>
-            <WidgetGrid key={tab} widgets={widgets} fill={pane.data.fill_height} onChange={noop} editable={false} />
+            <WidgetGrid key={tab} widgets={widgets} fill={pane.data.fill_height} onChange={noop} editable={false} lazy />
           </PageSearchContext.Provider>
         ) : <div className="empty">Nothing to show.</div>}
         <PublicFoot />

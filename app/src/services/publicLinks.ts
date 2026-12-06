@@ -10,7 +10,7 @@
  *  server, trim values to that scope's columns, and refuse filters, sorts and search on any other column, so nothing a
  *  page leaves out ever reaches the browser. Links go when their page or view is deleted (trashing too) and with their
  *  creator. */
-import { createHmac, scryptSync, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, scryptSync, timingSafeEqual } from "node:crypto";
 import type { Ctx } from "../ctx";
 import { ids } from "../db/sql";
 import { fieldType, groupsRows, holdsDates, registeredTypes } from "../fields/base";
@@ -22,7 +22,7 @@ import { Forbidden, NotFound } from "./errors";
 import { matchesTypes } from "./fileKinds";
 import { boardFields } from "./fields";
 import { GROUP_TOKEN, ROW_META, activeClauses } from "./filters";
-import type { DataGraph } from "./graph";
+import { DataGraph } from "./graph";
 import { type Stored, visibleWidgets } from "./layouts";
 import { getMembership } from "./memberships";
 import { trusted } from "./actor";
@@ -452,6 +452,49 @@ export function matchingScopes(ls: LinkScope, boardId: string, filters: Record<s
 
 export function knownColumns(fields: { id: string }[]): Set<string> {
   return new Set([...fields.map((f) => f.id), GROUP_TOKEN, ...Object.keys(ROW_META)]);
+}
+
+// ── change detection ──
+
+/** The longest time (ms) a page keeps a version when its boards have a volatile column (the clock, a board's name):
+ *  such values change with no write, so the version changes at least this often. */
+export const VOLATILE_MS = 5 * 60_000;
+/** The longest time (ms) any page keeps a version. This is a safety net for a change that no marker below records (a
+ *  grant of the link's creator, a restore, a linked page). */
+export const SAFETY_MS = 30 * 60_000;
+
+/** One text per board set: what can change in the rows a page shows. Kept values (`row.computed`, services/computed.ts)
+ *  change when a linked row, a reference or subitem math changes, so the rows of other boards need no read here. */
+const ROWS_MARK = `SELECT count(*) AS n, group_concat(id || ':' || updated_at || ':' || position || ':' || ifnull(group_id, '') || ':'
+  || ifnull(computed_cv, '') || ':' || length(data) || ':' || ifnull(length(computed), '') || ':' || ifnull(length(title), ''), ';') AS t
+  FROM "row" WHERE board_id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL`;
+
+/** A text that changes when anything the link's page shows changes: its boards (name, kept-values version), their
+ *  columns, views and groups, their live rows, the pane's layout, the notebooks, and the link itself. It reads no row
+ *  values and computes none, so a page can ask for it often (routes/publicLinks.ts `/version`). It can change when the
+ *  page does not (it covers every row of a board, not only the rows of the page's scopes); it does not stay the same
+ *  longer than VOLATILE_MS or SAFETY_MS after a change it cannot see. `now`: for tests. */
+export function contentVersion(ctx: Ctx, ls: LinkScope, now = Date.now()): string {
+  const link = ls.link;
+  const boardIds = ids([...ls.boards.keys()]);
+  const parts: unknown[] = [link.id, link.kind, link.updated_at];
+  let bucket = SAFETY_MS;
+  if (ls.boards.size) {
+    parts.push(ctx.db.raw("SELECT id, name, color, icon, default_view_id, computed_version, updated_at FROM board WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id", boardIds));
+    for (const table of ["field", "board_view", "board_group"]) {
+      parts.push(ctx.db.raw(`SELECT count(*) AS n, group_concat(id || ':' || updated_at || ':' || position || ':' || name || ':' || ${table === "board_group" ? "ifnull(color, '')" : "config"}, ';') AS t
+        FROM ${table} WHERE board_id IN (SELECT value FROM json_each(?))`, boardIds));
+    }
+    parts.push(ctx.db.raw(ROWS_MARK, boardIds));
+    const g = new DataGraph(ctx);
+    g.loadSchema(ls.boards.keys());
+    const volatile = [...ls.boards.keys()].some((b) => g.boardFields(b).some((f) => g.ftype(f).hasValue && g.ftype(f).volatile(g)));
+    if (volatile) bucket = VOLATILE_MS;
+  }
+  if (ls.pane) parts.push([ls.pane.id, ls.pane.name, ls.pane.color, ls.pane.updated_at, ls.pane.fill_height, ls.pane.tabs, ls.widgets]);
+  for (const nb of ls.notebooks.values()) parts.push([nb.id, nb.updated_at, nb.version]);
+  parts.push(Math.floor(now / bucket));
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 }
 
 export { fieldType };

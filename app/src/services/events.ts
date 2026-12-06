@@ -140,11 +140,15 @@ export function eventFromDict(d: Record<string, any>): DomainEvent {
   };
 }
 
-/** Queue a live message; the TenantDO sends it after the request. Large messages shrink to their routing keys. */
-export function notify(ctx: Ctx, payload: Record<string, unknown>): void {
+/** Queue a live message; the TenantDO sends it after the request. Large messages shrink to their routing keys.
+ *  `o` is the client id of the browser tab whose request caused the message (`ctx.client`). A job has none. The hub
+ *  sends `o` only to the socket of that tab (src/realtime.ts). */
+export function notify(ctx: Ctx, message: Record<string, unknown>): void {
+  const { o: _o, ...rest } = message;
+  const payload: Record<string, unknown> = ctx.client ? { ...rest, o: ctx.client } : rest;
   const body = JSON.stringify(payload);
   if (body.length > 7000) {
-    ctx.live.push(Object.fromEntries(["t", "w", "b", "r", "v", "to"].filter((k) => k in payload).map((k) => [k, payload[k]])));
+    ctx.live.push(Object.fromEntries(["t", "w", "b", "r", "v", "to", "o"].filter((k) => k in payload).map((k) => [k, payload[k]])));
   } else ctx.live.push(payload);
 }
 

@@ -233,7 +233,8 @@ router.get("/automations/:automation_id/runs", (c) => {
   const ctx = c.get("ctx");
   const id = uuidParam(c, "automation_id");
   const q = query(c, RunsQuery);
-  get(ctx, id, actorOf(c), false);
+  // A run log holds rendered values (webhook bodies, addresses): only a person who may change the automation reads it.
+  get(ctx, id, actorOf(c));
   const runs = ctx.db.all<AutomationRun>("automation_run", "SELECT * FROM automation_run WHERE automation_id = ? ORDER BY id DESC LIMIT ?",
     id, q.limit);
   return c.json(runs.map((r) => ({

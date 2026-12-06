@@ -824,6 +824,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/files/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload Raw
+         * @description Upload a file as the request body (no form). The body goes to storage as a stream, so the file is never whole in memory:
+         *     use this route for large files. Give `workspace_id` (with an optional `field_id`, as `POST /files`), or `row_id` and `field_id`
+         *     (the file is also added to that row's Files column). `Content-Length` is required (411 without it). `Content-Type` is the file's type.
+         *     A column that keeps its files in a connected service is refused (422): send a form to that column.
+         */
+        put: operations["upload_raw_api_v1_files_raw_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/files/{file_id}": {
         parameters: {
             query?: never;
@@ -2897,10 +2920,11 @@ export interface paths {
         put?: never;
         /**
          * Monday Import
-         * @description Each monday.com board as a new board, all or nothing: groups, items, subitems, columns, files, and updates as
-         *     comments; connections between boards imported together connect the new boards. Nothing on monday.com changes.
-         *     Answers as it goes (NDJSON: `progress` lines, then `done` with the results or `error`). The import runs in its own
-         *     session and carries on if the page goes away. One import per person at a time.
+         * @description Start an import: each monday.com board as a new board, all or nothing (groups, items, subitems, columns, files, and
+         *     updates as comments; connections between boards imported together connect the new boards). Nothing on monday.com
+         *     changes. The import is a job: the answer is the run, and the page polls it
+         *     (`GET /workspaces/{workspace_id}/import/monday/runs/{run_id}`). The import carries on if the page goes away. One import
+         *     per person at a time (409). Limits: 10,000 items and subitems per import, 25 MB per file, 5,000 updates per board.
          */
         post: operations["monday_import_api_v1_workspaces__workspace_id__import_monday_post"];
         delete?: never;
@@ -2923,6 +2947,48 @@ export interface paths {
          * @description The boards a monday.com API key can see, to choose from. Nothing on monday.com changes, and the key isn't kept.
          */
         post: operations["monday_boards_api_v1_workspaces__workspace_id__import_monday_boards_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/import/monday/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Monday Import Runs
+         * @description The caller's monday.com imports into this workspace, the newest first: the one that runs, or the result of the last
+         *     one. A person's next import deletes the earlier runs.
+         */
+        get: operations["monday_import_runs_api_v1_workspaces__workspace_id__import_monday_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/import/monday/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Monday Import Run
+         * @description One monday.com import of the caller: its step and progress while it runs, then its results, or its error. A failed
+         *     import removes what it made; `undone` says when that is complete.
+         */
+        get: operations["monday_import_run_api_v1_workspaces__workspace_id__import_monday_runs__run_id__get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5568,8 +5634,8 @@ export interface components {
         };
         /**
          * MondayImportEvent
-         * @description One line of a monday.com import's answer (NDJSON): `progress` (a step: `message`, with `done` of `total` when it's
-         *     counted), then `done` with `results`, or `error` with its `message` (nothing was added).
+         * @description Not sent any more: the monday.com import is a job, and the page polls `MondayImportRun`. The integration imports
+         *     send `IntegrationImportEvent` lines.
          */
         MondayImportEvent: {
             /** Done */
@@ -5629,6 +5695,45 @@ export interface components {
             problems: components["schemas"]["ItemProblem"][];
             /** Subitems */
             subitems: number;
+        };
+        /**
+         * MondayImportRun
+         * @description One monday.com import. While `status` is `running`: the step it is on (`message`, with `done` of `total` when the
+         *     step is counted). `done`: `results`, one per board. `failed`: `error`; the import then removes what it made, and
+         *     `undone` is true when nothing of it is left.
+         */
+        MondayImportRun: {
+            /** Done */
+            done: number | null;
+            /** Error */
+            error: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Message */
+            message: string | null;
+            /** Results */
+            results: components["schemas"]["MondayImportResult"][] | null;
+            /** Started At */
+            started_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "done" | "failed";
+            /** Total */
+            total: number | null;
+            /** Undone */
+            undone: boolean;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
         };
         /**
          * MondayKeyIn
@@ -9078,6 +9183,51 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_raw_api_v1_files_raw_put: {
+        parameters: {
+            query: {
+                name: string;
+                workspace_id?: string | null;
+                field_id?: string | null;
+                row_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Content-Length is missing */
+            411: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -13486,14 +13636,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description One event per line: progress as it goes, then done or error */
-            200: {
+            /** @description The run that started */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MondayImportEvent"];
-                    "application/x-ndjson": unknown;
+                    "application/json": components["schemas"]["MondayImportRun"];
                 };
             };
             /** @description Validation Error */
@@ -13529,6 +13678,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MondayBoard"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monday_import_runs_api_v1_workspaces__workspace_id__import_monday_runs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MondayImportRun"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    monday_import_run_api_v1_workspaces__workspace_id__import_monday_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MondayImportRun"];
                 };
             };
             /** @description Validation Error */

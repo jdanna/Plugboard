@@ -15,9 +15,14 @@
  *
  *  The session, memberships and visibility are re-checked every minute. The original did so on a timer; a timer would
  *  keep the object in memory, so here the check runs before the first message sent to, or taken from, a client whose
- *  minute is up: sign-out, removal or lost access still cuts the feed before anything else is relayed. */
+ *  minute is up: sign-out, removal or lost access still cuts the feed before anything else is relayed.
+ *
+ *  Origin: a browser tab sends its client id with each request and when it opens its socket. A message that a request
+ *  caused carries that id as `o` (`notify`). The hub sends every message to the same sockets as before. Only the socket
+ *  that was opened with the same id gets `o`; every other socket gets the message without it. Thus a tab learns which
+ *  messages its own requests caused, and no client learns the id of another. The id decides nothing about access. */
 import { SESSION_COOKIE_NAMES, userFromCookie } from "./api/deps";
-import type { Ctx } from "./ctx";
+import { type Ctx, clientId } from "./ctx";
 import { workspaceVisibility } from "./services/access";
 import { EVENT_TYPES } from "./services/events";
 
@@ -37,6 +42,8 @@ interface Attachment {
   sub?: string[] | null;
   /** The subscription is in `_meta` under `live:sub:<id>`. */
   big?: boolean;
+  /** The client id of the browser tab. It is in the attachment so that it is still known after hibernation. */
+  o?: string;
 }
 
 interface Client {
@@ -46,6 +53,17 @@ interface Client {
   /** Boards the client shows; null = every visible board. */
   subscribed: Set<string> | null;
   checked: number;
+  /** The client id of the browser tab, or null if it sent none. */
+  origin: string | null;
+}
+
+/** What `Hub.authorize` gives and `Hub.accept` takes. */
+export interface LiveAuth {
+  userId: string;
+  cookies: Record<string, string>;
+  boards: Map<string, Set<string>>;
+  /** The client id of the request that opens the socket (`ctx.client`). */
+  client?: string | null;
 }
 
 /** One round of access checks: what each user can see, worked out once per workspace and once per user, and shared by
@@ -136,20 +154,22 @@ export class Hub {
   }
 
   /** (session cookies, workspace → visible board ids) for a request's cookies, or null if they hold no valid session.
-   *  `round`: the round of checks this one belongs to, when more sockets are checked in the same stretch. */
-  static authorize(ctx: Ctx, cookies: Record<string, string>, round = new Round(ctx)): { userId: string; cookies: Record<string, string>; boards: Map<string, Set<string>> } | null {
+   *  `round`: the round of checks this one belongs to, when more sockets are checked in the same stretch.
+   *  `client` is the client id of the request (`ctx.client`), which `accept` keeps for the socket. */
+  static authorize(ctx: Ctx, cookies: Record<string, string>, round = new Round(ctx)): LiveAuth | null {
     const kept = Object.fromEntries(SESSION_COOKIE_NAMES.filter((n) => cookies[n]).map((n) => [n, cookies[n]]));
     const user = userFromCookie(ctx, kept);
-    return user ? { userId: user.id, cookies: kept, boards: round.boards(user.id) } : null;
+    return user ? { userId: user.id, cookies: kept, boards: round.boards(user.id), client: ctx.client } : null;
   }
 
   /** Take a new socket for an authorized session; returns the client's end. */
-  accept(auth: { userId: string; cookies: Record<string, string>; boards: Map<string, Set<string>> }): WebSocket {
+  accept(auth: LiveAuth): WebSocket {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
+    const origin = clientId(auth.client);
     this.state.acceptWebSocket(server, [auth.userId.slice(0, 256)]);
-    server.serializeAttachment({ id: crypto.randomUUID(), u: auth.userId, c: auth.cookies, sub: null } satisfies Attachment);
-    this.clients.set(server, { userId: auth.userId, boards: auth.boards, subscribed: null, checked: Date.now() });
+    server.serializeAttachment({ id: crypto.randomUUID(), u: auth.userId, c: auth.cookies, sub: null, ...(origin ? { o: origin } : {}) } satisfies Attachment);
+    this.clients.set(server, { userId: auth.userId, boards: auth.boards, subscribed: null, checked: Date.now(), origin });
     return client;
   }
 
@@ -183,7 +203,7 @@ export class Hub {
       return null;
     }
     const sub = a.big ? ctx.db.meta<string[]>(SUB_KEY + a.id) ?? null : a.sub ?? null;
-    const client: Client = { userId: a.u, boards: auth.boards, subscribed: sub ? new Set(sub) : null, checked: Date.now() };
+    const client: Client = { userId: a.u, boards: auth.boards, subscribed: sub ? new Set(sub) : null, checked: Date.now(), origin: clientId(a.o) };
     this.clients.set(ws, client);
     return client;
   }
@@ -239,7 +259,7 @@ export class Hub {
     const big = list !== null && list.length > ATTACHED_SUBSCRIPTIONS;
     if (big) ctx.db.setMeta(SUB_KEY + a.id, list);
     else if (a.big) ctx.db.run("DELETE FROM _meta WHERE key = ?", SUB_KEY + a.id);
-    ws.serializeAttachment({ id: a.id, u: a.u, c: a.c, sub: big ? null : list, big } satisfies Attachment);
+    ws.serializeAttachment({ id: a.id, u: a.u, c: a.c, sub: big ? null : list, big, ...(a.o ? { o: a.o } : {}) } satisfies Attachment);
   }
 
   /** A message from a client: `ping`, or `{"subscribe": [board ids] | null}`. Anything else is ignored. */
@@ -277,15 +297,20 @@ export class Hub {
     for (const [ws, c] of [...this.clients]) this.current(ctx, ws, c, round);
     const refreshed = new Set<string>();
 
-    for (const msg of messages) {
-      const payload = JSON.stringify(msg);
+    for (const full of messages) {
+      // `o`: the client id of the tab whose request caused the message. Only that tab's socket gets it.
+      const { o, ...msg } = full;
+      const origin = clientId(o);
+      const plain = JSON.stringify(msg);
+      const own = origin ? JSON.stringify({ ...msg, o: origin }) : plain;
+      const payload = (c: Client) => (origin !== null && c.origin === origin ? own : plain);
       if (msg.to) {
-        for (const [ws, c] of [...this.clients]) if (c.userId === msg.to) this.send(ws, payload);
+        for (const [ws, c] of [...this.clients]) if (c.userId === msg.to) this.send(ws, payload(c));
         continue;
       }
       const wsId = msg.w, boardId = msg.b, kind = String(msg.t ?? "");
       if (!msg.v || typeof wsId !== "string") {
-        for (const [ws, c] of [...this.clients]) if (hears(c, wsId, boardId, pageEvent(kind))) this.send(ws, payload);
+        for (const [ws, c] of [...this.clients]) if (hears(c, wsId, boardId, pageEvent(kind))) this.send(ws, payload(c));
         continue;
       }
       const seen = before.get(wsId)!;
@@ -305,7 +330,7 @@ export class Hub {
       for (const [ws, was] of seen) {
         const c = this.clients.get(ws);
         // Also tell clients that just lost sight of the board, so it leaves their sidebar.
-        if (c && ((typeof boardId === "string" && was.has(boardId)) || hears(c, wsId, boardId, true))) this.send(ws, payload);
+        if (c && ((typeof boardId === "string" && was.has(boardId)) || hears(c, wsId, boardId, true))) this.send(ws, payload(c));
       }
     }
   }

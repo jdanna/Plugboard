@@ -51,6 +51,9 @@ export function useUpload() {
     if (!list.length) return;
     const remote = remoteFiles(field);
     await run(() => track(remote ? list.slice(0, 1) : list, (f, onProgress) => {
+      // A file for Plugboard's own storage goes through the streamed route. A connected service (a record column, or a
+      // Files column with `storage`) takes a form.
+      if (!remote && !field.config?.storage) return api.uploadFile(f, { row_id: row.id, field_id: field.id }, onProgress);
       const form = new FormData();
       form.append("file", f);
       return api.upload(remote ? `/rows/${row.id}/records/${field.id}/upload` : `/rows/${row.id}/fields/${field.id}/files`, form, onProgress);

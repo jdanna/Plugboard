@@ -3,7 +3,9 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../edition", () => ({ noteResponse: () => {} }));
-const { connectRealtime, heardTooLate, reconnectDelay } = await import("./realtime");
+const { CLIENT_ID } = await import("./api");
+const { registerEventTypes } = await import("./events");
+const { UPDATE_ROW_KEY, connectRealtime, heardTooLate, ownRowEdits, reconnectDelay, rowEditEvent } = await import("./realtime");
 
 /** A WebSocket that the test opens, answers and drops by hand. */
 class FakeSocket {
@@ -108,5 +110,216 @@ describe("heardTooLate", () => {
     new QueryObserver(qc, { queryKey: ["order", "b"], enabled: false });
     expect(heardTooLate(qc, 2_000)).toHaveLength(2);
     vi.useRealTimers();
+  });
+});
+
+/** The flags of the server's registry (`EVENT_TYPES` in app/src/services/events.ts) for the events these tests send. */
+const FLAGS = {
+  public: false, page: null, renames: false, schema: false, structural: false, columns: false, row: null, linking: false,
+  comments: false, subitems: false, bulk: false, trash: false, inbox: false, reset: false, visibility: "never",
+};
+const EVENTS = {
+  "row.updated": { ...FLAGS, public: true, row: "patch", linking: true },
+  "row.reordered": { ...FLAGS, row: "place" },
+  "row.restored": { ...FLAGS, public: true, row: "place", linking: true, trash: true },
+  "subitems.changed": { ...FLAGS, row: "patch", subitems: true },
+  "comment.created": { ...FLAGS, public: true, row: "patch", comments: true },
+  "rows.bulk": { ...FLAGS, structural: true, bulk: true, trash: true },
+};
+
+describe("this tab's own live messages", () => {
+  const ROW = { id: "r1", board_id: "b", group_id: "g", position: 1, values: { f: "new" }, updated_at: "2026-06-01T12:00:00.000Z" };
+  const msg = (extra: Record<string, unknown> = {}) => JSON.stringify({ t: "row.updated", w: "w", b: "b", r: "r1", u: "u", ...extra });
+  let qc: QueryClient;
+  let fetched: string[];
+  let spy: { mock: { calls: unknown[] } };
+  let sock: FakeSocket;
+  let stop: () => void;
+
+  /** One `useUpdateRow` edit as the mutation cache sees it: the same key and variables, with `answer` as the request. */
+  const edit = (rowId: string, answer: () => Promise<unknown> = async () => ROW) =>
+    qc.getMutationCache().build(qc, { mutationKey: [UPDATE_ROW_KEY], mutationFn: answer }).execute({ rowId }).catch(() => undefined);
+  const rowFetches = () => fetched.filter((u) => u.includes("/rows/r1"));
+  const flushed = () => vi.advanceTimersByTimeAsync(600);
+
+  beforeEach(() => {
+    FakeSocket.all = [];
+    fetched = [];
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("fetch", async (url: string) => {
+      fetched.push(url);
+      return new Response(JSON.stringify(ROW), { status: 200 });
+    });
+    registerEventTypes({ events: EVENTS } as never);
+    qc = new QueryClient();
+    qc.setQueryData(["rows", "b", { filters: [] }], { rows: [ROW], total: 1, limit: 0, offset: 0 });
+    spy = vi.spyOn(qc, "invalidateQueries");
+    stop = connectRealtime(qc);
+    sock = FakeSocket.all[0];
+    sock.open();
+    (spy as unknown as { mockClear: () => void }).mockClear();
+  });
+  afterEach(() => {
+    stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const keys = () => (spy.mock.calls as [{ queryKey?: unknown[] }?][]).map(([f]) => JSON.stringify(f?.queryKey));
+
+  it("opens the socket with the tab's client id, which is 32 hexadecimal characters", () => {
+    expect(CLIENT_ID).toMatch(/^[0-9a-f]{32}$/);
+    expect(sock.url.endsWith(`/api/ws?client=${CLIENT_ID}`)).toBe(true);
+  });
+
+  it("does not fetch the row again after its own edit, but still refetches the orders and filtered lists", async () => {
+    await edit("r1");
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toEqual([]);
+    expect(keys()).not.toContain('["row","r1"]');
+    expect(keys()).not.toContain('["activity","r1"]');
+    expect(keys()).toContain('["order","b"]');
+    expect(keys()).toContain('["rows","b"]');
+    expect(keys()).toContain('["notebook-refs"]');
+  });
+
+  it("does not fetch the row when the message comes before the edit's answer", async () => {
+    let answer!: (row: unknown) => void;
+    const done = edit("r1", () => new Promise((r) => { answer = r; }));
+    await vi.advanceTimersByTimeAsync(0);
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toEqual([]);
+    answer(ROW);
+    await done;
+  });
+
+  it("does not fetch the row after its own edit that only moved it", async () => {
+    await edit("r1");
+    sock.receive(msg({ t: "row.reordered", o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toEqual([]);
+  });
+
+  it("fetches the row for a message of another tab, of another person, or of a job", async () => {
+    await edit("r1");
+    sock.receive(msg());
+    await flushed();
+    expect(rowFetches()).toEqual(["/api/v1/rows/r1?format=values"]);
+    expect(keys()).toContain('["row","r1"]');
+    expect(keys()).toContain('["activity","r1"]');
+  });
+
+  it("fetches the row for a message with another client id", async () => {
+    await edit("r1");
+    sock.receive(msg({ o: "f".repeat(32) }));
+    await flushed();
+    expect(rowFetches()).toHaveLength(1);
+  });
+
+  it("fetches the row for its own request that is not a `useUpdateRow` edit", async () => {
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toHaveLength(1);
+  });
+
+  it("fetches the row when the edit of this tab was of another row", async () => {
+    await edit("r2");
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toHaveLength(1);
+  });
+
+  it("fetches the row when its edit failed", async () => {
+    await edit("r1", async () => { throw new Error("no"); });
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toHaveLength(1);
+  });
+
+  it("fetches the row when the same batch also holds a message about it from somewhere else", async () => {
+    await edit("r1");
+    sock.receive(msg({ o: CLIENT_ID }));
+    sock.receive(msg());
+    await flushed();
+    expect(rowFetches()).toHaveLength(1);
+    await edit("r1");
+    sock.receive(msg());
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toHaveLength(2);
+  });
+
+  it("lets one edit cover one message: two own messages after one edit fetch the row", async () => {
+    await edit("r1");
+    sock.receive(msg({ o: CLIENT_ID }));
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toHaveLength(1);
+  });
+
+  it("covers two own messages in one batch with two edits", async () => {
+    await edit("r1");
+    await edit("r1");
+    sock.receive(msg({ o: CLIENT_ID }));
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toEqual([]);
+  });
+
+  it("handles its own messages of other kinds in full", async () => {
+    await edit("r1");
+    sock.receive(msg({ t: "comment.created", o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toHaveLength(1);
+    expect(keys()).toContain('["comments","r1"]');
+    expect(keys()).toContain('["row","r1"]');
+  });
+
+  it("fetches the row for an own message that comes long after the edit's answer", async () => {
+    await edit("r1");
+    await vi.advanceTimersByTimeAsync(6_000);
+    sock.receive(msg({ o: CLIENT_ID }));
+    await flushed();
+    expect(rowFetches()).toHaveLength(1);
+  });
+});
+
+describe("rowEditEvent", () => {
+  it("is true only for a change of one row's values, group or position", () => {
+    const ev = (name: keyof typeof EVENTS) => EVENTS[name] as never;
+    expect(rowEditEvent(ev("row.updated"))).toBe(true);
+    expect(rowEditEvent(ev("row.reordered"))).toBe(true);
+    expect(rowEditEvent(ev("row.restored"))).toBe(false);
+    expect(rowEditEvent(ev("subitems.changed"))).toBe(false);
+    expect(rowEditEvent(ev("comment.created"))).toBe(false);
+    expect(rowEditEvent(ev("rows.bulk"))).toBe(false);
+  });
+});
+
+describe("ownRowEdits", () => {
+  it("stops listening on `stop`", async () => {
+    const qc = new QueryClient();
+    const own = ownRowEdits(qc);
+    own.stop();
+    await qc.getMutationCache().build(qc, { mutationKey: [UPDATE_ROW_KEY], mutationFn: async () => ({}) }).execute({ rowId: "r1" });
+    expect(own.covers("r1")).toBe(false);
+  });
+
+  it("ignores mutations with another key", async () => {
+    const qc = new QueryClient();
+    const own = ownRowEdits(qc);
+    await qc.getMutationCache().build(qc, { mutationKey: ["other"], mutationFn: async () => ({}) }).execute({ rowId: "r1" });
+    expect(own.covers("r1")).toBe(false);
+    own.stop();
+  });
+
+  it("uses the mutation key that `useUpdateRow` has", async () => {
+    const { readFileSync } = await import("node:fs");
+    const hooks = readFileSync("src/lib/hooks.ts", "utf8"); // Vitest runs in `web/`
+    expect(hooks).toContain(`const UPDATE_ROW = ["${UPDATE_ROW_KEY}"];`);
+    expect(hooks).toMatch(/export function useUpdateRow\(\) \{[\s\S]{0,200}mutationKey: UPDATE_ROW,/);
   });
 });

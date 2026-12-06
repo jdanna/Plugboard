@@ -303,7 +303,7 @@ router.get("/fields/:field_id/options", (c) => {
   return c.json(rows.map((r) => ({ id: r.id, title: g.title(r) })));
 });
 
-const FormulaCheckIn = z.object({ expression: z.string(), row_id: Uuid.nullable().optional(), field_id: Uuid.nullable().optional() });
+const FormulaCheckIn = z.object({ expression: z.string().max(20_000), row_id: Uuid.nullable().optional(), field_id: Uuid.nullable().optional() });
 const TOO_DEEP = "Formula is too deeply nested";
 
 /** A stack overflow (Python's RecursionError): a formula nested too deeply to parse or evaluate. */

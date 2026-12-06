@@ -149,9 +149,26 @@ export function checkUploadSize(ctx: Ctx, size: number): number {
  *  and a Durable Object has 128 MB: one upload of 100 MB fits, two at the same time do not. */
 export const LARGE_BODY_BYTES = 16 * 2 ** 20;
 
-/** True when the request brings a large body, or a body of unknown length (no Content-Length). */
-export function hasLargeBody(request: Pick<Request, "method" | "headers" | "body">): boolean {
+/** The route that takes a file as the request body and sends it to R2 as a stream (api/routes/files.ts). */
+export const STREAMED_UPLOAD_PATH = "/api/v1/files/raw";
+
+/** True for a request to the streamed upload route. */
+export function isStreamedUpload(request: Pick<Request, "method"> & { url?: string }): boolean {
+  if (request.method !== "PUT" || !request.url) return false;
+  try {
+    return new URL(request.url).pathname === STREAMED_UPLOAD_PATH;
+  } catch {
+    return false;
+  }
+}
+
+/** True when the request brings a large body, or a body of unknown length (no Content-Length), that the API reads into
+ *  memory. A streamed upload is not such a body: the route never reads it into memory. The bytes go from the request
+ *  to R2 one chunk at a time, so many streamed uploads can run at the same time. The route refuses a request without
+ *  Content-Length before it reads the body. */
+export function hasLargeBody(request: Pick<Request, "method" | "headers" | "body"> & { url?: string }): boolean {
   if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS" || request.body === null) return false;
+  if (isStreamedUpload(request)) return false;
   const raw = request.headers.get("content-length");
   if (raw === null || !/^\d+$/.test(raw.trim())) return true;
   return Number(raw) > LARGE_BODY_BYTES;
@@ -226,9 +243,83 @@ export async function putFile(ctx: Ctx, actor: Actor, workspaceId: string, file:
   const ctype = up.type || guessType(name) || "application/octet-stream";
   const key = `${workspaceId}/${id}/${name}`;
   await ctx.env.FILES.put(objectKey(ctx, key), up.body as ArrayBuffer, { httpMetadata: { contentType: ctype } });
+  return fileRecord(actor, workspaceId, id, key, name, ctype, up.size);
+}
+
+function fileRecord(actor: Actor, workspaceId: string, id: string, key: string, name: string, ctype: string, size: number): StoredFile {
   const now = nowIso();
-  return { id, workspace_id: workspaceId, storage_key: key, filename: name, content_type: ctype, size: up.size, uploaded_by: actor.user_id,
+  return { id, workspace_id: workspaceId, storage_key: key, filename: name, content_type: ctype, size, uploaded_by: actor.user_id,
     unreferenced_since: null, needs_check: true, preview: null, remote: null, created_at: now, updated_at: now };
+}
+
+/** A file that arrives as a stream of exactly `size` bytes (the request's Content-Length). */
+export interface StreamedUpload {
+  name: string;
+  type?: string | null;
+  size: number;
+  /** null only for an empty file. */
+  body: ReadableStream<Uint8Array> | null;
+}
+
+/** The stream with a known length, which R2 needs. `FixedLengthStream` (a Workers class) fails when the bytes are more
+ *  or fewer than `size`. `seen.bytes` counts the bytes that passed, so the caller can tell a short body from an R2 error. */
+function exactLength(body: ReadableStream<Uint8Array>, size: number, seen: { bytes: number }): ReadableStream<Uint8Array> {
+  const count = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      seen.bytes += chunk.byteLength;
+      if (seen.bytes > size) controller.error(new Invalid("The file is longer than its Content-Length"));
+      else controller.enqueue(chunk);
+    },
+  });
+  return body.pipeThrough(count).pipeThrough(new FixedLengthStream(size));
+}
+
+/** Store a file that arrives as a stream, and its record. The bytes go to R2 chunk by chunk: the file is never whole
+ *  in memory. The checks are those of `storeUpload`: the size limit, and the plan's storage before and after the write.
+ *  The file goes to the bucket only: a column that keeps its files in a connected service needs `storeUpload`.
+ *  Do the access checks first. Await it outside any `ctx.db.tx`. */
+export async function storeStream(ctx: Ctx, actor: Actor, workspaceId: string, up: StreamedUpload): Promise<StoredFile> {
+  if (!Number.isSafeInteger(up.size) || up.size < 0) throw new Invalid("Send the Content-Length of the upload");
+  checkUploadSize(ctx, up.size);
+  checkStorage(ctx, up.size);
+  if (up.size > 0 && !up.body) throw new Invalid("The file did not arrive whole. Send it again.");
+  const id = uuid();
+  const name = safeName(up.name);
+  const ctype = up.type || guessType(name) || "application/octet-stream";
+  const key = `${workspaceId}/${id}/${name}`;
+  const drop = () => ctx.waitUntil(ctx.env.FILES.delete(objectKey(ctx, key)).catch(() => undefined));
+  const seen = { bytes: 0 };
+  let stored: { size: number } | null | undefined;
+  try {
+    const value = up.size > 0 ? exactLength(up.body!, up.size, seen) : new ArrayBuffer(0);
+    stored = await ctx.env.FILES.put(objectKey(ctx, key), value, { httpMetadata: { contentType: ctype } });
+  } catch (e) {
+    // R2 keeps no object after a failed write. The delete covers a failure after the write.
+    drop();
+    if (e instanceof Invalid) throw e;
+    // The client stopped, or sent fewer or more bytes than it declared.
+    if (up.size > 0 && seen.bytes !== up.size) throw new Invalid("The file did not arrive whole. Send it again.");
+    throw e;
+  }
+  if (stored && stored.size !== up.size) {
+    drop();
+    throw new Invalid("The file did not arrive whole. Send it again.");
+  }
+  return saveChecked(ctx, fileRecord(actor, workspaceId, id, key, name, ctype, up.size));
+}
+
+/** Add the record of a file that is written already, or delete the file when the record cannot be added. */
+function saveChecked(ctx: Ctx, f: StoredFile): StoredFile {
+  try {
+    // The check before the write does not see uploads that ran at the same time (each one awaited its own write). This
+    // check and the insert have no await between them, so the sum of the records never passes the plan's storage.
+    if (!f.remote) checkStorage(ctx, f.size);
+    return saveFile(ctx, f);
+  } catch (e) {
+    // The storage is full, or the workspace went away meanwhile: don't leave the object behind.
+    if (!f.remote) ctx.waitUntil(ctx.env.FILES.delete(objectKey(ctx, f.storage_key)).catch(() => undefined));
+    throw e;
+  }
 }
 
 /** Add a stored file's record (synchronous: call it in the request's database stretch). */
@@ -252,16 +343,7 @@ export async function storeUpload(ctx: Ctx, actor: Actor, workspaceId: string, f
   let f: StoredFile | null = null;
   if (opts.field && remoteStorage.put) f = await remoteStorage.put(ctx, actor, workspaceId, opts.field, up);
   f ??= await putFile(ctx, actor, workspaceId, up);
-  try {
-    // The check before the write does not see uploads that ran at the same time (each one awaited its own write). This
-    // check and the insert have no await between them, so the sum of the records never passes the plan's storage.
-    if (!f.remote) checkStorage(ctx, f.size);
-    return saveFile(ctx, f);
-  } catch (e) {
-    // The storage is full, or the workspace went away meanwhile: don't leave the object behind.
-    if (!f.remote) ctx.waitUntil(ctx.env.FILES.delete(objectKey(ctx, f.storage_key)).catch(() => undefined));
-    throw e;
-  }
+  return saveChecked(ctx, f);
 }
 
 /** A file as the upload route returns it. */

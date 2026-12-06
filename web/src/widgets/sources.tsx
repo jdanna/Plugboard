@@ -110,10 +110,22 @@ export function sourceOrderQuery(s: Source, board: Board | undefined, q = "") {
   return { ...orderQuery(s.board_id, query, enabled), staleTime: SOURCE_STALE_MS };
 }
 
+/** A grid row and its gap (px): WidgetGrid's ROW + GAP. Not imported: board views import this module, and WidgetGrid
+ *  brings the widget registry with it. */
+const GRID_ROW_PX = 56;
+/** WidgetGrid's LAZY_MARGIN. */
+const LAZY_MARGIN = 400;
+
+/** Whether a widget's stored place starts within the first screen of the layout (and LAZY_MARGIN). A widget without a
+ *  place counts as near. A widget further down loads its rows when it mounts: with WidgetGrid's `lazy`, only when the
+ *  page comes near it. */
+const startsNear = (w: Widget) =>
+  w.y === undefined || w.y === null || typeof window === "undefined" || w.y * GRID_ROW_PX <= window.innerHeight + LAZY_MARGIN;
+
 /** Start the boards (and sources' rows) a layout's widgets read as soon as the layout is known, while the widgets' code
  *  downloads: otherwise each widget asks for its boards once its chunk is in, and for their rows once those are. Only what
  *  isn't cached yet is fetched, with the very queries the widgets then run. The caller passes only the widgets that show
- *  (the open tab's). */
+ *  (the open tab's); of those, only the rows of the widgets near the top (`startsNear`). */
 export function prefetchSources(qc: QueryClient, widgets: Widget[]) {
   const started = new Set<string>();
   const once = (key: readonly unknown[]) => {
@@ -127,7 +139,7 @@ export function prefetchSources(qc: QueryClient, widgets: Widget[]) {
       if (w.board_id && once(["board", w.board_id])) void qc.ensureQueryData(boardQuery(w.board_id)).catch(() => undefined);
       continue;
     }
-    if (!("sources" in w) || !isReady(w)) continue;
+    if (!("sources" in w) || !isReady(w) || !startsNear(w)) continue;
     for (const s of w.sources) {
       if (!s.board_id) continue;
       void qc.ensureQueryData(boardQuery(s.board_id))

@@ -15,6 +15,13 @@ export class ApiError extends Error {
   }
 }
 
+/** The id of this browser tab: 32 random hexadecimal characters, made once for each page load. Each API request sends
+ *  it (`X-Client-Id`), and so does the live feed's socket (realtime.ts). The server returns the id on the live messages
+ *  that this tab's own requests caused, so the tab does not fetch again what it already holds. It gives no access.
+ *  `crypto.randomUUID` is not available on a page without HTTPS (a self-hosted server on a local network). */
+export const CLIENT_ID = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+const CLIENT_HEADER = "X-Client-Id";
+
 /** A public link's page (pages/PublicPage.tsx): every call goes through the link (`/public/{token}…`, which serves only the
  *  reads its page makes, within what it shows), never the signed-in API, and nothing writes but a form's answers. `access`: the unlock grant. */
 let publicLink: { token: string; access: string | null } | null = null;
@@ -45,7 +52,7 @@ export async function publicPicture(path: string): Promise<string> {
 
 /** `signal`: aborting it closes the request, so the server stops working on it (a row query checks between chunks of rows). */
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const init: RequestInit = { method, credentials: "same-origin", headers: {}, signal };
+  const init: RequestInit = { method, credentials: "same-origin", headers: { [CLIENT_HEADER]: CLIENT_ID }, signal };
   if (publicLink) {
     if (path.startsWith("/api/") || (method !== "GET" && !(method === "POST" && PUBLIC_POSTS.test(path)))) {
       throw new ApiError(403, "Not available on a public page");
@@ -87,32 +94,72 @@ function failure(res: { status: number; statusText: string }, data: unknown): Ap
   return new ApiError(res.status, detail, fields);
 }
 
-/** POST a form (an upload), telling `onProgress` the share of its bytes sent so far (0 to 1): fetch can't report an upload's
- *  progress, XMLHttpRequest can. The answer and errors read as `request`'s. Signed-in pages only. */
-function sendForm<T>(path: string, form: FormData, onProgress: (sent: number) => void): Promise<T> {
+/** The server lets one large form upload in at a time. It answers 429 with the code `upload_busy` and `Retry-After`
+ *  (seconds) to the others. */
+export class UploadBusy extends ApiError {
+  retryAfter: number;
+  constructor(message: string, retryAfter: number) {
+    super(429, message);
+    this.retryAfter = retryAfter;
+  }
+}
+
+const BUSY_RETRIES = 5;
+/** Replaced in tests. */
+export const uploadTiming = { sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)) };
+
+/** Run `send`. After each `upload_busy` answer, wait the time the server gives, then send again (up to 5 more times). */
+async function retryBusy<T>(send: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await send();
+    } catch (e) {
+      if (!(e instanceof UploadBusy) || attempt >= BUSY_RETRIES) throw e;
+      await uploadTiming.sleep(Math.min(Math.max(e.retryAfter, 1), 60) * 1000);
+    }
+  }
+}
+
+/** Send `body` (a form or a file) with XMLHttpRequest, telling `onProgress` the share of its bytes sent so far (0 to 1):
+ *  fetch can't report an upload's progress, XMLHttpRequest can. The answer and errors read as `request`'s. Signed-in
+ *  pages only. */
+function send<T>(method: "POST" | "PUT", path: string, body: FormData | Blob, onProgress?: (sent: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     if (publicLink) {
       reject(new ApiError(403, "Not available on a public page"));
       return;
     }
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", path.startsWith("/api/") ? path : `/api/v1${path}`);
-    xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total); };
+    xhr.open(method, path.startsWith("/api/") ? path : `/api/v1${path}`);
+    xhr.setRequestHeader(CLIENT_HEADER, CLIENT_ID);
+    // A file without a type: the server then reads the type from the name.
+    if (body instanceof Blob && !body.type) xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    if (onProgress) xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total); };
     xhr.onload = () => {
       noteResponse({ headers: { get: (name: string) => xhr.getResponseHeader(name) } } as unknown as Response);
       const data = xhr.responseText ? safeJson(xhr.responseText) : null;
       if (xhr.status >= 200 && xhr.status < 300) resolve((xhr.status === 204 ? undefined : data) as T);
-      else reject(failure(xhr, data));
+      else if (xhr.status === 429 && (data as any)?.code === "upload_busy") {
+        const wait = Number(xhr.getResponseHeader("Retry-After"));
+        reject(new UploadBusy(failureDetail(xhr, data), Number.isFinite(wait) && wait > 0 ? wait : 10));
+      } else reject(failure(xhr, data));
     };
     xhr.onerror = () => reject(new Error("The upload didn't reach Plugboard: check the connection and try again"));
-    xhr.send(form);
+    xhr.send(body);
   });
+}
+
+/** The address of the streamed upload route (`PUT /files/raw`): the file is the request body, and the server sends it
+ *  to storage without holding it in memory. */
+export function rawUploadPath(file: { name: string }, to: { workspace_id: string; field_id?: string } | { row_id: string; field_id: string }): string {
+  const q = new URLSearchParams({ name: file.name || "file", ...to });
+  return `/files/raw?${q}`;
 }
 
 /** POST `body` and save the response as a file, named as the server says (Content-Disposition) or `fallback`. */
 export async function download(path: string, body: unknown, fallback: string): Promise<void> {
   const res = await fetch(`/api/v1${path}`, {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_ID }, body: JSON.stringify(body),
   });
   noteResponse(res);
   if (!res.ok) throw failure(res, safeJson(await res.text()));
@@ -126,7 +173,7 @@ export async function download(path: string, body: unknown, fallback: string): P
  *  as it arrives. Resolves once the answer ends. */
 export async function postStream(path: string, body: unknown, onEvent: (event: unknown) => void): Promise<void> {
   const res = await fetch(`/api/v1${path}`, {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_ID }, body: JSON.stringify(body),
   });
   noteResponse(res);
   if (!res.ok || !res.body) throw failure(res, safeJson(await res.text()));
@@ -167,9 +214,13 @@ export const api = {
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
   put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
   del: <T = { ok: boolean }>(path: string) => request<T>("DELETE", path),
-  /** `onProgress`: the share of the form's bytes sent so far (0 to 1), as they go. */
+  /** POST a form with a file. `onProgress`: the share of the form's bytes sent so far (0 to 1), as they go.
+   *  The server reads a form into memory: use `uploadFile` where the streamed route can take the file. */
   upload: <T>(path: string, form: FormData, onProgress?: (sent: number) => void) =>
-    onProgress ? sendForm<T>(path, form, onProgress) : request<T>("POST", path, form),
+    retryBusy(() => send<T>("POST", path, form, onProgress)),
+  /** Send a file through the streamed upload route (see `rawUploadPath`). `onProgress`: as `upload`. */
+  uploadFile: <T>(file: File, to: Parameters<typeof rawUploadPath>[1], onProgress?: (sent: number) => void) =>
+    retryBusy(() => send<T>("PUT", rawUploadPath(file, to), file, onProgress)),
 };
 
 export function errorMessage(e: unknown): string {

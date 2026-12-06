@@ -1,12 +1,64 @@
 import { QueryClient, type Query } from "@tanstack/react-query";
-import { api } from "./api";
+import { CLIENT_ID, api } from "./api";
 import { isComputed, linksBoards } from "../fields/types";
 import { eventType, eventTypesKnown } from "./events";
 import { ensureMeta, insertRow, keepPending, mergeServerRow, pendingEdits, refetchBoardLists, refetchOrderedLists, removeRow, subitemsOf } from "./hooks";
-import type { Board, NotebookRefs, Row, RowsPage } from "./types";
+import type { Board, EventTypeMeta, NotebookRefs, Row, RowsPage } from "./types";
 
-/** `to`: sent to this user only (their notifications changed), with no workspace, board or row. */
-interface Msg { t: string; w: string; b: string | null; r: string | null; u: string | null; to?: string }
+/** `to`: sent to this user only (their notifications changed), with no workspace, board or row.
+ *  `o`: the client id of the tab whose request caused the message. The server sends it only to that tab, so a message
+ *  with `o` equal to `CLIENT_ID` is the result of this tab's own request. A message of a job has no `o`.
+ *  `own` is set here, not by the server: how many messages of this tab's own requests the entry stands for. It is 0 when
+ *  one of the messages with the same event, board and row came from somewhere else. */
+interface Msg { t: string; w: string; b: string | null; r: string | null; u: string | null; to?: string; o?: string; own?: number }
+
+/** The mutation key of `useUpdateRow` (hooks.ts `UPDATE_ROW`). realtime.test.ts checks that the two agree. */
+export const UPDATE_ROW_KEY = "update-row";
+/** After the answer to a row edit, a live message of the same edit can still count as covered for this long. */
+const OWN_EDIT_MS = 5_000;
+
+/** One `useUpdateRow` edit of this tab. `settled`: when its answer came and was merged into the caches; null before. */
+interface OwnEdit { id: number; rowId: string; settled: number | null }
+
+/** The events that one `PATCH /rows/{id}` of `useUpdateRow` gives for the edited row itself: the row changed (values or
+ *  group), or only its position did. Every other event is handled in full, also when this tab caused it. */
+export function rowEditEvent(ev: EventTypeMeta): boolean {
+  return (ev.row === "patch" || ev.row === "place") && !ev.comments && !ev.subitems && !ev.trash && !ev.structural && !ev.bulk;
+}
+
+/** The row edits of this tab (`useUpdateRow`), read from the mutation cache. `covers(rowId, n)` answers if `n` live
+ *  messages about a row are the results of `n` of these edits, and uses the edits up. Each edit covers one message. For
+ *  such a message the tab does not fetch the row again: `useUpdateRow` writes the edit into the caches at once, and its
+ *  `onSuccess` merges the server's answer (the same row that the fetch would give) and refetches the row's activity.
+ *  An edit that failed covers nothing. An edit that is still on its way covers a message, because its answer follows. */
+export function ownRowEdits(qc: QueryClient): { covers: (rowId: string, n?: number) => boolean; stop: () => void } {
+  let edits: OwnEdit[] = [];
+  const stop = qc.getMutationCache().subscribe((e) => {
+    if (e.mutation?.options.mutationKey?.[0] !== UPDATE_ROW_KEY) return;
+    const id = e.mutation.mutationId;
+    // A mutation that leaves the cache before its answer came can cover nothing.
+    if (e.type === "removed") edits = edits.filter((x) => x.id !== id || x.settled !== null);
+    if (e.type !== "updated") return;
+    const a = e.action;
+    if (a.type === "pending") {
+      const rowId = (a.variables as { rowId?: string } | undefined)?.rowId;
+      if (rowId && !edits.some((x) => x.id === id)) edits.push({ id, rowId, settled: null });
+    } else if (a.type === "success") {
+      for (const x of edits) if (x.id === id) x.settled = Date.now();
+    } else if (a.type === "error") {
+      edits = edits.filter((x) => x.id !== id);
+    }
+  });
+  const covers = (rowId: string, n = 1) => {
+    const now = Date.now();
+    edits = edits.filter((x) => x.settled === null || now - x.settled < OWN_EDIT_MS);
+    const mine = edits.filter((x) => x.rowId === rowId).slice(0, n);
+    if (n < 1 || mine.length < n) return false;
+    edits = edits.filter((x) => !mine.includes(x));
+    return true;
+  };
+  return { covers, stop };
+}
 
 /** Per flush, single-row edits beyond this many refetch their boards' lists instead of each row. */
 const MAX_ROW_FETCHES = 20;
@@ -131,6 +183,7 @@ export function connectRealtime(qc: QueryClient): () => void {
   let sent: string[] | null = null;
   const pending = new Map<string, Msg>();
   let deadline: number | undefined; // when the batch being gathered flushes at the latest
+  const ownEdits = ownRowEdits(qc);
 
   const sendSubscription = () => {
     if (ws?.readyState !== 1) return;
@@ -209,9 +262,15 @@ export function connectRealtime(qc: QueryClient): () => void {
         qc.invalidateQueries({ queryKey: ["inbox"] });
         continue;
       }
+      // This tab's own row edit (`useUpdateRow`): the caches hold the row, or the edit's answer brings it. The row, its
+      // activity and its copies in the lists are not fetched again. All the rest still runs: the orders and the
+      // filtered lists (the edit can move the row), the rows that link to it, and the notebooks that name it.
+      const covered = !!m.own && !!m.r && rowEditEvent(ev) && ownEdits.covers(m.r, m.own);
       if (m.r) {
-        qc.invalidateQueries({ queryKey: ["row", m.r] });
-        qc.invalidateQueries({ queryKey: ["activity", m.r] });
+        if (!covered) {
+          qc.invalidateQueries({ queryKey: ["row", m.r] });
+          qc.invalidateQueries({ queryKey: ["activity", m.r] });
+        }
         if (ev.comments) qc.invalidateQueries({ queryKey: ["comments", m.r] });
         if (ev.subitems) qc.invalidateQueries({ queryKey: ["subitems", m.r] });
       }
@@ -236,6 +295,7 @@ export function connectRealtime(qc: QueryClient): () => void {
       boards.add(m.b);
       if (ev.schema) schema.add(m.b);
       const placing = ev.row === "create" || ev.row === "place";
+      if (covered) continue;
       if (ev.row === "remove" && m.r) removeRow(qc, m.r);
       else if (placing && m.r) placed.set(m.r, m.b);
       else if (ev.row === "patch" && m.r) patchable.set(m.r, m.b);
@@ -327,7 +387,7 @@ export function connectRealtime(qc: QueryClient): () => void {
 
   const connect = () => {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const sock = new WebSocket(`${proto}://${location.host}/api/ws`);
+    const sock = new WebSocket(`${proto}://${location.host}/api/ws?client=${CLIENT_ID}`);
     ws = sock;
     sock.onopen = () => {
       if (opened) {
@@ -361,7 +421,11 @@ export function connectRealtime(qc: QueryClient): () => void {
       if (e.data === "pong") return;
       try {
         const m = JSON.parse(e.data) as Msg;
-        pending.set(`${m.t}:${m.b}:${m.r}`, m);
+        const key = `${m.t}:${m.b}:${m.r}`;
+        // One entry stands for every message with the same key. It counts as this tab's own only if all of them are.
+        const before = pending.get(key);
+        m.own = m.o === CLIENT_ID && (!before || before.own! > 0) ? (before?.own ?? 0) + 1 : 0;
+        pending.set(key, m);
         // Each event waits for a quiet 120 ms to join the batch, but a steady stream still flushes every 500 ms.
         deadline ??= Date.now() + 500;
         window.clearTimeout(timer);
@@ -379,6 +443,7 @@ export function connectRealtime(qc: QueryClient): () => void {
   return () => {
     closed = true;
     unwatch();
+    ownEdits.stop();
     window.clearTimeout(subTimer);
     window.clearTimeout(reconnect);
     window.clearTimeout(catchUp);

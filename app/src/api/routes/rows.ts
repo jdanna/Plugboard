@@ -32,6 +32,7 @@ import type { HonoEnv } from "../app";
 import { actorOf } from "../deps";
 import { boardDetail, commentCounts, subitemCounts } from "../serializers";
 import { RequestInvalid, body, query, uuidParam } from "../validate";
+import { uploadForm } from "./files";
 
 export const router = new Hono<HonoEnv>();
 
@@ -704,13 +705,8 @@ router.post("/rows/:row_id/fields/:field_id/files", async (c) => {
   const [, board] = requireRow(ctx, rowId, act, { write: true });
   const f = ctx.db.get<Field>("field", fieldId);
   if (!f || f.board_id !== board.id || !typeClass(f.type)?.acceptsUploads) throw new Invalid("Not a Files column on this row's board");
-  let file: unknown = null;
-  try {
-    file = (await c.req.formData()).get("file");
-  } catch {
-    file = null;
-  }
-  if (!(file instanceof File)) throw new RequestInvalid([{ type: "missing", loc: ["body", "file"], msg: "Field required" }]);
+  // `uploadForm` refuses a body without Content-Length (411) and one over the upload limit before it reads the body.
+  const { file } = await uploadForm(c);
   // The size limit and a connected service that can't take the file are refused in `storeUpload`.
   const stored = await storeUpload(ctx, act, board.workspace_id, file, { field: f });
   ctx.db.tx(() => {

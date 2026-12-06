@@ -6,7 +6,8 @@
  *  Anyone can shade a widget (double-click its title bar): it shows only its title bar until opened again, for this visit
  *  only, and what's below it moves up meanwhile (`tighten`). Maximizing one (its title bar's button) hides the others and
  *  fills the page's visible frame with it, until restored; the others stay mounted, keeping their state. Space over a
- *  widget does the same (when nothing else is selected), and Escape restores. */
+ *  widget does the same (when nothing else is selected), and Escape restores. With `lazy`, a widget mounts (and loads its
+ *  data) only when its card comes within LAZY_MARGIN of the visible part of the page; then it stays mounted. */
 import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Skeleton } from "../components/ui/primitives";
 import { hoverKeyFree, hovered } from "../lib/hoverKeys";
@@ -33,6 +34,9 @@ export const SHADED = 49;
 const MAXIMIZED_MIN = 240;
 /** The room (px) left under a maximized widget: the widget page's bottom spacer (.page.widget-page::after). */
 const PAGE_END = 24;
+/** How near (px) to the visible part of the page a `lazy` widget's card comes before the widget mounts (also in
+ *  widgets/sources.tsx `prefetchSources`). */
+export const LAZY_MARGIN = 400;
 
 /** `mw`: the fewest columns it can be made (its type's `minWidth`). */
 interface Box { id: string; x: number; y: number; w: number; h: number; mw: number }
@@ -161,9 +165,11 @@ interface CellActions {
 
 /** One widget's card. Takes plain values and stable actions only: a pointer move during a drag re-renders the cards that
  *  move, not every widget. */
-const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maximized, hidden, resizeW, resizeH, left, top, width, height, actions }: {
+const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maximized, hidden, resizeW, resizeH, left, top, width, height, actions, near }: {
   w: Widget; editable: boolean; gesture: Gesture["kind"] | null; shaded: boolean; maximized: boolean; hidden: boolean;
   resizeW: number | null; resizeH: number | null; left: number; top: number; width: number; height: number; actions: CellActions;
+  /** False: the card is far from the visible part of the page, so the widget does not mount yet (`lazy`). */
+  near: boolean;
 }) {
   const id = w.id;
   const frame = useMemo<FrameCtx>(() => ({
@@ -181,7 +187,7 @@ const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maxi
     <div className={cx("widget-cell", gesture && `is-${gesture}`, hidden && "hidden")} style={style} inert={hidden} data-widget-id={id}>
       <FrameContext.Provider value={frame}>
         <Suspense fallback={<WidgetLoading />}>
-          {Component ? <Component widget={w as never} /> : <WidgetLoading />}
+          {Component && near ? <Component widget={w as never} /> : <WidgetLoading />}
         </Suspense>
       </FrameContext.Provider>
     </div>
@@ -190,8 +196,11 @@ const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maxi
 
 /** `fill` ("Window height"): rows are as tall as it takes for the layout to end at the bottom of the window, so the page
  *  doesn't scroll; a layout too long for that (rows under FILL_MIN) keeps scrolling. */
-export function WidgetGrid({ widgets, onChange, editable = true, className, fill = false }: {
+export function WidgetGrid({ widgets, onChange, editable = true, className, fill = false, lazy = false }: {
   widgets: Widget[]; onChange: (widgets: Widget[], immediate?: boolean) => void; editable?: boolean; className?: string; fill?: boolean;
+  /** Mount each widget only when its card comes near the visible part of the page. Not for a layout drawn off-screen
+   *  (a PDF export): its widgets would never mount. */
+  lazy?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -443,6 +452,8 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
 
   // DOM order stays fixed (by id) so moving a widget never detaches it, which would reset its scroll and editor state.
   const ordered = [...widgets].sort((a, b) => (a.id < b.id ? -1 : 1));
+  const near = useNear(rootRef, lazy && width > 0 ? ordered.map((w) => w.id).join() : null);
+  const isNear = (id: string) => !lazy || near === null || near.has(id) || maximized === id;
   const cells = width > 0 && ordered.map((w) => {
     const b = boxes.get(w.id)!;
     const mine = gesture?.id === w.id ? gesture : null;
@@ -450,7 +461,7 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
     return (
       <WidgetCell key={w.id} w={w} editable={editable} gesture={mine?.kind ?? null} shaded={shaded.has(w.id)} maximized={maximized === w.id}
         hidden={!!maximized && maximized !== w.id} resizeW={mine?.kind === "resize" ? b.w : null} resizeH={mine?.kind === "resize" ? b.h : null}
-        left={r.left} top={r.top} width={r.width} height={r.height} actions={actions} />
+        left={r.left} top={r.top} width={r.width} height={r.height} actions={actions} near={isNear(w.id)} />
     );
   });
 
@@ -460,4 +471,31 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
       {cells}
     </div>
   );
+}
+
+/** The ids of the cards (`.widget-cell`, by `data-widget-id`) under `rootRef` that have come within LAZY_MARGIN of the
+ *  visible part of the page, its scrolling ancestor's. A card stays in the set once it is there. `cells`: the ids of the
+ *  drawn cards, joined (a new card is watched too), or null to watch nothing. Null back when the browser has no
+ *  IntersectionObserver: every card counts as near. */
+function useNear(rootRef: React.RefObject<HTMLDivElement | null>, cells: string | null): ReadonlySet<string> | null {
+  const [near, setNear] = useState<ReadonlySet<string>>(() => new Set());
+  const seen = useRef(near);
+  seen.current = near;
+  const supported = typeof IntersectionObserver !== "undefined";
+  useEffect(() => {
+    const root = rootRef.current;
+    if (cells === null || !root || !supported) return;
+    const io = new IntersectionObserver((entries) => {
+      const come = entries.filter((e) => e.isIntersecting).map((e) => {
+        io.unobserve(e.target);
+        return (e.target as HTMLElement).dataset.widgetId ?? "";
+      }).filter((id) => id && !seen.current.has(id));
+      if (come.length) setNear((s) => new Set([...s, ...come]));
+    }, { root: scrollParent(root), rootMargin: `${LAZY_MARGIN}px 0px` });
+    for (const el of root.querySelectorAll<HTMLElement>(":scope > .widget-cell")) {
+      if (!seen.current.has(el.dataset.widgetId ?? "")) io.observe(el);
+    }
+    return () => io.disconnect();
+  }, [rootRef, cells, supported]);
+  return supported ? near : null;
 }

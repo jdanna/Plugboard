@@ -2,7 +2,7 @@
  *  hooks, the live feed and link previews. Errors become `{detail, errors?}`. The app is built on the first request, so
  *  every edition hook (src/edition.ts) is registered by then. */
 import { Hono } from "hono";
-import type { Ctx } from "../ctx";
+import { type Ctx, clientId } from "../ctx";
 import { edition } from "../edition";
 import { API_KEY_HASH, type Auth, parseCookies, userFromCookie } from "./deps";
 import { sha256Hex } from "../services/validation";
@@ -91,6 +91,9 @@ function build(): Hono<HonoEnv> {
   api.use("*", async (c, next) => {
     const ctx = c.env.tenant.requestCtx(c.req.raw);
     c.set("ctx", ctx);
+    // The browser tab's client id: live messages of this request carry it, so the tab knows its own edits. A browser
+    // cannot set a header on a WebSocket, so the live feed's socket sends the id in the address.
+    ctx.client = clientId(c.req.header("x-client-id") ?? (c.req.path === "/api/ws" ? c.req.query("client") : undefined));
     const authz = c.req.header("authorization") ?? "";
     if (authz.toLowerCase().startsWith("bearer ")) ctx.info.set(API_KEY_HASH, await sha256Hex(authz.slice(7).trim()));
     await next();

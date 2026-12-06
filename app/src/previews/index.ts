@@ -218,7 +218,7 @@ export function previewObjects(ctx: Ctx, f: Pick<StoredFile, "storage_key">): st
 
 registerJob(JOB, async (ctx) => {
   if ((await drawPending(ctx)) >= BATCH) enqueue(ctx, JOB, {}, { maxAttempts: 1 });
-});
+}, { restartable: true });
 
 /** Queue a pass (after an upload). One waiting job is enough. */
 export function queueDraw(ctx: Ctx): void {

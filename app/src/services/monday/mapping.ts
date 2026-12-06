@@ -307,14 +307,27 @@ export function fileAssets(cv: Dict): [string, string][] | null {
 export interface Kind {
   becomes: string;
   value: Reader;
-  config: (settings: Dict, values: unknown[]) => Dict;
+  /** The column's config. `seen`: what the import found in the column's values. */
+  config: (settings: Dict, seen: Seen) => Dict;
+  /** The config reads `seen.time`: the import must look at the values before it makes the column. */
+  timed?: boolean;
 }
 
-function kind(becomes: string, value: Reader = text, config: Kind["config"] = () => ({})): Kind {
-  return { becomes, value, config };
+/** What the import found in the values of one column. The import reads the items a page at a time and does not hold
+ *  them, so a config can ask only for these facts. */
+export interface Seen {
+  /** A value holds a time of day. */
+  time: boolean;
 }
 
-const dateConfig: Kind["config"] = (_s, values) => ({ include_time: values.some((v) => typeof v === "string" && v.includes("T")) });
+/** Whether a converted value holds a time of day (`Seen.time`). */
+export const hasTime = (v: unknown): boolean => typeof v === "string" && v.includes("T");
+
+function kind(becomes: string, value: Reader = text, config: Kind["config"] = () => ({}), timed = false): Kind {
+  return timed ? { becomes, value, config, timed } : { becomes, value, config };
+}
+
+const dateConfig: Kind["config"] = (_s, seen) => ({ include_time: seen.time });
 
 function ratingMax(s: Dict): number {
   const n = Math.trunc(Number(s.limit || 5));
@@ -329,7 +342,7 @@ export const KINDS: Record<string, Kind> = {
   status: kind("single_select", status, (s) => ({ options: statusOptions(s), auto_create: true })),
   dropdown: kind("multi_select", labels, (s) => ({ options: dropdownOptions(s), auto_create: true })),
   tags: kind("multi_select", labels, () => ({ options: [], auto_create: true })),
-  date: kind("date", date, dateConfig),
+  date: kind("date", date, dateConfig, true),
   timeline: kind("date", timeline),
   people: kind("people", people, () => ({ multiple: true })),
   email: kind("email", part("email")),

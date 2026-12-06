@@ -14,7 +14,8 @@ import { nowIso } from "../../db/sql";
 import { MIGRATIONS } from "../../db/schema";
 import { registerJob } from "../../jobs";
 import { r2Key } from "../../storage";
-import { destination, destinationSources } from "./destinations";
+import { seal, unseal } from "../../integrations/crypto";
+import { destination, destinationSources, destinations, patchDestination } from "./destinations";
 import { takeSnapshot } from "./runner";
 
 export const RESTORE_SERVER_JOB = "restore_server";
@@ -105,7 +106,19 @@ registerJob(RESTORE_SERVER_JOB, async (ctx, payload) => {
       before = taken.result;
     }
     patchRun(ctx, id, { progress: "Restoring the database" });
+    // The destinations stay, but the dump brings its own secret (`_meta.secret`). Open their secrets with the secret of
+    // now and seal them again with the restored one. Else a destination added on a new server cannot be opened.
+    const opened: [string, Record<string, any>][] = [];
+    for (const d of destinations(ctx)) {
+      try {
+        opened.push([d.id, await unseal(ctx, d.secrets)]);
+      } catch {
+        // A destination that cannot be opened now stays as it is.
+      }
+    }
     const rows = applyDump(ctx, dump);
+    ctx.owner.resetAuth();
+    for (const [destId, secrets] of opened) patchDestination(ctx, destId, { secrets: await seal(ctx, secrets) });
     // The run list is kept, so this run is still there. Every session is gone: each page asks its user to sign in at its next request.
     patchRun(ctx, id, { progress: "Putting files back" });
     const files = await restoreFiles(ctx, archive, say);

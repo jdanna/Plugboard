@@ -107,11 +107,8 @@ export const NotebookEditor = forwardRef<NotebookEditorHandle, {
     onUploading(files.length);
     try {
       for (const file of files) {
-        const form = new FormData();
-        form.append("workspace_id", workspaceId);
-        form.append("file", file);
         try {
-          const f = await api.upload<FileRef>("/files", form);
+          const f = await api.uploadFile<FileRef>(file, { workspace_id: workspaceId });
           onLearn({ files: { [f.id]: { name: f.name, size: f.size, content_type: f.content_type } } });
           // SVGs are only ever served as downloads, so they attach rather than show inline.
           const node = isInlineImage(f.content_type)

@@ -94,6 +94,7 @@ function AutomationCard({ board, a, onEdit }: { board: Board; a: Automation; onE
       {showRuns && (
         <div className="run-log">
           {runs.isLoading && <Spinner />}
+          {runs.isError && <span className="hint">Only a person who can change this automation can see its runs.</span>}
           {runs.data && !runs.data.length && <span className="hint">No runs yet.</span>}
           {runs.data?.map((r) => (
             <details key={r.id}>

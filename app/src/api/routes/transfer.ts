@@ -19,11 +19,13 @@ import { boardFields } from "../../services/fields";
 import { GROUP_TOKEN } from "../../services/filters";
 import { MAX_IMPORT_BYTES, importRows, readSheets } from "../../services/imports";
 import { MAX_BOARD_ROWS } from "../../services/limits";
-import { importBoards, listBoards } from "../../services/monday/importer";
+import { listBoards, startImport } from "../../services/monday/importer";
+import { allRuns, getRun, runOut } from "../../services/monday/runs";
 import { check as rateLimit } from "../../services/ratelimit";
 import type { HonoEnv } from "../app";
 import { actorOf } from "../deps";
-import { RequestInvalid, body, uuidParam } from "../validate";
+import { body, uuidParam } from "../validate";
+import { uploadForm } from "./files";
 import { MAX_ROWS_PAGE, queryRows, tzField, uuidStr } from "./rows";
 
 export const router = new Hono<HonoEnv>();
@@ -88,13 +90,8 @@ const ExportIn = z.object({
 router.post("/workspaces/:workspace_id/import/preview", async (c) => {
   const ctx = c.get("ctx");
   requireWorkspace(ctx, uuidParam(c, "workspace_id"), actorOf(c), "member");
-  let file: unknown = null;
-  try {
-    file = (await c.req.formData()).get("file");
-  } catch {
-    file = null;
-  }
-  if (!(file instanceof File)) throw new RequestInvalid([{ type: "missing", loc: ["body", "file"], msg: "Field required" }]);
+  // `uploadForm` refuses a body that does not declare its length (411) or that is over the upload limit.
+  const { file } = await uploadForm(c);
   const data = new Uint8Array(await file.slice(0, MAX_IMPORT_BYTES + 1).arrayBuffer());
   const name = file.name || "";
   const sheets = await readSheets(name, data);
@@ -122,7 +119,8 @@ router.post("/workspaces/:workspace_id/import", async (c) => {
   }));
 });
 
-// monday.com: read-only (services/monday/client.ts); the key is used for the request and forgotten.
+// monday.com: read-only (services/monday/client.ts). The list of boards uses the key for the request and forgets it.
+// An import keeps the key sealed while its job runs, and deletes it when the import ends or fails.
 const MONDAY_PER_MINUTE = 20;
 
 /** The boards a monday.com API key can see, to choose from. Nothing on monday.com changes, and the key isn't kept. */
@@ -140,10 +138,10 @@ router.post("/workspaces/:workspace_id/import/monday/boards", async (c) => {
 const importing = new Set<string>();
 type Progress = (message: string, done?: number | null, total?: number | null) => void;
 
-/** Runs an import (`work`, which does its writes in one transaction of its own) in the background and answers as it goes
- *  (NDJSON: `progress` lines, then `done` with what `work` returned, or `error`). It carries on if the page goes away.
- *  One import per person at a time, whatever it's from. Live messages and queued jobs of the import go out when it
- *  ends well (the request itself has long been answered by then). */
+/** Runs an integration import (`work`, which does its writes in one transaction of its own) in the background and
+ *  answers as it goes (NDJSON: `progress` lines, then `done` with what `work` returned, or `error`). It carries on if the
+ *  page goes away. One such import per person at a time. Live messages and queued jobs of the import go out when it
+ *  ends well (the request itself has long been answered by then). The monday.com import does not use this: it is a job. */
 function stream(ctx: Ctx, act: Actor, source: string, work: (progress: Progress) => Promise<Record<string, unknown>>): Response {
   const who = `${ctx.tenant.id}:${act.user_id}`;
   if (importing.has(who)) throw new Conflict("An import is already running; wait for it to finish");
@@ -193,10 +191,10 @@ function stream(ctx: Ctx, act: Actor, source: string, work: (progress: Progress)
   return new Response(lines, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store", "X-Accel-Buffering": "no" } });
 }
 
-/** Each monday.com board as a new board, all or nothing: groups, items, subitems, columns, files, and updates as
- *  comments; connections between boards imported together connect the new boards. Nothing on monday.com changes.
- *  Answers as it goes (NDJSON: `progress` lines, then `done` with the results or `error`). The import carries on if the
- *  page goes away. One import per person at a time. */
+/** Start an import: each monday.com board as a new board, all or nothing (groups, items, subitems, columns, files, and
+ *  updates as comments; connections between boards imported together connect the new boards). Nothing on monday.com
+ *  changes. The import is a job (services/monday/importer.ts): the answer is the run (202), and the page polls it. The
+ *  import carries on if the page goes away. One import per person at a time. */
 router.post("/workspaces/:workspace_id/import/monday", async (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);
@@ -204,9 +202,30 @@ router.post("/workspaces/:workspace_id/import/monday", async (c) => {
   const b = await body(c, MondayImportIn);
   requireWorkspace(ctx, workspaceId, act, "member");
   rateLimit(ctx, `monday:${act.user_id}`, MONDAY_PER_MINUTE);
-  return stream(ctx, act, "monday.com", async (progress) => ({
-    results: await importBoards(ctx, act, workspaceId, b.api_key, b.board_ids, { folderId: b.folder_id, includeFiles: b.include_files, progress }),
-  }));
+  const run = await startImport(ctx, act, workspaceId, b.api_key, b.board_ids, { folderId: b.folder_id, includeFiles: b.include_files });
+  return c.json(runOut(run), 202);
+});
+
+/** The caller's monday.com imports into this workspace, the newest first: the one that runs, or the result of the last
+ *  one. A person's next import deletes the earlier runs. */
+router.get("/workspaces/:workspace_id/import/monday/runs", (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const workspaceId = uuidParam(c, "workspace_id");
+  requireWorkspace(ctx, workspaceId, act, "member");
+  return c.json(allRuns(ctx).filter((r) => r.status && r.workspace === workspaceId && r.user === act.user_id).map(runOut));
+});
+
+/** One monday.com import of the caller: its step and progress while it runs, then its results, or its error. A failed
+ *  import removes what it made; `undone` says when that is complete. */
+router.get("/workspaces/:workspace_id/import/monday/runs/:run_id", (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const workspaceId = uuidParam(c, "workspace_id");
+  requireWorkspace(ctx, workspaceId, act, "member");
+  const run = getRun(ctx, uuidParam(c, "run_id"));
+  if (!run || !run.status || run.workspace !== workspaceId || run.user !== act.user_id) throw new NotFound("Import not found");
+  return c.json(runOut(run));
 });
 
 // Integrations: boards from a connection's records (src/integrations/imports.ts), reading the service only.

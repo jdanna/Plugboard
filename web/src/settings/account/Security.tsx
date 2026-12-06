@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Checkbox, Field, Spinner } from "../../components/ui/primitives";
+import { Field, Spinner } from "../../components/ui/primitives";
 import { useToast } from "../../components/ui/toast";
 import { api, errorMessage } from "../../lib/api";
 import { authClient } from "../../lib/auth";
@@ -19,7 +19,6 @@ export function SecuritySection() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [signOutOthers, setSignOutOthers] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const hasPassword = accounts.data?.some((a) => a.providerId === "credential");
@@ -44,7 +43,7 @@ export function SecuritySection() {
     if (next.length < 8) return setError("New password must be at least 8 characters");
     if (next !== confirm) return setError("New passwords don't match");
     setBusy(true);
-    const r = await authClient.changePassword({ currentPassword: current, newPassword: next, revokeOtherSessions: signOutOthers });
+    const r = await authClient.changePassword({ currentPassword: current, newPassword: next, revokeOtherSessions: true });
     setBusy(false);
     if (r.error) return setError(r.error.message ?? "Couldn't change password");
     setCurrent(""); setNext(""); setConfirm("");
@@ -74,9 +73,7 @@ export function SecuritySection() {
             <Field label="Current password"><input className="input" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} /></Field>
             <Field label="New password" hint="At least 8 characters."><input className="input" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} /></Field>
             <Field label="Confirm new password" error={error}><input className="input" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
-            <label className="row check-row">
-              <Checkbox checked={signOutOthers} onChange={setSignOutOthers} /> Sign out of other devices
-            </label>
+            <p className="muted">A password change signs you out of your other devices.</p>
             <div><button className="btn primary" type="submit" disabled={busy || !current || !next}>Change password</button></div>
           </form>
         )}

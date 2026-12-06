@@ -177,8 +177,6 @@ makes a snapshot of its current state.
 3. Add the same storage as a destination, with the same passphrase if the snapshots are encrypted. The Backups page
    lists the snapshots that are there.
 4. Restore the whole server from a snapshot. Sign in with an account of the old server.
-5. On the Backups page, remove the destination and add it again, with the same passphrase. The restore puts back the
-   old server's secret, and the destination from step 3 was sealed with the new one. Until you do this, backups fail.
 
 The snapshot holds the server's secret, so the integrations stay connected after the restore. To recover you need
 the storage credentials and the passphrase. Keep both in a safe place that is not this server.

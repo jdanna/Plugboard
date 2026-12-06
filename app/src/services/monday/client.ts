@@ -2,8 +2,9 @@
  *
  *  Nothing here may change anything on monday.com. Every GraphQL document is a constant in this module (nothing a person
  *  types is ever sent as GraphQL), and `query` refuses any document that isn't a single `query` operation before it is sent:
- *  no `mutation`, no `subscription`. Files are plain GETs of the signed links monday hands out. The API key lives only in
- *  this object, for one request; it's never stored or logged, and errors never include it. */
+ *  no `mutation`, no `subscription`. Files are plain GETs of the signed links monday hands out. The API key lives in this
+ *  object. It is never logged, and errors never include it. The import job keeps it sealed between its slices
+ *  (runs.ts) and deletes it when the import ends. */
 import { Invalid } from "../errors";
 
 export const ENDPOINT = "https://api.monday.com/v2";
@@ -132,8 +133,6 @@ export class MondayClient {
   }
   /** The largest file `download` takes (the upload limit). */
   maxBytes: number;
-  /** The bytes of all API responses read so far. The importer holds what it reads, so it limits this number. */
-  bytesRead = 0;
 
   /** Run one of this module's queries; returns its `data`. */
   async query(doc: string, variables: Dict = {}): Promise<Dict> {
@@ -198,15 +197,15 @@ export class MondayClient {
     return out;
   }
 
-  /** The board's items in board order (`limit`: stop after that many); `onPage` hears how many have come so far. */
-  async items(boardId: string, opts: { assets?: boolean; limit?: number | null; onPage?: (n: number) => void } = {}): Promise<Dict[]> {
-    const out: Dict[] = [];
-    for await (const page of this.pages(opts.assets ? ITEMS_WITH_ASSETS : ITEMS, opts.assets ? NEXT_ITEMS_WITH_ASSETS : NEXT_ITEMS, { board: boardId })) {
-      out.push(...page);
-      opts.onPage?.(out.length);
-      if (opts.limit !== null && opts.limit !== undefined && out.length >= opts.limit) return out.slice(0, opts.limit);
-    }
-    return out;
+  /** One page of the board's items, in board order. `cursor`: null for the first page, then what the page before gave
+   *  (monday.com keeps a cursor for 60 minutes). The answer's `cursor` is null after the last page. */
+  async itemsPage(boardId: string, cursor: string | null, assets = false): Promise<{ items: Dict[]; cursor: string | null }> {
+    let page: Dict;
+    if (cursor === null) {
+      const boards: Dict[] = (await this.query(assets ? ITEMS_WITH_ASSETS : ITEMS, { board: boardId, limit: PAGE })).boards || [];
+      page = (boards.length ? boards[0].items_page : null) || {};
+    } else page = (await this.query(assets ? NEXT_ITEMS_WITH_ASSETS : NEXT_ITEMS, { cursor, limit: PAGE })).next_items_page || {};
+    return { items: page.items || [], cursor: page.cursor || null };
   }
 
   /** {item id: {column id: what monday shows}} for these formula columns, a few columns per request. */
@@ -305,7 +304,7 @@ export class MondayClient {
     throw new MondayError("A monday.com file link redirected too often");
   }
 
-  /** The JSON object of a response ({} when it is not one). The body is read to MAX_RESPONSE_BYTES and counted. */
+  /** The JSON object of a response ({} when it is not one). The body is read to MAX_RESPONSE_BYTES. */
   private async json(r: Response): Promise<Dict> {
     let text: string | null;
     try {
@@ -314,7 +313,6 @@ export class MondayClient {
       return {};
     }
     if (text === null) throw new MondayError("monday.com sent more data than one answer may hold");
-    this.bytesRead += text.length;
     try {
       const v = JSON.parse(text);
       return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : {};

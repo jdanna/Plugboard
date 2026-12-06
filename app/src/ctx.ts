@@ -9,11 +9,21 @@ export interface LiveEvent {
   msg: Record<string, unknown>;
 }
 
+/** A browser tab's client id (`X-Client-Id`, or `?client=` on the live feed's socket): 16 to 64 characters of
+ *  `A-Z a-z 0-9 _ -`. Null for anything else. The id only tells a tab which live messages its own requests caused. It
+ *  gives no access. */
+export function clientId(raw: unknown): string | null {
+  return typeof raw === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(raw) ? raw : null;
+}
+
 export class Ctx {
   /** Per-request memo (the original's `session.info`). */
   readonly info = new Map<string, unknown>();
   /** Live-feed messages published during this request, sent after it (pg_notify sends after COMMIT). */
   readonly live: Record<string, unknown>[] = [];
+  /** The client id of the browser tab that sent this request. Null for a job, an alarm, an RPC call, or a request
+   *  without a valid id. `notify` stamps each live message with it (`o`). */
+  client: string | null = null;
   /** Set when jobs were queued, so the alarm is moved up. */
   jobsQueued = false;
   /** `db.writes` when this context was made: a request that wrote may have changed when a periodic pass is due. */

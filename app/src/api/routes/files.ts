@@ -5,10 +5,12 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { typeClass } from "../../fields/base";
 import type { Field, StoredFile } from "../../models";
-import { requireBoard, requireWorkspace } from "../../services/access";
+import { requireBoard, requireRow, requireWorkspace } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import { Conflict, HttpError, Invalid, NotFound } from "../../services/errors";
-import { canReadFile, checkUploadSize, maxUploadBytes, serializeFile, serveFile, servePreview, storeUpload } from "../../services/files";
+import { target as remoteTarget } from "../../services/fileStorage";
+import { canReadFile, checkUploadSize, maxUploadBytes, serializeFile, serveFile, servePreview, storeStream, storeUpload } from "../../services/files";
+import { RowService } from "../../services/rows";
 import { Uuid } from "../../services/layouts";
 import { isUuid } from "../../services/refs";
 import type { Ctx } from "../../ctx";
@@ -83,6 +85,86 @@ router.post("/files", async (c) => {
   const stored = await storeUpload(ctx, act, workspaceId, file, { field });
   return c.json(serializeFile(stored), 201);
 });
+
+const RawQuery = z.object({
+  name: z.string().min(1).max(1024),
+  workspace_id: Uuid.nullable().optional(),
+  field_id: Uuid.nullable().optional(),
+  row_id: Uuid.nullable().optional(),
+});
+
+/** Upload a file as the request body (no form). The body goes to R2 as a stream, so the file is never whole in memory:
+ *  use this route for large files. Query: `name` (the file's name), and either `workspace_id` (with an optional
+ *  `field_id`, as `POST /files`) or `row_id` and `field_id` (the file is also added to that row's Files column, as
+ *  `POST /rows/{row_id}/fields/{field_id}/files`). `Content-Length` is required (411 without it). `Content-Type` is the
+ *  file's type. A column that keeps its files in a connected service is refused (422): send a form to that column. */
+router.put("/files/raw", async (c) => {
+  try {
+    return await rawUpload(c);
+  } catch (e) {
+    await discardBody(c);
+    throw e;
+  }
+});
+
+/** Read the rest of a refused upload and drop it, chunk by chunk. An answer that goes out while the client still
+ *  sends the body can reach the client as a broken connection (seen behind the `wrangler dev` proxy, which a self-hosted
+ *  server also has): the client then does not get the reason. Only for a body within the upload limit; a longer body
+ *  gets its answer at once. */
+async function discardBody(c: Context<HonoEnv>): Promise<void> {
+  const stream = c.req.raw.body;
+  const length = declaredLength(c.req.header("content-length"));
+  if (!stream || stream.locked || length === null || length > maxUploadBytes(c.get("ctx"))) return;
+  await stream.pipeTo(new WritableStream()).catch(() => undefined);
+}
+
+async function rawUpload(c: Context<HonoEnv>): Promise<Response> {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const q = query(c, RawQuery);
+  const length = declaredLength(c.req.header("content-length"));
+  if (length === null) throw new HttpError(411, "Send the Content-Length of the upload");
+  const rowId = q.row_id ?? null, fieldId = q.field_id ?? null;
+  let workspaceId: string;
+  let field: Field | undefined;
+  // Every check is done before the body is read.
+  if (rowId !== null) {
+    if (fieldId === null) throw new RequestInvalid([{ type: "missing", loc: ["query", "field_id"], msg: "Field required" }]);
+    const [, board] = requireRow(ctx, rowId, act, { write: true });
+    field = ctx.db.get<Field>("field", fieldId);
+    if (!field || field.board_id !== board.id || !typeClass(field.type)?.acceptsUploads) throw new Invalid("Not a Files column on this row's board");
+    if (q.workspace_id && q.workspace_id.toLowerCase() !== board.workspace_id) throw new Invalid("Not a Files column on this row's board");
+    workspaceId = board.workspace_id;
+  } else {
+    if (!q.workspace_id) throw new RequestInvalid([{ type: "missing", loc: ["query", "workspace_id"], msg: "Field required" }]);
+    workspaceId = q.workspace_id.toLowerCase();
+    requireWorkspace(ctx, workspaceId, act, "member");
+    if (fieldId !== null) {
+      field = ctx.db.get<Field>("field", fieldId);
+      if (!field || !typeClass(field.type)?.acceptsUploads) throw new NotFound("Column not found");
+      const board = requireBoard(ctx, field.board_id, act, { write: true });
+      if (board.workspace_id !== workspaceId) throw new NotFound("Column not found");
+    }
+  }
+  checkUploadSize(ctx, length);
+  // A connected service takes a file as one block, not as a stream. `remoteTarget` also refuses a broken connection.
+  if (field && remoteTarget(ctx, workspaceId, field)) {
+    throw new Invalid(`“${field.name}” keeps its files in a connected service. Send the file as a form.`);
+  }
+  // A plain "application/octet-stream" says nothing: the name then gives the type.
+  const sent = (c.req.header("content-type") ?? "").trim().slice(0, 255);
+  const type = sent && sent.toLowerCase() !== "application/octet-stream" ? sent : null;
+  const stored = await storeStream(ctx, act, workspaceId, { name: q.name, type, size: length, body: c.req.raw.body });
+  if (rowId !== null && field) {
+    const column = field;
+    ctx.db.tx(() => {
+      const [row] = requireRow(ctx, rowId, act, { write: true }); // it may have changed meanwhile
+      const current = ((row.data ?? {})[column.id] as { id: string }[] | null | undefined) ?? [];
+      new RowService(ctx, act).update(row, { [column.id]: [...current.map((x) => x.id), stored.id] });
+    });
+  }
+  return c.json(serializeFile(stored), 201);
+}
 
 function readable(ctx: Ctx, fileId: string, act: Actor, row: string | null): StoredFile {
   const f = ctx.db.get<StoredFile>("stored_file", fileId);
