@@ -67,7 +67,7 @@ To make someone else an owner, open their menu under *Settings → Organization 
 | `GITHUB_*`, `GOOGLE_*` | | Sign-in with GitHub or Google for existing accounts; callback `$PUBLIC_URL/api/auth/callback/<provider>` |
 | `QUICKBOOKS_*`, `DROPBOX_*`, `GDRIVE_*` | | OAuth apps for integrations; redirect `$PUBLIC_URL/integrations/callback`. Empty: each connection gives its own |
 | `SECRETS_KEY` | generated | Seals integration credentials and backup destination secrets. Keep it with your backups. |
-| `MAILER_TOKEN`, `BACKUP_TOKEN` | generated | Between the app and its mailer and backup containers |
+| `MAILER_TOKEN` | generated | Between the app and its mailer container |
 | `SETUP_TOKEN` | generated | Lets `scripts/create-owner.sh` make the first account |
 
 ## HTTPS
@@ -106,6 +106,51 @@ Database changes apply on their own when the server starts using the new version
 |---|---|
 | `plugboard-data` | Everything the server keeps: the database, uploaded files, settings |
 | `caddy-data` | Caddy's certificates |
+
+## Backups
+
+The server backs itself up to storage that you add. Open Settings → Backups as an owner.
+
+1. Select "Add destination". Give the address, the bucket and the keys of an S3-compatible storage service
+   (Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO). Use a bucket that holds nothing else, away from this server.
+2. Select "Test". The server writes a small object, reads it and deletes it.
+3. Set "Back up every night" to on, and set the time and the time zone.
+4. Select "Back up now" to make the first snapshot.
+
+A snapshot is one archive of the whole server: every table of the database, every workspace as JSON, and the files
+(when "Include files" is on). After each snapshot the server removes the old ones. It keeps the newest snapshot of
+each of the last 7 days, 4 weeks and 12 months (you can change these counts).
+
+- A snapshot is not encrypted. It holds password hashes and sealed credentials. Use a private bucket, and turn on the
+  encryption of the storage service.
+- The server holds a snapshot's database in memory when it makes and restores one.
+- Owners get an email when a backup fails (when email is set up).
+
+### Restore a board
+
+A workspace admin opens a board's menu and selects "Restore from a backup…". An owner can also open a snapshot on the
+Backups page. The board comes back as a copy, or in place. Before a restore in place, the server keeps a copy of the
+board as it is.
+
+A snapshot without files cannot bring back a file that was deleted for good. The server deletes a file that no item
+has used for longer than the file retention (Settings → Retention).
+
+### Restore the whole server
+
+Open a snapshot on the Backups page and select "Restore the whole server…". Every workspace, account and setting goes
+back to the time of the snapshot. Everyone is signed out. The backup destinations and the backup settings stay.
+The database changes in one step: a restore that fails changes nothing. With "Back up first" on, the server first
+makes a snapshot of its current state.
+
+### Recover on a new server
+
+1. Install Plugboard on the new machine with the same `SECRETS_KEY` as the old server. Without that key, the
+   credentials of integrations cannot be read, and you must connect the integrations again.
+2. Create the first account (`scripts/create-owner.sh`).
+3. Add the same storage as a destination. The Backups page lists the snapshots that are there.
+4. Restore the whole server from a snapshot. Sign in with an account of the old server.
+
+Keep `.env` (it holds `SECRETS_KEY`) in a safe place that is not this server.
 
 ## Limits
 

@@ -26,9 +26,8 @@ TRUSTED_ORIGINS=
 
 # Seals integration credentials and backup destination secrets (Settings → Integrations, Backups).
 SECRETS_KEY=$(hex 32)
-# Between the app and the mailer and backup containers.
+# Between the app and the mailer container.
 MAILER_TOKEN=$(hex 32)
-BACKUP_TOKEN=$(hex 32)
 # Allows scripts/create-owner.sh to make the first account while the server has none.
 SETUP_TOKEN=$(hex 24)
 

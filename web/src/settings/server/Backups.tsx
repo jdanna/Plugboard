@@ -25,7 +25,7 @@ export function BackupsSection() {
   const backingUp = d?.runs.some((r) => r.kind === "backup" && active(r));
   return (
     <SettingsSection title="Backups"
-      description="A snapshot of the whole server, its data and files, written every night to storage you add, away from this server. Restore a board from any snapshot, in place or as a copy."
+      description="A snapshot of the whole server, its data and files, written every night to storage you add, away from this server. Restore a board or the whole server from any snapshot."
       actions={
         <button className="btn sm primary" disabled={!d?.destinations.some((x) => x.enabled) || backingUp}
           onClick={() => run(() => api.post("/instance/backups/run"), { failed: "Couldn't start a backup", ok: "Backup started", invalidate: [BACKUPS_KEY] })}>
@@ -370,7 +370,7 @@ function RunOutcome({ run: r }: { run: BackupRun }) {
   }
   if (r.kind === "restore_board" && res.name) parts.unshift(res.copy ? `Copied as “${res.name}”` : `Restored “${res.name}”`);
   if (r.kind === "restore_workspace" && res.name) parts.unshift(res.copy ? `Copied as “${res.name}”` : `Restored “${res.name}”`);
-  if (r.kind === "restore_server" && res.workspaces != null) parts.unshift(`${count(res.workspaces, "workspace")}, ${count(res.files_restored ?? 0, "file")} put back`);
+  if (r.kind === "restore_server" && res.workspaces != null) parts.unshift(`${count(res.workspaces, "workspace")}, ${count(res.files_restored ?? 0, "file")} put back${res.files_missing ? `, ${count(res.files_missing, "file")} not in the snapshot` : ""}`);
   if (r.kind === "download" && res.size) parts.push(formatBytes(Number(res.size)) + (res.expired ? ", deleted since" : ""));
   if (res.verified) parts.push("database test-restored");
   if (res.skipped) parts.push(String(res.skipped));

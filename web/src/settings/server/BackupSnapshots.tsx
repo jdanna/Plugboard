@@ -3,13 +3,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { openRestoreBoard } from "../../backups/restoreRequest";
 import { useSnapshotBoards } from "../../backups/snapshots";
-import { Pill, Select, Spinner } from "../../components/ui/primitives";
+import { Field, Pill, Select, Spinner, SwitchRow } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/api";
 import { useApiAction } from "../../lib/hooks";
 import type { BackupDestination, BackupOverview, BackupSnapshot, BackupWorkspace } from "../../lib/types";
 import { formatBytes, formatDate } from "../../lib/util";
 import { SettingsCard } from "../Section";
-import { BACKUPS_KEY, snapshotsKey, TAGS } from "./backupShared";
+import { BACKUPS_KEY, PasswordDialog, snapshotsKey, TAGS } from "./backupShared";
 
 const TAG_COLORS: Record<string, string> = { nightly: "blue", manual: "violet", restore: "orange" };
 
@@ -36,7 +36,7 @@ export function SnapshotsCard({ overview }: { overview: BackupOverview }) {
   };
   return (
     <SettingsCard title="Snapshots"
-      description="Every snapshot holds the whole server. Open one to see its workspaces, and restore a board from it: in place, or as a copy beside the board."
+      description="Every snapshot holds the whole server. Open one to restore a board from it (in place, or as a copy beside the board), or to restore the whole server."
       actions={<>
         {dests.length > 1 && (
           <Select value={dest.id} onChange={(v) => { setChosen(v); setOpen(null); }} className="select-wide" ariaLabel="Destination"
@@ -92,6 +92,7 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
     },
   });
   const [open, setOpen] = useState<string | null>(null);
+  const [server, setServer] = useState(false);
   const m = snap.manifest ?? manifest.data?.manifest;
   const workspaces = (m?.workspaces ?? []) as BackupWorkspace[];
   return (
@@ -114,8 +115,34 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
           {open === w.id && <WorkspaceBoards workspaceId={w.id} snapshotId={snap.id} />}
         </div>
       ))}
-      {m && <div className="row settings-subsection"><span className="hint">Created {formatDate(String(m.created_at ?? snap.time), true)}</span></div>}
+      {m && (
+        <div className="row settings-subsection">
+          <span className="hint">Created {formatDate(String(m.created_at ?? snap.time), true)}</span>
+          <span className="spacer" />
+          {!!m.database && <button className="btn sm ghost danger" onClick={() => setServer(true)}>Restore the whole server…</button>}
+        </div>
+      )}
+      {server && <RestoreServer dest={dest} snap={snap} onClose={() => setServer(false)} />}
     </div>
+  );
+}
+
+function RestoreServer({ dest, snap, onClose }: { dest: BackupDestination; snap: BackupSnapshot; onClose: () => void }) {
+  const [backupFirst, setBackupFirst] = useState(dest.enabled);
+  const [typed, setTyped] = useState("");
+  return (
+    <PasswordDialog wide title="Restore the whole server?" confirm="Restore everything" danger ready={typed.trim().toUpperCase() === "RESTORE"}
+      onClose={onClose} ok="Restore started: it shows under History. You are asked to sign in again when it is done."
+      description={<>Every workspace, account and server setting goes back to {formatDate(snap.time, true)}. Whatever happened since is lost.
+        Everyone is signed out at the end. The backup destinations, their history and this page's settings stay as they are now.
+        The database changes in one step: a restore that fails changes nothing.</>}
+      onSubmit={(password) => api.post("/instance/backups/restore/server", { password, destination_id: dest.id, snapshot_id: snap.id, backup_first: backupFirst })}>
+      <SwitchRow checked={backupFirst} onChange={setBackupFirst} label="Back up first"
+        hint="A snapshot of the server as it is now, in every destination that is on: the way back from this restore. If it fails, nothing is restored." />
+      <Field label="Type RESTORE to confirm">
+        <input className="input" value={typed} autoComplete="off" onChange={(e) => setTyped(e.target.value)} />
+      </Field>
+    </PasswordDialog>
   );
 }
 

@@ -19,6 +19,7 @@
  *  The tar goes to R2 as a multipart upload, a part at a time, so neither the export nor any file is held in memory whole.
  *  Rows are read a board at a time between awaits: the export is not one snapshot, as edits made while it runs may or may
  *  not be in it. */
+import { DUMP_INFO, dumpTables } from "./tables";
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
 import { registerJob } from "../jobs";
@@ -161,6 +162,9 @@ export interface ExportOptions {
   /** Only these boards (and their subitems boards), with their workspaces' records and file lists: the copy kept before
    *  a board is restored in place. The manifest says `partial`. */
   boards?: string[];
+  /** Also every table as rows (`db/`, src/backups/tables.ts): what a restore of the whole server loads. It holds
+   *  password hashes and sealed credentials. Only a self-hosted server's snapshot sets it. */
+  tables?: boolean;
 }
 
 export interface ExportResult {
@@ -231,6 +235,15 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
       workspaces = workspaces.filter((w) => theirs.has(w.id));
     }
     const summary: Record<string, unknown>[] = [];
+    // The tables first, read in one go: they are the database of one moment.
+    let database: { schema_version: number; rows: number } | null = null;
+    if (opts.tables && !only) {
+      say("Writing the database");
+      const dump = dumpTables(ctx.db);
+      await tar.addJson(DUMP_INFO, dump.info, mtime);
+      for (const [path, data] of dump.chunks) await tar.addBytes(path, data, mtime);
+      database = { schema_version: dump.info.schema_version, rows: dump.info.tables.reduce((n, t) => n + t.rows, 0) };
+    }
     await tar.addJson("users.json", ctx.db.raw('SELECT id, name, email, image, createdAt AS created_at FROM "user" ORDER BY createdAt'), mtime);
     for (const ws of workspaces) {
       say(`Writing ${ws.name}`);
@@ -286,7 +299,8 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
         panes: panes.length, members: members.length, files: files.length, file_bytes: files.reduce((n, f) => n + (f.remote ? 0 : f.size), 0) });
     }
     const manifest = { format: FORMAT, version: FORMAT_VERSION, tenant: { id: ctx.tenant.id, slug: ctx.tenant.slug, origin: ctx.tenant.origin },
-      created_at: at, include_files: includeFiles, ...(only ? { partial: true } : {}), workspaces: summary };
+      created_at: at, include_files: includeFiles, ...(only ? { partial: true } : {}), workspaces: summary,
+      ...(database ? { database } : {}) };
     await tar.addJson("manifest.json", manifest, mtime);
     say("Finishing");
     await tar.finish();

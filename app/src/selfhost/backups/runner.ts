@@ -106,13 +106,14 @@ function alert(ctx: Ctx, failures: Record<string, string>): void {
   for (const to of emails) mail.queue(ctx, to, "Plugboard: a backup failed", text, html);
 }
 
-registerJob(SNAPSHOT_JOB, async (ctx, payload) => {
-  const id = Number(payload.run_id);
-  const run = patchRun(ctx, id, { status: "running", started_at: nowIso(), progress: "Starting" });
-  if (!run) return;
-  const say = progressOf(ctx, id);
-  const tag = (["nightly", "manual", "restore"].includes(run.trigger) ? run.trigger : "manual") as Tag;
-  const wanted = run.params.destination_ids as string[] | null;
+export interface SnapshotOutcome {
+  result: Record<string, unknown>;
+  /** By destination name (or "This server"): what went wrong. Empty when every copy was written. */
+  failures: Record<string, string>;
+}
+
+/** Write a snapshot and copy it to the destinations (`wanted`: these; otherwise every one that is on). */
+export async function takeSnapshot(ctx: Ctx, tag: Tag, wanted: string[] | null, say: (text: string) => void): Promise<SnapshotOutcome> {
   const targets: Destination[] = destinations(ctx).filter((d) => (wanted?.length ? wanted.includes(d.id) : d.enabled));
   const failures: Record<string, string> = {};
   const outcome: Record<string, { name: string; ok: boolean; added?: number; error?: string }> = {};
@@ -121,7 +122,7 @@ registerJob(SNAPSHOT_JOB, async (ctx, payload) => {
   try {
     if (!targets.length) throw new Error("No destination is on: add one, or turn one on");
     const s = settings(ctx);
-    const out = await writeFullExport(ctx, { includeFiles: s.include_files, folder: SNAPSHOT_FOLDER, progress: say });
+    const out = await writeFullExport(ctx, { includeFiles: s.include_files, tables: true, folder: SNAPSHOT_FOLDER, progress: say });
     local = out.key;
     const name = out.folderKey.slice(SNAPSHOT_FOLDER.length); // "<stamp>-<id>/"
     const index = await (await ctx.env.FILES.get(r2Key(ctx, out.key + INDEX_SUFFIX)))?.text();
@@ -148,14 +149,22 @@ registerJob(SNAPSHOT_JOB, async (ctx, payload) => {
   }
   if (local) await deleteExport(ctx, local).catch(() => undefined);
   await pruneLocal(ctx).catch(() => undefined);
-  result = { ...result, destinations: outcome };
+  if (!Object.keys(failures).length) setState(ctx, { last_success_at: nowIso() });
+  return { result: { ...result, destinations: outcome }, failures };
+}
+
+registerJob(SNAPSHOT_JOB, async (ctx, payload) => {
+  const id = Number(payload.run_id);
+  const run = patchRun(ctx, id, { status: "running", started_at: nowIso(), progress: "Starting" });
+  if (!run) return;
+  const tag = (["nightly", "manual", "restore"].includes(run.trigger) ? run.trigger : "manual") as Tag;
+  const { result, failures } = await takeSnapshot(ctx, tag, run.params.destination_ids as string[] | null, progressOf(ctx, id));
   if (Object.keys(failures).length) {
     patchRun(ctx, id, { status: "failed", progress: null, finished_at: nowIso(), result,
       error: Object.entries(failures).map(([name, error]) => `${name}: ${error}`).join("; ").slice(0, 2000) });
     ctx.db.tx(() => alert(ctx, failures));
   } else {
     patchRun(ctx, id, { status: "done", progress: null, finished_at: nowIso(), result });
-    setState(ctx, { last_success_at: nowIso() });
   }
 });
 

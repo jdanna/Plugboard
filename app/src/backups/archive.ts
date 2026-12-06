@@ -36,6 +36,8 @@ export interface Manifest {
   created_at: string;
   include_files: boolean;
   partial?: boolean;
+  /** Set when the archive holds every table (`db/`): a restore of the whole server can read it. */
+  database?: { schema_version: number; rows: number };
   workspaces: ManifestWorkspace[];
 }
 

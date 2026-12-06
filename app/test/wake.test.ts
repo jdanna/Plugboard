@@ -90,7 +90,10 @@ describe("scheduled automations", () => {
     expect(next).toBeGreaterThan(Date.now());
     // The queued firing is due now; after it, the next firing.
     db.run("UPDATE job SET status = 'done'");
-    expect(nextWake(ctx())).toBe(next);
+    // The next firing, or MIN_GAP_MS after this run when the firing is sooner than that (a minute that is about to turn).
+    const wake = nextWake(ctx())!;
+    expect(wake).toBeGreaterThanOrEqual(next);
+    expect(wake).toBeLessThanOrEqual(Math.max(next, Date.now() + MIN_GAP_MS));
   });
 
   it("without a time yet (a copied board) run the pass at once", async () => {

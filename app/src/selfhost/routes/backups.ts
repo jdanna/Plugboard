@@ -2,24 +2,28 @@
  *  (src/selfhost/backups/destinations.ts), the server writes a snapshot there every night and on request
  *  (runner.ts), and restores read from it. Mounted at /api/v1 by src/selfhost/index.ts; superadmins only.
  *
- *  The shapes are those of shared-cases/openapi.json. Not offered here: the recovery sheet and the "previous database"
- *  of the original's full restore (422). */
+ *  The shapes are those of shared-cases/openapi.json. Not offered here (422): the recovery sheet, the restore of one whole
+ *  workspace, and the "previous database" of the original's full restore. A board is restored through
+ *  src/api/routes/restores.ts; the whole server through `restore/server`. */
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { HonoEnv } from "../../api/app";
 import { accountUser } from "../../api/deps";
 import { body, uuidParam } from "../../api/validate";
 import { downloadRoutes, expire } from "../../backups/downloads";
-import { runOut } from "../../backups/runs";
+import { active, addRun, runOut, runs } from "../../backups/runs";
 import { findSnapshot, listSnapshots } from "../../backups/sources";
 import type { Ctx } from "../../ctx";
 import type { User } from "../../models";
+import { verifyPassword } from "../../services/authAdmin";
 import { Conflict, Invalid, NotFound } from "../../services/errors";
+import { enqueue } from "../../services/events";
 import { requireSuperadmin, retention } from "../../services/instance";
 import * as mail from "../../services/mail";
 import { type Destination, KINDS, createDestination, destination, destinationOut, destinationSources, destinations, patchDestination, removeDestination,
   testDestination, updateDestination } from "../backups/destinations";
 import { queueSnapshot, snapshotBusy } from "../backups/runner";
+import { RESTORE_SERVER_JOB } from "../backups/server";
 import { merge, nextRun, settings, state } from "../backups/settings";
 
 export const router = new Hono<HonoEnv>();
@@ -152,6 +156,7 @@ router.post("/instance/backups/destinations/:destination_id/snapshots/:snapshot_
   const m = archive.manifest;
   return c.json({ id, short_id: id.split(".")[1].slice(0, 15), time: info.time, tags: info.tags, size: info.size,
     manifest: { format: m.version, created_at: m.created_at, include_files: m.include_files, partial: Boolean(m.partial), workspaces: m.workspaces,
+      database: m.database ?? null,
       files: { count: m.workspaces.reduce((n, w) => n + w.files, 0), bytes: m.workspaces.reduce((n, w) => n + w.file_bytes, 0) } } });
 });
 
@@ -167,9 +172,38 @@ router.post("/instance/backups/run", async (c) => {
   return c.json(runOut(run), 201);
 });
 
+const ServerRestoreIn = z.object({
+  password: z.string().default(""),
+  destination_id: z.string().uuid(),
+  snapshot_id: z.string(),
+  backup_first: z.boolean().default(true),
+});
+
+/** Start a restore of the whole server from a snapshot (src/selfhost/backups/server.ts). The page polls the run. */
+router.post("/instance/backups/restore/server", async (c) => {
+  const ctx = c.get("ctx");
+  const me = superadmin(c);
+  const b = await body(c, ServerRestoreIn);
+  if ((await verifyPassword(ctx, me.id, b.password)) === false) throw new Invalid("That isn't your password", { details: { fields: { password: "That isn't your password" } } });
+  const d = destination(ctx, b.destination_id);
+  const sources = destinationSources(ctx, d);
+  const found = findSnapshot(sources, b.snapshot_id);
+  const archive = found ? await found.source.open(found.name) : null;
+  if (!archive) throw new NotFound("Snapshot not found: refresh the list");
+  if (!archive.manifest.database) throw new Invalid("This snapshot holds no database, so the whole server cannot be restored from it. A board can.");
+  const run = ctx.db.tx(() => {
+    if (runs(ctx).some((r) => (r.kind === RESTORE_SERVER_JOB || r.kind === "backup") && active(r))) throw new Conflict("A backup or a restore is running: wait for it to end");
+    const r = addRun(ctx, { kind: RESTORE_SERVER_JOB, by: me, params: { destination_id: d.id, destination_name: d.name, snapshot_id: b.snapshot_id,
+      snapshot_time: archive.manifest.created_at, backup_first: b.backup_first } });
+    enqueue(ctx, RESTORE_SERVER_JOB, { run_id: r.id }, { maxAttempts: 1 });
+    return r;
+  });
+  return c.json({ ...runOut(run), status_token: null }, 201);
+});
+
 downloadRoutes(router, superadmin);
 
-// ── not offered: the original's recovery sheet, and its "previous database" after a full restore ──
+// ── not offered: the original's recovery sheet, its workspace restore, and its "previous database" after a full restore ──
 
 const NOT_HERE = "This server doesn't offer that";
 const refuse = (c: C) => {
@@ -178,6 +212,5 @@ const refuse = (c: C) => {
 };
 router.post("/instance/backups/destinations/:destination_id/recovery", refuse);
 router.post("/instance/backups/restore/workspace", refuse);
-router.post("/instance/backups/restore/server", refuse);
 router.post("/instance/backups/previous/rollback", refuse);
 router.post("/instance/backups/previous/discard", refuse);

@@ -6,6 +6,8 @@ import { runs } from "../src/backups/runs";
 import { JOB_HANDLERS } from "../src/jobs";
 import { createDestination, destination, destinationSources, testDestination } from "../src/selfhost/backups/destinations";
 import { SNAPSHOT_JOB, queueSnapshot } from "../src/selfhost/backups/runner";
+import { applyDump, readDump } from "../src/selfhost/backups/server";
+import { dataTables } from "../src/backups/tables";
 import { DEFAULTS, due, keep, localParts, merge, nextRun, zonedInstant } from "../src/selfhost/backups/settings";
 import { type FakeBucket, bucket } from "./bucket";
 import { ctx, db, seed } from "./rowQueryWorld";
@@ -227,5 +229,62 @@ describe("a snapshot", () => {
     world();
     const run = await snapshot();
     expect(run).toMatchObject({ status: "failed", error: "This server: No destination is on: add one, or turn one on" });
+  });
+});
+
+describe("a restore of the whole server", () => {
+  /** Every table's rows as text, by table. Not the counters: the snapshot's own run takes a number before the dump. */
+  const everything = () => Object.fromEntries(dataTables(db).filter((t) => t !== "session" && t !== "job" && t !== "seq")
+    .map((t) => [t, JSON.stringify(db.raw(`SELECT * FROM "${t}" ORDER BY rowid`))]));
+
+  it("puts every table back as it was, keeps this server's destinations, and signs everyone out", async () => {
+    const { w } = world();
+    const d = await add();
+    db.setMeta("instance_note", { kept: "from the snapshot" });
+    const before = everything();
+    expect((await snapshot()).status).toBe("done");
+
+    // Since the snapshot: a board renamed, items deleted, a setting changed, a second destination, someone signed in.
+    db.run("UPDATE board SET name = 'Changed' WHERE id = ?", w.main.id);
+    db.run('DELETE FROM row_link');
+    db.run('DELETE FROM "row" WHERE board_id = ?', w.clients.id);
+    db.setMeta("instance_note", { kept: "changed" });
+    const second = await createDestination(ctx, { name: "Second", kind: "s3", config: { endpoint: "https://s3.example.com", bucket: "backups", path: "two" },
+      secrets: { access_key_id: "a", secret_access_key: "b" } });
+    db.run('INSERT INTO session (id, userId, token, expiresAt, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)', "s1", w.users[0], "tok", "2099-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+    expect(everything()).not.toEqual(before);
+
+    const sources = destinationSources(ctx, destination(ctx, d.id));
+    const listed = (await Promise.all(sources.map((s) => s.list()))).flat()[0];
+    const [source, name] = listed.id.split(".");
+    const archive = (await sources.find((s) => s.name === source)!.open(name))!;
+    expect(archive.manifest.database).toMatchObject({ rows: expect.any(Number) });
+    const dump = await readDump(archive);
+    const rows = applyDump(ctx, dump);
+
+    expect(rows).toBe(archive.manifest.database!.rows);
+    expect(everything()).toEqual(before);
+    expect(db.raw("PRAGMA foreign_key_check")).toEqual([]);
+    expect(db.meta("instance_note")).toEqual({ kept: "from the snapshot" });
+    // The destinations are this server's own: the one added since is still there.
+    expect(destination(ctx, second.id).name).toBe("Second");
+    expect(db.value("SELECT COUNT(*) FROM session")).toBe(0);
+    // The triggers are back, and note a write again.
+    expect(db.value("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'")).toBeGreaterThan(0);
+    expect(db.meta("kept_values_quiet")).toBeUndefined();
+  });
+
+  it("refuses a snapshot without a database, and one of a newer version", async () => {
+    world();
+    const { ArchiveReader } = await import("../src/backups/archive");
+    const { writeFullExport } = await import("../src/backups/export");
+    const { r2Source } = await import("../src/backups/sources");
+    await writeFullExport(ctx, { includeFiles: false, folder: "exports/nightly/" });
+    const source = r2Source(ctx, "nightly", "exports/nightly/", ["nightly"]);
+    const plain = (await source.open((await source.list())[0].id.split(".")[1]))!;
+    expect(plain).toBeInstanceOf(ArchiveReader);
+    await expect(readDump(plain)).rejects.toThrow(/holds no database/);
+    const newer = { json: async () => ({ schema_version: 9999, tables: [], sequences: [], meta: {} }) } as never;
+    await expect(readDump(newer)).rejects.toThrow(/newer version/);
   });
 });
