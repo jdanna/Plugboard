@@ -95,6 +95,11 @@ src/widgets/           layouts of widgets: WidgetGrid (12-column grid, drag to r
                        (CorrelateNew.tsx: every board, three across) makes linked items through `createLinked`; opened from a
                        line's right-click (WidgetFrame `menu` as a function of the element clicked), it checks the board clicked over and
                        links what it makes to the line's items
+src/backups/           restoring one board from a backup: restoreRequest.ts (the light store that opens the dialog, from a board's ⋯
+                       "Restore from a backup…" and from backups pages), RestoreBoardDialog (lazy, mounted by AppShell: pick a backup, "As a
+                       copy" or "In place", then the run's progress and result), SnapshotBoards (the card on backups pages),
+                       FileRetentionWarning, snapshots.ts (types and queries: `["snapshots", wsId]`, `["snapshot-boards", wsId, id]`,
+                       `["restores", wsId]`, polled while a restore runs)
 src/settings/          one settings area under /settings/*: sections.tsx (registry → nav, routes, search palette entries,
                        who sees each), SettingsLayout (nav + SectionGate), Section.tsx (SettingsSection/SettingsCard),
                        account/ (incl. appearance/), workspace/ (IntegrationsSection: connections, built from `meta.integrations`),

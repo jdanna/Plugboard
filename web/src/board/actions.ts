@@ -1,6 +1,6 @@
 /** Reusable row and board actions, shared by dropdowns, context menus and the row panel. */
 import {
-  BookmarkIcon, CopyIcon, DownloadIcon, EnterFullScreenIcon, ExitIcon, FileTextIcon, Link2Icon, LockClosedIcon, LockOpen1Icon, Pencil1Icon, ReaderIcon, StackIcon, TrashIcon,
+  BookmarkIcon, CopyIcon, CounterClockwiseClockIcon, DownloadIcon, EnterFullScreenIcon, ExitIcon, FileTextIcon, Link2Icon, LockClosedIcon, LockOpen1Icon, Pencil1Icon, ReaderIcon, StackIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -16,6 +16,7 @@ import { copy } from "../lib/util";
 import { openPublicLinks } from "../layout/publicLinks";
 import { exportPdf } from "../pdf/request";
 import { BOARD_FULL_HINT } from "./context";
+import { openRestoreBoard } from "../backups/restoreRequest";
 import { openMergeToBoard } from "./mergeRequest";
 
 const icon = (I: React.ComponentType) => createElement(I);
@@ -165,6 +166,9 @@ export function useBoardActions(workspaceId: string | undefined) {
     canEdit && { kind: "colors", label: "Color", value: b.color, onSelect: (c) => actions.setColor(b, c) },
     canEdit && { label: "Forms…", icon: icon(FileTextIcon), onSelect: () => openPublicLinks({ board_id: b.id }, b.name) },
     canEdit && { label: "Merge to board…", icon: icon(StackIcon), onSelect: () => openMergeToBoard(b.id, b.name) },
+    // The server allows it to the workspace's admins and to owners (app/src/api/routes/restores.ts).
+    !!workspaceId && (me.data?.superadmin || me.data?.workspaces.find((w) => w.id === workspaceId)?.role === "admin")
+      && { label: "Restore from a backup…", icon: icon(CounterClockwiseClockIcon), onSelect: () => openRestoreBoard({ workspaceId, boardId: b.id, name: b.name }) },
     canEdit && (!b.created_by || b.created_by === me.data?.user.id) && visibilityEntry(b, folders.data, (v) => actions.setVisibility(b, v)),
     canEdit && { kind: "separator" },
     canEdit && { label: "Delete board", icon: icon(TrashIcon), danger: true, onSelect: () => actions.remove(b) },

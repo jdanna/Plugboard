@@ -31,6 +31,7 @@ import { InboxBell } from "./InboxBell";
 import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
 import { PageGlyph, pageHref, pageListKeys, pageType, usePageMenu, usePages, useNewPage, type Page, type PageKind } from "./pageTypes";
 import { usePublicLinksRequest } from "./publicLinks";
+import { useRestoreRequest } from "../backups/restoreRequest";
 import { useMergeRequest } from "../board/mergeRequest";
 import { usePdfQueue } from "../pdf/request";
 import { SearchPalette } from "./SearchPalette";
@@ -40,6 +41,7 @@ import { WorkspaceContext, storeWorkspaceId, storedWorkspaceId, useWorkspaceFavi
 const TrashDialog = lazyNamed(() => import("./TrashDialog"), "TrashDialog");
 const PublicLinksHost = lazyNamed(() => import("../components/PublicLinksDialog"), "PublicLinksHost");
 const MergeDialog = lazyNamed(() => import("../board/MergeDialog"), "MergeDialog");
+const RestoreBoardDialog = lazyNamed(() => import("../backups/RestoreBoardDialog"), "RestoreBoardDialog");
 const FileViewerHost = lazyNamed(() => import("../components/FileViewer"), "FileViewerHost");
 const PdfHost = lazyNamed(() => import("../pdf/PdfMaker"), "PdfHost");
 
@@ -49,6 +51,7 @@ export function AppShell() {
   const meta = useMeta();
   const publicLinksUsed = useOpenedOnce(!!usePublicLinksRequest());
   const mergeUsed = useOpenedOnce(!!useMergeRequest());
+  const restoreUsed = useOpenedOnce(!!useRestoreRequest());
   const viewerUsed = useOpenedOnce(!!useFileViewing());
   const pdfUsed = useOpenedOnce(usePdfQueue().length > 0);
   const [wsId, setWsId] = useState<string | null>(storedWorkspaceId());
@@ -132,6 +135,7 @@ export function AppShell() {
       <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
       {publicLinksUsed && <Suspense fallback={null}><PublicLinksHost /></Suspense>}
       {mergeUsed && <Suspense fallback={null}><MergeDialog /></Suspense>}
+      {restoreUsed && <Suspense fallback={null}><RestoreBoardDialog /></Suspense>}
       {viewerUsed && <Suspense fallback={null}><FileViewerHost /></Suspense>}
       {pdfUsed && <Suspense fallback={null}><PdfHost /></Suspense>}
     </WorkspaceContext.Provider>
