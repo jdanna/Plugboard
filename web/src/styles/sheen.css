@@ -1,0 +1,14 @@
+/* Loaded last so these background-image rules win over the flat `background` shorthands they decorate. */
+/* ─── Sheen ───────────────────────────────────────────────────────────
+   A very slight diagonal gradient on solid color fills, derived from each element's own color
+   (--fill): a touch lighter top-left, a touch deeper bottom-right. Browsers without color-mix()
+   ignore the rule and keep the flat color. */
+.status-cell:not(.is-empty), .status-seg, .pill.solid, .avatar, .swatch, .dist-seg, .nav-link .board-dot { --fill: rgb(var(--c, var(--accent-rgb))); }
+.btn.primary, .switch[data-state="checked"], .checkbox[data-state="checked"], .checkbox[data-state="indeterminate"], .bulk-count, .default-dot { --fill: var(--accent); }
+.btn.primary:hover { --fill: var(--accent-dim); }
+.btn.danger.solid { --fill: var(--danger); }
+.status-cell:not(.is-empty), .status-seg, .pill.solid, .avatar, .swatch, .dist-seg, .nav-link .board-dot,
+.btn.primary, .btn.primary:hover, .switch[data-state="checked"], .checkbox[data-state="checked"], .bulk-count, .default-dot, .btn.danger.solid {
+  background-image: linear-gradient(135deg, color-mix(in oklab, var(--fill), #fff 14%), var(--fill) 55%, color-mix(in oklab, var(--fill), #000 10%));
+}
+.dist-seg { background-color: rgb(var(--c)); }

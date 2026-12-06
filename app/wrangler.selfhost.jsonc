@@ -1,0 +1,25 @@
+// Self-hosted Plugboard (docker-compose.yml, INSTALL.md): the app Worker run by `wrangler dev` in the `app` container,
+// with every binding local (SQLite, R2 and KV under --persist-to). NEVER deploy this file: it has no routes, and its
+// only purpose is the local runtime. Production is wrangler.jsonc.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "plugboard",
+  "main": "src/selfhost.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // ssh2 (integrations/ssh) loads this optional native addon inside try/catch; a Worker gets a stub that throws.
+  "alias": { "cpu-features": "./src/integrations/ssh/no-native.ts" },
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "workers_dev": false,
+  "durable_objects": { "bindings": [{ "name": "TENANT", "class_name": "TenantDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TenantDO"] }],
+  // Local only: the router never reads routes in MODE=selfhost, but the binding must exist.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "plugboard-files" }],
+  // No Email binding (mail goes through docker/mailer), no Images binding (no preview pictures), no beta service.
+  "vars": { "MODE": "selfhost", "APP_DOMAIN": "localhost", "MAIL_FROM": "Plugboard <plugboard@localhost>" }
+}

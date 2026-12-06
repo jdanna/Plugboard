@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Plugboard</title>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0d1b2a"/>
+      <stop offset="40%" stop-color="#0a1520"/>
+      <stop offset="100%" stop-color="#060e17"/>
+    </linearGradient>
+    <radialGradient id="ambientGlow" cx="45%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#1a4a7a" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#060e17" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ambientRight" cx="80%" cy="50%" r="40%">
+      <stop offset="0%" stop-color="#0a3d2e" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#060e17" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="30%" y1="0%" x2="70%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="40%" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.1"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3a6090" stop-opacity="0.6"/>
+      <stop offset="50%" stop-color="#1a3050" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#0a1828" stop-opacity="0.5"/>
+    </linearGradient>
+    <linearGradient id="cableGrad" gradientUnits="userSpaceOnUse" x1="332" y1="332" x2="692" y2="692">
+      <stop offset="0%" stop-color="#2e8fdd"/>
+      <stop offset="28%" stop-color="#60c8f8"/>
+      <stop offset="50%" stop-color="#ffffff"/>
+      <stop offset="72%" stop-color="#60e8c0"/>
+      <stop offset="100%" stop-color="#30d4a0"/>
+    </linearGradient>
+    <filter id="glowWide" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="34"/>
+    </filter>
+    <filter id="glowTight" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <clipPath id="roundRect">
+      <rect x="0" y="0" width="1024" height="1024" rx="230" ry="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#roundRect)">
+    <rect width="1024" height="1024" fill="url(#bgGrad)"/>
+    <rect width="1024" height="1024" fill="url(#ambientGlow)"/>
+    <rect width="1024" height="1024" fill="url(#ambientRight)"/>
+    <g fill="none" stroke-width="40">
+      <circle cx="692" cy="332" r="96" stroke="#40e8b0" opacity="0.45" filter="url(#glowTight)"/>
+      <circle cx="332" cy="692" r="96" stroke="#78d8ff" opacity="0.45" filter="url(#glowTight)"/>
+      <circle cx="692" cy="332" r="96" stroke="#30d4a0"/>
+      <circle cx="332" cy="692" r="96" stroke="#60c8f8"/>
+    </g>
+    <circle cx="692" cy="332" r="76" fill="#050b12"/>
+    <circle cx="332" cy="692" r="76" fill="#050b12"/>
+    <g fill="none" stroke-width="40">
+      <circle cx="332" cy="332" r="96" stroke="#2e8fdd"/>
+      <circle cx="692" cy="692" r="96" stroke="#30d4a0"/>
+    </g>
+    <circle cx="332" cy="332" r="76" fill="#050b12"/>
+    <circle cx="692" cy="692" r="76" fill="#050b12"/>
+    <g fill="none" stroke="url(#cableGrad)" stroke-linecap="round">
+      <path d="M 332 332 C 332 660, 692 364, 692 692" stroke-width="120" opacity="0.35" filter="url(#glowWide)"/>
+      <path d="M 332 332 C 332 660, 692 364, 692 692" stroke-width="84" opacity="0.6" filter="url(#glowTight)"/>
+    </g>
+    <path d="M 332 332 C 332 660, 692 364, 692 692" fill="none" stroke="url(#cableGrad)" stroke-width="60" stroke-linecap="round"/>
+    <circle cx="332" cy="332" r="58" fill="#60c8f8"/>
+    <circle cx="692" cy="692" r="58" fill="#60e8c0"/>
+    <path d="M 332 332 C 332 660, 692 364, 692 692" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round" opacity="0.55"/>
+    <circle cx="332" cy="332" r="20" fill="#ffffff" opacity="0.9"/>
+    <circle cx="692" cy="692" r="20" fill="#ffffff" opacity="0.9"/>
+    <rect width="1024" height="1024" fill="url(#gloss)"/>
+  </g>
+  <rect x="1" y="1" width="1022" height="1022" rx="229" ry="229" fill="none" stroke="url(#borderGrad)" stroke-width="2"/>
+</svg>

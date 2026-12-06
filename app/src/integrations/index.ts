@@ -1,0 +1,47 @@
+/** Integrations with outside services (QuickBooks, Paddle, Scope, Slack, Dropbox, Google Drive; integrations/__init__.py):
+ *  providers (`base.Provider`, registered in `registry`), connections (`connections.ts`), the record cache
+ *  (`records.ts`), sync (`sync.ts`), their columns (`fields/integration.ts`) and automations (`automations.ts`), and boards
+ *  imported from their records (`imports.ts`). Nothing outside a provider's own module knows which services exist.
+ *
+ *  Importing this module registers everything the package owns:
+ *  - the providers (`PROVIDERS`);
+ *  - their automation triggers and steps, and `extensions.checkStep` (automations/actions.ts);
+ *  - the job `integration_sync` and the pass `integrations` (when a connection's sync is due: `sync.nextDue`);
+ *  - the retention prune `integration_records` (cached records nothing links any more);
+ *  - where Files columns keep files in a connected service (services/fileStorage.ts hooks);
+ *  - `publicLinks.remoteFiles.holds` (record columns whose records are a service's files). */
+import { register as registerAction } from "../automations/actions";
+import { registeredTypes } from "../fields/base";
+import { holdsRemoteFiles } from "../fields/integration";
+import { registerJob, registerPass } from "../jobs";
+import "../services/fileStorage";
+import { remoteFiles } from "../services/publicLinks";
+import { registerPrune } from "../services/retention";
+import { registerSteps } from "./automations";
+import { STEPS as paddleSteps } from "./paddle/actions";
+import { PROVIDERS } from "./providers";
+import { STEPS as quickbooksSteps } from "./quickbooks/actions";
+import { STEPS as slackSteps } from "./slack/actions";
+import { STEPS as sshSteps } from "./ssh/actions";
+import * as sync from "./sync";
+
+export { PROVIDERS, getProvider, register } from "./registry";
+
+/** Each provider's own steps, after the generic ones under its name. */
+const OWN: Record<string, typeof slackSteps> = { paddle: paddleSteps, quickbooks: quickbooksSteps, slack: slackSteps, ssh: sshSteps };
+
+for (const provider of PROVIDERS.values()) {
+  registerSteps(provider);
+  for (const step of OWN[provider.key] ?? []) registerAction(step);
+}
+
+registerJob("integration_sync", async (ctx, payload) => {
+  await sync.run(ctx, String(payload.connection_id));
+});
+registerPass({ name: "integrations", everySeconds: 30, pausable: true, due: (ctx) => sync.nextDue(ctx), run: (ctx) => void sync.duePass(ctx) });
+registerPrune("integration_records", (ctx) => sync.prune(ctx));
+
+remoteFiles.holds = (f) => {
+  const type = registeredTypes().get(f.type);
+  return Boolean(type && holdsRemoteFiles(type, f.config));
+};

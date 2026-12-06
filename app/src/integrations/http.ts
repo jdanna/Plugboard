@@ -1,0 +1,275 @@
+/** Requests to a provider as one connection (integrations/http.py). The bearer token is refreshed before it expires, or
+ *  once after a 401; refresh tokens rotate, so refreshes of one connection take turns (an in-memory queue: a TenantDO is
+ *  the only writer of its database) and a refreshed token is stored at once, whatever the caller does next. 429s and 5xx
+ *  are retried with backoff, except that a write (`Provider.isWrite`) is sent again only when it can't have been applied
+ *  (a 429): after a 5xx or a failed fetch the service may have made the change, and sending it again could make it twice
+ *  (two invoices). A read-only connection (`settings.read_only`) refuses every request that could change the service
+ *  before it's sent; signing in and refreshing tokens (`auth: false`) aren't the service's data and go through.
+ *
+ *  Port notes: `fetch` replaces httpx. Redirects aren't followed. A Worker's `fetch` can't reach private networks, which
+ *  the original's guarded transport refused. A failed `fetch` doesn't say whether the request left, so a failed write is
+ *  never sent again. */
+import type { Ctx } from "../ctx";
+import { nowIso } from "../db/sql";
+import type { IntegrationConnection } from "../models";
+import { IntegrationError, OAuthError, type Provider } from "./base";
+import * as crypto from "./crypto";
+
+export const TIMEOUT = 30_000;
+export const RETRIES = 4;
+
+/** A write refused because the connection is read-only. */
+export class ReadOnlyError extends IntegrationError {}
+
+/** A response read whole: its status, headers and body (the provider reads its errors). */
+export class ApiResponse {
+  constructor(readonly status: number, readonly headers: Headers, readonly content: Uint8Array) {}
+
+  get text(): string {
+    return new TextDecoder().decode(this.content);
+  }
+
+  /** The parsed body; throws SyntaxError when it isn't JSON. */
+  json(): any {
+    return JSON.parse(this.text);
+  }
+
+  jsonOr<T>(fallback: T): any | T {
+    try {
+      return JSON.parse(this.text);
+    } catch {
+      return fallback;
+    }
+  }
+}
+
+export interface RequestOpts {
+  params?: Record<string, unknown> | null;
+  json?: unknown;
+  /** A form (`application/x-www-form-urlencoded`). */
+  data?: Record<string, unknown> | null;
+  content?: Uint8Array | string | null;
+  headers?: Record<string, string> | null;
+  auth?: boolean;
+}
+
+/** Requests in flight per connection (`Provider.maxConcurrency`). */
+class Slots {
+  private waiting: (() => void)[] = [];
+  private free: number;
+  constructor(n: number) {
+    this.free = Math.max(1, n);
+  }
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free--;
+    else await new Promise<void>((ok) => this.waiting.push(ok));
+    try {
+      return await fn();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free++;
+    }
+  }
+}
+
+const slots = new Map<string, Slots>();
+/** Token refreshes per connection take turns. */
+const refreshing = new Map<string, Promise<unknown>>();
+
+export function withParams(url: string, params?: Record<string, unknown> | null): string {
+  if (!params) return url;
+  const u = new URL(url);
+  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined) u.searchParams.set(k, String(v));
+  return u.toString();
+}
+
+function retryAfter(r: ApiResponse, attempt: number): number {
+  const n = Number(r.headers.get("retry-after") ?? 0);
+  return (Number.isFinite(n) ? Math.min(60, n) : 0) || 2 ** attempt;
+}
+
+/** `await Api.open(ctx, conn, provider)`: `api.creds` (the connection's settings plus its sealed secrets), `api.tokens`,
+ *  `api.accountId`, and `request()`. `detached`: the tokens aren't stored yet (signing in), so a refresh stays in memory
+ *  and a refusal isn't written to the connection. */
+export class Api {
+  readonly connId: string;
+  readonly connName: string;
+  accountId: string | null;
+  settings: Record<string, any>;
+  readonly readOnly: boolean;
+  creds: Record<string, any>;
+  tokens: Record<string, any>;
+  detached = false;
+  /** Set by a sync before it asks for changes: the kinds of record whose records no row links still matter to it. null:
+   *  unknown, so all do. A file service skips the rest early. */
+  unlinkedWanted: Set<string> | null = null;
+  /** What a provider keeps while one Api lives (Drive's folder names, Scope's account). */
+  readonly scratch = new Map<string, unknown>();
+  sleeper: (seconds: number) => Promise<unknown> = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
+
+  private constructor(readonly ctx: Ctx, conn: IntegrationConnection, readonly provider: Provider, sealed: Record<string, any>, tokens: Record<string, any>) {
+    this.connId = conn.id;
+    this.connName = conn.name;
+    this.accountId = conn.account_id;
+    this.settings = { ...(conn.settings ?? {}) };
+    this.readOnly = Boolean(this.settings.read_only);
+    this.creds = { ...this.settings, ...sealed };
+    // The Worker's own OAuth app, where the connection names none.
+    for (const [k, v] of Object.entries(provider.envCredentials(ctx.env))) if (!this.creds[k]) this.creds[k] = v;
+    this.tokens = tokens;
+  }
+
+  static async open(ctx: Ctx, conn: IntegrationConnection, provider: Provider, opts: { detached?: boolean } = {}): Promise<Api> {
+    const api = new Api(ctx, conn, provider, await crypto.unseal(ctx, conn.credentials), await crypto.unseal(ctx, conn.tokens));
+    api.detached = opts.detached ?? false;
+    return api;
+  }
+
+  private readOnlyError(): ReadOnlyError {
+    return new ReadOnlyError(`“${this.connName}” is read-only: Plugboard doesn't change anything in ${this.provider.label} through it ` +
+      "(a workspace admin can change that in Settings → Integrations)");
+  }
+
+  /** A response whose body is read as it comes (`response.body`), for files: nothing holds a whole download in memory.
+   *  `body`: a file sent as the request's body. A 401 refreshes the token and asks once more; nothing else is retried,
+   *  since a file part-sent or part-read can't be resumed here. The caller must read or cancel the body. */
+  async stream(method: string, url: string, opts: { params?: Record<string, unknown> | null; headers?: Record<string, string> | null;
+    body?: Blob | null } = {}): Promise<Response> {
+    const write = this.provider.isWrite(method, url);
+    if (this.readOnly && write) throw this.readOnlyError();
+    const label = this.provider.label;
+    for (let attempt = 0; ; attempt++) {
+      const headers = { ...(opts.headers ?? {}), ...(await this.provider.authHeaders(this)) };
+      let r: Response;
+      try {
+        r = await fetch(withParams(url, opts.params), { method, headers, body: opts.body ?? undefined, redirect: "manual" });
+      } catch (e) {
+        const kind = e instanceof Error ? e.name : "Error";
+        if (write) {
+          throw new IntegrationError(`${label} didn't answer (${kind}), so the file may or may not have been saved: check ${label} before sending it again`);
+        }
+        throw new IntegrationError(`Couldn't reach ${label}: ${kind}`);
+      }
+      if (r.status === 401 && attempt === 0 && this.provider.oauth) {
+        await r.body?.cancel();
+        await this.refresh({ force: true });
+        continue;
+      }
+      return r;
+    }
+  }
+
+  /** The response, whatever its status (the provider reads its errors); IntegrationError when it can't be had. */
+  async request(method: string, url: string, opts: RequestOpts = {}): Promise<ApiResponse> {
+    const auth = opts.auth ?? true;
+    const write = auth && this.provider.isWrite(method, url); // signing in (auth: false) is retried like a read
+    if (this.readOnly && write) throw this.readOnlyError();
+    let slot = slots.get(this.connId);
+    if (!slot) slots.set(this.connId, (slot = new Slots(this.provider.maxConcurrency)));
+    const label = this.provider.label;
+    const target = withParams(url, opts.params);
+    let refreshed = false;
+    for (let attempt = 0; attempt < RETRIES; attempt++) {
+      const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+      if (auth) Object.assign(headers, await this.provider.authHeaders(this));
+      let body: BodyInit | undefined;
+      const has = (name: string) => Object.keys(headers).some((k) => k.toLowerCase() === name);
+      if (opts.json !== undefined) {
+        body = JSON.stringify(opts.json);
+        if (!has("content-type")) headers["Content-Type"] = "application/json";
+      } else if (opts.data) {
+        body = new URLSearchParams(Object.entries(opts.data).map(([k, v]) => [k, String(v)])).toString();
+        if (!has("content-type")) headers["Content-Type"] = "application/x-www-form-urlencoded";
+      } else if (opts.content !== null && opts.content !== undefined) body = opts.content;
+      let r: ApiResponse;
+      try {
+        r = await slot.run(async () => {
+          const res = await fetch(target, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT) });
+          return new ApiResponse(res.status, res.headers, new Uint8Array(await res.arrayBuffer()));
+        });
+      } catch (e) {
+        const kind = e instanceof Error ? e.name : "Error";
+        if (write) {
+          throw new IntegrationError(`${label} didn't answer (${kind}), so the change may or may not have been made: check ${label} before running it again`);
+        }
+        if (attempt === RETRIES - 1) throw new IntegrationError(`Couldn't reach ${label}: ${kind}`);
+        await this.sleep(2 ** attempt);
+        continue;
+      }
+      if (r.status === 401 && auth && !refreshed && this.provider.oauth) {
+        refreshed = true;
+        await this.refresh({ force: true });
+        continue;
+      }
+      if (r.status === 429 || (r.status >= 500 && !write)) {
+        if (attempt === RETRIES - 1) return r;
+        await this.sleep(retryAfter(r, attempt));
+        continue;
+      }
+      return r;
+    }
+    throw new IntegrationError(`${label} didn't answer`);
+  }
+
+  /** The service refused the connection's credentials outside a sign-in (revoked, its app removed): it needs
+   *  reconnecting, which stops its steps being offered. Written at once, so a failing step keeps it. */
+  async refused(message: string): Promise<void> {
+    if (this.detached) return;
+    this.ctx.db.run("UPDATE integration_connection SET status = 'needs_reauth', last_error = ?, updated_at = ? WHERE id = ? AND status = 'connected'",
+      message, nowIso(), this.connId);
+  }
+
+  /** Waiting between attempts (tests replace `sleeper`, so they don't wait). */
+  async sleep(seconds: number): Promise<void> {
+    await this.sleeper(seconds);
+  }
+
+  async accessToken(): Promise<string> {
+    if (!this.tokens.access_token) throw new IntegrationError(`${this.provider.label} isn't connected yet`);
+    if (Number(this.tokens.expires_at ?? 0) < Date.now() / 1000 + 60) await this.refresh();
+    return this.tokens.access_token;
+  }
+
+  async refresh(opts: { force?: boolean } = {}): Promise<void> {
+    if (this.detached) {
+      this.tokens = await this.provider.refreshTokens(this);
+      return;
+    }
+    const before = refreshing.get(this.connId) ?? Promise.resolve();
+    const mine = before.catch(() => undefined).then(() => this.refreshStored(opts.force ?? false));
+    refreshing.set(this.connId, mine);
+    try {
+      await mine;
+    } finally {
+      if (refreshing.get(this.connId) === mine) refreshing.delete(this.connId);
+    }
+  }
+
+  private async refreshStored(force: boolean): Promise<void> {
+    const db = this.ctx.db;
+    const conn = db.get<IntegrationConnection>("integration_connection", this.connId);
+    if (!conn) throw new IntegrationError("This connection was removed");
+    const stored = await crypto.unseal(this.ctx, conn.tokens);
+    // Another request may have refreshed while this one waited its turn (forced: the token it was refused with).
+    const fresh = Boolean(stored.access_token) && Number(stored.expires_at ?? 0) > Date.now() / 1000 + 60;
+    if (fresh && (!force || stored.access_token !== this.tokens.access_token)) {
+      this.tokens = stored;
+      return;
+    }
+    this.tokens = stored;
+    let next: Record<string, any>;
+    try {
+      next = await this.provider.refreshTokens(this);
+    } catch (e) {
+      if (e instanceof OAuthError && ["invalid_grant", "invalid_client", "unauthorized_client"].includes(e.code)) {
+        db.run("UPDATE integration_connection SET status = 'needs_reauth', last_error = ?, updated_at = ? WHERE id = ?", e.message, nowIso(), this.connId);
+        throw new IntegrationError(`${this.provider.label} needs reconnecting (Settings → Integrations): ${e.message}`);
+      }
+      throw e;
+    }
+    const sealed = await crypto.seal(this.ctx, next);
+    db.run("UPDATE integration_connection SET tokens = ?, updated_at = ? WHERE id = ?", sealed, nowIso(), this.connId);
+    this.tokens = next;
+  }
+}

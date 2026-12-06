@@ -1,0 +1,84 @@
+/* Gantt charts (widgets/Gantt.tsx): a board's Gantt view and the Gantt widget. Stacking inside .gantt-body: the grid, then
+   arrows, then bars, then the side list over all of them as they scroll under it. */
+.gantt { flex: 1; min-height: 0; height: 100%; display: flex; flex-direction: column; gap: 6px; }
+.gantt-view { flex: 1; min-height: 420px; height: 100%; display: flex; flex-direction: column; }
+.board-body.view-gantt { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 16px; }
+.gantt-widget .widget-body { display: flex; flex-direction: column; }
+.gantt-customize { max-height: min(70vh, 640px); overflow-y: auto; }
+.gantt-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); -webkit-user-select: none; user-select: none; }
+.gantt-scroll.dragging, .gantt-scroll.dragging * { cursor: grabbing !important; }
+.gantt-canvas { min-height: 100%; display: flex; flex-direction: column; }
+
+.gantt-head { position: sticky; top: 0; z-index: 5; display: flex; background: var(--surface); border-bottom: 1px solid var(--border-strong); flex-shrink: 0; }
+.gantt-corner { position: sticky; left: 0; z-index: 1; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border-strong); }
+.gantt-scale { position: relative; flex-shrink: 0; }
+.gantt-tick { position: absolute; top: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--muted);
+  border-left: 1px solid var(--border); white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; }
+.gantt-tick.top { top: 0; justify-content: flex-start; overflow: visible; font-weight: 650; color: var(--text); border-bottom: 1px solid var(--border); }
+.gantt-tick.weekend { color: var(--subtle); }
+.gantt-tick.today { color: var(--on-fill, #fff); background: var(--accent); font-weight: 700; }
+.gantt-sticky { position: sticky; white-space: nowrap; }
+.gantt-tick.top .gantt-sticky { padding: 0 8px; }
+
+.gantt-body { position: relative; flex: 1 0 auto; isolation: isolate; }
+.gantt-grid { position: absolute; top: 0; bottom: 0; z-index: 0; pointer-events: none; contain: layout paint; }
+.gantt-column { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--border); }
+.gantt-column.weekend { background: var(--surface-2); }
+.gantt-today { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); opacity: 0.85; }
+
+.gantt-arrows { position: absolute; z-index: 1; pointer-events: none; overflow: visible; }
+.gantt-arrow { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.gantt-arrow.conflict { stroke: var(--danger); }
+.gantt-arrow.drawing { stroke: var(--accent); stroke-dasharray: 4 3; }
+.gantt-arrow-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
+.gantt-arrow-hit:hover { stroke: rgba(var(--accent-rgb), 0.2); }
+.gantt-arrows marker path { fill: var(--muted); }
+.gantt-arrows marker path.conflict { fill: var(--danger); }
+
+.gantt-line { position: absolute; left: 0; display: flex; border-bottom: 1px solid var(--border); }
+.gantt-line:hover { background: var(--surface-2); }
+.gantt-line.section { background: var(--surface-2); }
+/* A pixel taller than its line's content: arrows run along the lines' borders, and would show through under the list. */
+.gantt-name { position: sticky; left: 0; z-index: 3; flex-shrink: 0; display: flex; align-items: center; gap: 6px; height: calc(100% + 1px); padding: 0 10px; border: 0; border-right: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; min-width: 0; }
+.gantt-name.item { padding-left: 16px; }
+.gantt-name:hover { background: var(--surface-3); }
+.gantt-line.section .gantt-name { background: var(--surface-2); font-weight: 650; }
+.gantt-line.section .gantt-name:hover { background: var(--surface-3); }
+.gantt-caret { flex-shrink: 0; transition: transform 0.12s; }
+.gantt-caret.open { transform: rotate(90deg); }
+.gantt-lane { position: relative; flex-shrink: 0; height: 100%; }
+.gantt-lane.open { cursor: crosshair; }
+.gantt-hint { display: inline-flex; align-items: center; z-index: 1; }
+
+.gantt-bar { position: absolute; top: 6px; height: 22px; z-index: 2; border-radius: 5px; }
+.gantt-bar-body { display: flex; align-items: center; width: 100%; height: 100%; padding: 0 8px; border: 0; border-radius: inherit; background: rgba(var(--c), 0.9); color: var(--on-fill, #fff);
+  font: inherit; font-size: 12px; font-weight: 550; text-align: left; cursor: pointer; min-width: 0; overflow: hidden; }
+.gantt-bar-body:hover { background: rgb(var(--c)); }
+.gantt-bar-body:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.gantt-bar.held { z-index: 4; box-shadow: 0 2px 10px rgba(var(--shadow-rgb), 0.35); }
+.gantt-bar.moved .gantt-bar-body { opacity: 0.7; outline: 1px dashed rgb(var(--c)); outline-offset: 1px; }
+.gantt-bar.target .gantt-bar-body { outline: 2px solid var(--accent); outline-offset: 1px; }
+.gantt-bar.draft { background: rgba(var(--c), 0.6); }
+.gantt-bar.milestone { height: 16px; top: 9px; }
+.gantt-bar.milestone .gantt-bar-body { padding: 0; width: 16px; transform: rotate(45deg) scale(0.8); border-radius: 3px; background: rgb(var(--c)); }
+.gantt-grip { position: absolute; top: 0; bottom: 0; width: 7px; cursor: ew-resize; }
+.gantt-grip.start { left: -1px; border-radius: 5px 0 0 5px; }
+.gantt-grip.end { right: -1px; border-radius: 0 5px 5px 0; }
+.gantt-bar:hover .gantt-grip { background: rgba(var(--shadow-rgb), 0.28); }
+.gantt-dot { position: absolute; top: 50%; right: -15px; width: 11px; height: 11px; margin-top: -5.5px; border-radius: 99px; background: var(--surface); border: 2px solid var(--accent); cursor: crosshair; opacity: 0; }
+.gantt-bar:hover .gantt-dot, .gantt-dot:hover { opacity: 1; }
+/* Backed, so arrows passing behind don't strike it through. */
+.gantt-label { position: absolute; top: 50%; transform: translateY(-50%); max-width: 280px; padding: 1px 4px; border-radius: 3px; background: var(--surface); font-size: 12px; color: var(--muted); pointer-events: none; z-index: 2; }
+.gantt-line:hover .gantt-label { background: var(--surface-2); }
+.gantt-tip { position: absolute; top: calc(100% + 4px); left: 0; padding: 2px 7px; border-radius: 5px; background: var(--surface-raised); box-shadow: var(--shadow-pop); color: var(--text);
+  font-size: 12px; white-space: nowrap; pointer-events: none; }
+.gantt-summary { position: absolute; top: 14px; height: 6px; border-radius: 2px; background: rgba(var(--c), 0.65); }
+.gantt-no-links { gap: 6px; }
+.popover.gantt-link-menu { display: flex; flex-direction: column; gap: 6px; max-width: 300px; }
+.ghost-gantt { display: flex; flex-direction: column; gap: 6px; }
+.ghost-gantt i { display: block; height: 7px; border-radius: 3px; background: rgb(var(--c)); }
+
+@media (max-width: 860px) {
+  .board-body.view-gantt { padding-right: 16px; }
+}

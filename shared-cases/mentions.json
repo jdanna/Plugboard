@@ -1,0 +1,22 @@
+{
+  "_doc": "@mention tokens in comment bodies: services/mentions.py and frontend/src/lib/mentions.ts. `ids`: distinct ids in order; `text`: rendered with `names` (unknown ids are @someone).",
+  "names": {"u1": "Sam Lee", "abc_DEF-9": "Priya"},
+  "cases": [
+    {"body": "", "ids": [], "text": ""},
+    {"body": "no mentions here", "ids": [], "text": "no mentions here"},
+    {"body": "hi {{user:u1}}!", "ids": ["u1"], "text": "hi @Sam Lee!"},
+    {"body": "{{user:u1}} and {{user:abc_DEF-9}} and {{user:u1}}", "ids": ["u1", "abc_DEF-9"], "text": "@Sam Lee and @Priya and @Sam Lee"},
+    {"body": "ask {{user:nobody}}", "ids": ["nobody"], "text": "ask @someone"},
+    {"body": "{{user:}} {{user:a b}} {user:u1} {{row:u1}}", "ids": [], "text": "{{user:}} {{user:a b}} {user:u1} {{row:u1}}"},
+    {"body": "line\n{{user:u1}}\nnext", "ids": ["u1"], "text": "line\n@Sam Lee\nnext"}
+  ],
+  "_person_keys_doc": "A member's name as an automation's {@Name} matches it (automations/tokens.py person_key, lib/mentions.ts personKey): [name, key].",
+  "person_keys": [
+    ["Alex Kim", "alex kim"],
+    ["  ALEX kim ", "alex kim"],
+    ["Joey D'Anna", "joey d'anna"],
+    ["Joey D\u2019Anna", "joey d'anna"],
+    ["\u00c9milie Stra\u00dfe", "\u00e9milie stra\u00dfe"],
+    ["", ""]
+  ]
+}

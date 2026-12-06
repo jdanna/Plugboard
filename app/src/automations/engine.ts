@@ -1,0 +1,275 @@
+/** Matches events to automations and executes them step by step (automations/engine.py).
+ *
+ *  A run isn't one transaction as in the original: a Durable Object can't hold one across the awaits of network steps.
+ *  Each step is its own transaction instead (the original's savepoint per step), so a failed step still leaves nothing
+ *  behind, and the steps before it stay, as they did. The run's log row is written when the run starts and completed when
+ *  it ends. */
+import { edition } from "../edition";
+import { automationRunAllowed, countAutomationRun } from "../services/entitlements";
+import type { Ctx } from "../ctx";
+import { nowIso } from "../db/sql";
+import type { Automation, AutomationRun, Board, Row, User } from "../models";
+import { type Actor, actor as makeActor } from "../services/actor";
+import { Invalid, ServiceError } from "../services/errors";
+import type { DomainEvent } from "../services/events";
+import { DataGraph } from "../services/graph";
+import { getRow } from "../services/rows";
+import { ACTIONS, type ActionContext, StopAutomation } from "./actions";
+import { checkConditions } from "./conditions";
+import { automationZone } from "./schedule";
+import { TokenContext } from "./tokens";
+import { TRIGGERS } from "./triggers";
+
+/** The loop guard: an event made by an automation `depth` hops from a person starts no automation once it's this deep
+ *  (the original's `automation_max_depth`). */
+export const MAX_DEPTH = 5;
+
+/** A step stopped the run (StopAutomation): no later step runs, on any path. */
+class Stopped extends Error {}
+
+/** A branch step sends the run down the first of its paths whose conditions match the row (as it is then), else
+ *  `otherwise`. It ends its step list: what follows goes inside its paths. */
+export const BRANCH = "branch";
+export const MAX_STEPS = 100, MAX_PATHS = 10, MAX_BRANCH_DEPTH = 5;
+
+export type Step = Record<string, any>;
+
+/** A branch's step lists: each path's, then `otherwise` (its index is the number of paths). */
+export function branchLanes(step: Step): Step[][] {
+  return [...((step.paths as Step[] | undefined) ?? []).map((p) => (p.actions as Step[] | undefined) ?? []), (step.otherwise as Step[] | undefined) ?? []];
+}
+
+/** Every action in a step list, through the paths of its branches (branches themselves aren't actions). */
+export function* walkSteps(steps: Step[] | null | undefined): Generator<Step> {
+  for (const s of steps ?? []) {
+    if (s.type === BRANCH) for (const lane of branchLanes(s)) yield* walkSteps(lane);
+    else yield s;
+  }
+}
+
+const isObject = (x: unknown): x is Record<string, any> => Boolean(x) && typeof x === "object" && !Array.isArray(x);
+
+/** Checks an automation; returns its trigger as saved. */
+export function validateDefinition(trigger: Record<string, any> | null | undefined, actions: unknown, conditions: unknown): Record<string, any> {
+  const cls = TRIGGERS.get(String((trigger ?? {}).type ?? ""));
+  if (!cls) throw new Invalid("Choose a trigger");
+  trigger = cls.validate(trigger!);
+  const count = validateSteps(actions, 0);
+  const steps = [...walkSteps(actions as Step[])];
+  const subitemStep = cls.subitems ? undefined : steps.find((a) => ACTIONS.get(a.type)?.subitem);
+  if (subitemStep) {
+    throw new Invalid(`${ACTIONS.get(subitemStep.type)!.label}: only for automations a subitem starts (“When a subitem is added”, “When a subitem column changes”)`);
+  }
+  if (!cls.acts && !steps.length) throw new Invalid("Add at least one action");
+  if (count > MAX_STEPS) throw new Invalid(`An automation has at most ${MAX_STEPS} steps`);
+  validateConditions(conditions);
+  return trigger;
+}
+
+/** Checks a step list and the branches in it; returns how many steps it holds. */
+function validateSteps(steps: unknown, depth: number): number {
+  if (!Array.isArray(steps) || !steps.every(isObject)) throw new Invalid("Steps must be a list of objects");
+  let count = steps.length;
+  steps.forEach((a: Step, i) => {
+    if (a.type !== BRANCH) {
+      const cls = ACTIONS.get(a.type);
+      if (!cls) throw new Invalid(`Unknown action '${a.type ?? "None"}'`);
+      cls.validate(a);
+      return;
+    }
+    if (i !== steps.length - 1) throw new Invalid("A branch must be the last step on its path: put the steps after it inside its paths");
+    if (depth >= MAX_BRANCH_DEPTH) throw new Invalid(`Branches nest ${MAX_BRANCH_DEPTH} deep at most`);
+    const paths = a.paths;
+    if (!Array.isArray(paths) || !paths.length || !paths.every(isObject)) throw new Invalid("A branch needs at least one path");
+    if (paths.length > MAX_PATHS) throw new Invalid(`A branch has at most ${MAX_PATHS} paths`);
+    for (const p of paths) {
+      const name = p.name || "";
+      if (typeof name !== "string" || name.length > 100) throw new Invalid("Path names are text of at most 100 characters");
+      validateConditions(p.conditions);
+    }
+    for (const lane of branchLanes(a)) count += validateSteps(lane, depth + 1);
+  });
+  return count;
+}
+
+function validateConditions(conditions: unknown): void {
+  const list = conditions ?? [];
+  if (!Array.isArray(list) || !list.every(isObject)) throw new Invalid("Conditions must be a list of objects");
+  for (const c of list) if (!c.field_id) throw new Invalid("Every condition needs a column");
+}
+
+export function matchingAutomations(ctx: Ctx, event: DomainEvent): Automation[] {
+  if (event.board_id === null || event.row_id === null) return [];
+  if (event.actor.depth >= MAX_DEPTH) {
+    console.warn(`automation depth limit reached for event ${event.type}`);
+    return [];
+  }
+  // A subitems board's events also reach the automations of its item's board, whose triggers fire on subitems.
+  const parent = ctx.db.value<string | null>("SELECT parent_board_id FROM board WHERE id = ?", event.board_id) ?? null;
+  const found = ctx.db.all<Automation>("automation",
+    "SELECT * FROM automation WHERE enabled = 1 AND (board_id = ? OR board_id = ?) ORDER BY created_at, id", event.board_id, parent);
+  const out: Automation[] = [];
+  for (const a of found) {
+    const trig = TRIGGERS.get(String((a.trigger ?? {}).type ?? ""));
+    if (!trig || trig.subitems !== (a.board_id !== event.board_id)) continue;
+    // Don't let an automation re-trigger itself directly.
+    if (event.actor.type === "automation" && event.actor.automation_id === a.id) continue;
+    if (new trig(a.trigger).matches(event, event.board_id)) out.push(a);
+  }
+  return out;
+}
+
+export function firstSubitem(ctx: Ctx, row: Row): Row | null {
+  const id = ctx.db.value<string>(`SELECT id FROM "row" WHERE parent_row_id = ? AND deleted_at IS NULL ORDER BY position, number LIMIT 1`, row.id);
+  return id ? getRow(ctx, id) ?? null : null;
+}
+
+type LogEntry = Record<string, unknown>;
+
+export async function runAutomation(ctx: Ctx, automationId: string, event: DomainEvent): Promise<AutomationRun> {
+  const automation = ctx.db.get<Automation>("automation", automationId);
+  if (!automation) throw new Invalid("Automation not found");
+  const run: AutomationRun = {
+    id: 0, automation_id: automation.id, event_id: event.id, row_id: event.row_id, event: event.type, status: "running", log: [],
+    error: null, started_at: nowIso(), finished_at: null,
+  };
+  // The plan's monthly allowance (entitlements): past it, the run is recorded as skipped and does nothing.
+  if (!automationRunAllowed(ctx)) {
+    Object.assign(run, { status: "skipped", error: "This month's automation runs for your plan are used up.", finished_at: nowIso() });
+    const { id: _skip, ...skipped } = run;
+    run.id = ctx.db.insertId("automation_run", skipped);
+    edition.onRunLimit?.(ctx);
+    return run;
+  }
+  const { id: _none, ...values } = run;
+  run.id = ctx.db.insertId("automation_run", values);
+  countAutomationRun(ctx.db);
+  const steps: LogEntry[] = [];
+  const actor: Actor = makeActor({ type: "automation", user_id: event.actor.user_id, label: `⚡ ${automation.name}`,
+    depth: event.actor.depth + 1, automation_id: automation.id });
+  const user = event.actor.user_id ? ctx.db.one<User>("user", 'SELECT * FROM "user" WHERE id = ?', event.actor.user_id) ?? null : null;
+  const tz = automationZone(automation); // where conditions read days: UTC, or a schedule's timezone
+  const graphOf = (rows: Row[]): DataGraph => {
+    const g = new DataGraph(ctx);
+    g.tz = tz;
+    g.load(rows);
+    return g;
+  };
+  try {
+    let row = event.row_id ? getRow(ctx, event.row_id) ?? null : null;
+    let subitemId: string | null = null;
+    const trig = TRIGGERS.get(String((automation.trigger ?? {}).type ?? ""));
+    if (row && trig?.subitems) {
+      // The subitem that fired it, and its item, which the steps act on (a test run on an item takes its first subitem).
+      const subitem = row.parent_row_id ? row : firstSubitem(ctx, row);
+      subitemId = subitem && subitem.deleted_at === null ? subitem.id : null;
+      if (row.parent_row_id) row = getRow(ctx, row.parent_row_id) ?? null;
+      if (row && row.board_id !== automation.board_id) row = null;
+    }
+    if (!row || row.deleted_at !== null) {
+      run.status = "skipped";
+      steps.push({ step: "trigger", status: "skipped", message: "Row no longer exists" });
+      return run;
+    }
+    const [ok, reason] = checkConditions(graphOf([row]), row, automation.conditions ?? []);
+    if (!ok) {
+      run.status = "skipped";
+      steps.push({ step: "conditions", status: "skipped", message: reason });
+      return run;
+    }
+    steps.push({ step: "conditions", status: "ok" });
+    const rowId = row.id;
+    // What steps set for later ones (`Action.outputs`): every declared token, empty until a step of this run sets it.
+    const outputs: Record<string, unknown> = {};
+    for (const a of ACTIONS.values()) for (const t of Object.keys(a.outputs)) outputs[t.toLowerCase()] = "";
+
+    /** Runs a step list in order (into a branch's chosen path); log entries name nested steps `<branch>.<path>.<i>`. */
+    const runSteps = async (cfgs: Step[], prefix: string): Promise<void> => {
+      for (let i = 0; i < cfgs.length; i++) {
+        const cfg = cfgs[i];
+        const sid: number | string = prefix ? `${prefix}${i}` : i;
+        // Fresh graph per step so each step sees the effects of the previous one.
+        const row = getRow(ctx, rowId);
+        if (!row) throw new Invalid("Row no longer exists");
+        let subitem = subitemId ? getRow(ctx, subitemId) ?? null : null;
+        if (subitem && subitem.deleted_at !== null) subitem = null;
+        const graph = graphOf([row, ...(subitem ? [subitem] : [])]);
+        if (cfg.type === BRANCH) {
+          const paths: Step[] = cfg.paths ?? [];
+          let chosen = paths.findIndex((p) => checkConditions(graph, row, p.conditions ?? [])[0]);
+          if (chosen < 0) chosen = paths.length;
+          const name = chosen < paths.length ? paths[chosen].name || `Path ${chosen + 1}` : "Otherwise";
+          steps.push({ step: sid, action: BRANCH, label: "Branch", status: "ok", result: { path: chosen, name } });
+          await runSteps(branchLanes(cfg)[chosen], `${sid}.${chosen}.`);
+          return;
+        }
+        const cls = ACTIONS.get(cfg.type);
+        if (!cls) throw new Invalid(`Unknown action ${cfg.type ?? "None"}`);
+        const board = ctx.db.get<Board>("board", row.board_id);
+        if (!board) throw new Invalid("Board no longer exists");
+        const actx: ActionContext = {
+          ctx, automation, actor, event, row, board, tokens: new TokenContext(graph, row, event, user, subitem, outputs), graph, outputs, subitem,
+        };
+        actx.tokens.prepare(cfg);
+        let stopped: string | null = null;
+        let result: Record<string, unknown>;
+        const stop = (e: unknown): Record<string, unknown> => {
+          if (!(e instanceof StopAutomation)) throw e;
+          stopped = e.message;
+          return { stopped: e.message, ...e.result };
+        };
+        try {
+          // StopAutomation thrown in a transaction is caught inside it, so what the step wrote first stays.
+          const call = () => {
+            try {
+              return new cls(cfg).run(actx);
+            } catch (e) {
+              return stop(e);
+            }
+          };
+          // A network step: no transaction can span its awaits; it keeps its own writes in synchronous stretches.
+          const got = cls.network ? call() : ctx.db.tx(call);
+          try {
+            result = await got;
+          } catch (e) {
+            result = stop(e);
+          }
+        } catch (e) {
+          if (e instanceof ServiceError) {
+            steps.push({ step: sid, action: cls.key, label: cls.label, status: "failed", message: e.message,
+              ...(Object.keys(e.details ?? {}).length ? { details: e.details } : {}) });
+          }
+          throw e;
+        }
+        steps.push({ step: sid, action: cls.key, label: cls.label, status: "ok", result });
+        if (stopped !== null) throw new Stopped();
+      }
+    };
+
+    try {
+      await runSteps(automation.actions ?? [], "");
+    } catch (e) {
+      if (!(e instanceof Stopped)) throw e;
+    }
+    run.status = "success";
+  } catch (e) {
+    if (e instanceof ServiceError) {
+      run.status = "failed";
+      run.error = e.message + (Object.keys(e.details ?? {}).length ? ` ${JSON.stringify(e.details)}` : "");
+    } else {
+      const err = e as Error;
+      console.error(`automation ${automation.id} failed`, err);
+      run.status = "failed";
+      run.error = `${err?.name ?? "Error"}: ${err?.message ?? String(e)}`;
+      steps.push({ status: "failed", message: run.error, trace: String(err?.stack ?? "").slice(-2000) });
+    }
+  } finally {
+    run.log = steps;
+    run.finished_at = nowIso();
+    ctx.db.tx(() => {
+      ctx.db.update("automation_run", { status: run.status, error: run.error, log: run.log, finished_at: run.finished_at }, "id = ?", run.id);
+      ctx.db.run("UPDATE automation SET run_count = COALESCE(run_count, 0) + 1, last_run_at = ? WHERE id = ?", run.finished_at, automation.id);
+    });
+  }
+  return run;
+}

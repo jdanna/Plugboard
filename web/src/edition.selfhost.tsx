@@ -1,0 +1,18 @@
+/** A self-hosted server's edition of the web app: nothing beyond the shared app. It takes the place of src/edition.tsx in
+ *  a self-hosted build (vite.config.ts `PLUGBOARD_EDITION=selfhost`, and the open-source export). It exports the same
+ *  names as src/edition.tsx. */
+import type { Me } from "./lib/types";
+import type { SettingsSectionDef } from "./settings/sections";
+
+/** A line over the page (the hosted edition's subscription state): none. */
+export function EditionBanner(_: { me: Me }) {
+  return null;
+}
+
+/** Each API response (the hosted edition reads its channel header): nothing to note. */
+export function noteResponse(_res: Response) {}
+
+/** Which build serves the workspace (the hosted beta channel): always the one build. */
+export const useChannel = () => "stable";
+
+export const editionSections: { first: SettingsSectionDef[]; last: SettingsSectionDef[] } = { first: [], last: [] };

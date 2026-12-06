@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { between, crowded, spread } from "./util";
+
+describe("between", () => {
+  it("starts at 1", () => expect(between(undefined, undefined)).toBe(1));
+  it("goes before the first and after the last", () => {
+    expect(between(undefined, 5)).toBe(4);
+    expect(between(5, undefined)).toBe(6);
+  });
+  it("halves the gap", () => expect(between(1, 2)).toBe(1.5));
+  it("runs out of room eventually, which crowded reports", () => {
+    let hi = 2, p = 0, n = 0;
+    while (!crowded((p = between(1, hi)), 1, hi)) (hi = p), n++;
+    expect(n).toBeGreaterThan(20);
+    expect(crowded(1, 1, 1)).toBe(true);
+  });
+});
+
+describe("spread", () => {
+  it("is between for one", () => expect(spread(1, 2, 1)).toEqual([1.5]));
+  it("spaces several evenly between neighbors", () => expect(spread(1, 5, 3)).toEqual([2, 3, 4]));
+  it("goes before the first, after the last, or starts at 1", () => {
+    expect(spread(undefined, 5, 3)).toEqual([2, 3, 4]);
+    expect(spread(5, undefined, 2)).toEqual([6, 7]);
+    expect(spread(undefined, undefined, 3)).toEqual([1, 2, 3]);
+  });
+});

@@ -1,0 +1,320 @@
+/** Outgoing HTTP: webhook subscriptions (event fan-out) and automation webhooks (services/webhooks.py).
+ *
+ *  Network I/O (`send`) is async; everything else is synchronous database work. `deliver` reads, sends, then writes.
+ *
+ *  SSRF guard. The original resolves the host itself and checks the address it connects to. A Worker can't resolve names
+ *  or pick the address of a `fetch`, and it can't reach private networks at all, so what is kept is: http(s) only, the
+ *  blocked host names, and the address rules for hosts written as IP literals (every spelling `URL` accepts). */
+import type { Ctx } from "../ctx";
+import { nowIso, uuid } from "../db/sql";
+import type { Board, Row, WebhookDelivery, WebhookSubscription, WorkspaceMember } from "../models";
+import { boardScope, canSeeBoard } from "./access";
+import { type DomainEvent, enqueue } from "./events";
+import { DataGraph, rowUrl } from "./graph";
+import { ROLE_RANK } from "./instance";
+import { getMembership } from "./memberships";
+
+export const USER_AGENT = "Plugboard-Webhooks/1.0";
+export const HIDDEN = "(response hidden: the server is on a private network)";
+export const TIMEOUT_SECONDS = 15;
+export const MAX_ATTEMPTS = 5;
+/** Names that never leave the platform (the original's `webhook_blocked_hosts`: its own services and cloud metadata). */
+export const BLOCKED_HOSTS = ["auth", "api", "web", "worker", "postgres", "garage", "localhost", "metadata.google.internal"];
+const BLOCKED_SUFFIXES = [".localhost", ".internal", ".local"];
+
+export class BlockedURL extends Error {}
+/** The request never got an answer (httpx.HTTPError): connection refused, timeout, bad response. Retried. */
+export class SendError extends Error {}
+
+// ── addresses ──
+/** An IPv4 address as four bytes, or null. */
+function parseV4(host: string): number[] | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const b = m.slice(1).map(Number);
+  return b.every((x) => x <= 255) ? b : null;
+}
+
+/** An IPv6 address as eight 16-bit groups, or null. */
+function parseV6(host: string): number[] | null {
+  let s = host.split("%", 1)[0];
+  if (!s.includes(":")) return null;
+  const tail: number[] = [];
+  const last = s.slice(s.lastIndexOf(":") + 1);
+  if (last.includes(".")) {
+    const v4 = parseV4(last);
+    if (!v4) return null;
+    tail.push((v4[0] << 8) | v4[1], (v4[2] << 8) | v4[3]);
+    s = s.slice(0, s.lastIndexOf(":") + 1) + "0:0";
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const groups = (part: string) => (part ? part.split(":") : []);
+  const head = groups(halves[0]);
+  const rest = halves.length === 2 ? groups(halves[1]) : [];
+  const missing = 8 - head.length - rest.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+  const all = [...head, ...Array(halves.length === 2 ? missing : 0).fill("0"), ...rest];
+  if (!all.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g))) return null;
+  const out = all.map((g) => parseInt(g, 16));
+  if (tail.length) out.splice(6, 2, ...tail);
+  return out;
+}
+
+export interface Address {
+  v4: number[] | null;
+  v6: number[] | null;
+  text: string;
+}
+
+/** The address a URL host is, when it's written as one (`[::1]`, `127.0.0.1`); IPv4-mapped IPv6 (::ffff:127.0.0.1) is
+ *  unwrapped so it's checked as IPv4. null for a name. */
+export function hostAddress(host: string): Address | null {
+  const h = host.replace(/^\[|\]$/g, "");
+  const v4 = parseV4(h);
+  if (v4) return { v4, v6: null, text: h };
+  const v6 = parseV6(h);
+  if (!v6) return null;
+  if (v6.slice(0, 5).every((g) => g === 0) && v6[5] === 0xffff) {
+    const m = [v6[6] >> 8, v6[6] & 0xff, v6[7] >> 8, v6[7] & 0xff];
+    return { v4: m, v6: null, text: m.join(".") };
+  }
+  return { v4: null, v6, text: h };
+}
+
+const in4 = (a: number[], net: number[], bits: number): boolean => {
+  const x = ((a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]) >>> 0;
+  const n = ((net[0] << 24) | (net[1] << 16) | (net[2] << 8) | net[3]) >>> 0;
+  return bits === 0 || x >>> (32 - bits) === n >>> (32 - bits);
+};
+
+/** Python's ipaddress flags, for the checks below. */
+export function classify(a: Address): { loopback: boolean; linkLocal: boolean; multicast: boolean; unspecified: boolean; reserved: boolean; global: boolean } {
+  if (a.v4) {
+    const b = a.v4;
+    const loopback = b[0] === 127;
+    const linkLocal = b[0] === 169 && b[1] === 254;
+    const multicast = b[0] >= 224 && b[0] <= 239;
+    const unspecified = b.every((x) => x === 0);
+    const reserved = b[0] >= 240;
+    const priv = in4(b, [0, 0, 0, 0], 8) || b[0] === 10 || loopback || linkLocal || in4(b, [172, 16, 0, 0], 12) || in4(b, [192, 0, 0, 0], 24) ||
+      in4(b, [192, 0, 2, 0], 24) || in4(b, [192, 168, 0, 0], 16) || in4(b, [198, 18, 0, 0], 15) || in4(b, [198, 51, 100, 0], 24) ||
+      in4(b, [203, 0, 113, 0], 24) || reserved || in4(b, [100, 64, 0, 0], 10);
+    return { loopback, linkLocal, multicast, unspecified, reserved, global: !priv && !multicast };
+  }
+  const g = a.v6!;
+  const unspecified = g.every((x) => x === 0);
+  const loopback = g.slice(0, 7).every((x) => x === 0) && g[7] === 1;
+  const linkLocal = (g[0] & 0xffc0) === 0xfe80;
+  const multicast = (g[0] & 0xff00) === 0xff00;
+  // Everything outside 2000::/3 that isn't one of the above (ipaddress `is_reserved`, near enough).
+  const reserved = !unspecified && !loopback && !linkLocal && !multicast && (g[0] & 0xe000) !== 0x2000 && (g[0] & 0xfe00) !== 0xfc00 && (g[0] & 0xffc0) !== 0xfec0;
+  const priv = unspecified || loopback || linkLocal || (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfec0 ||
+    (g[0] === 0x2001 && g[1] === 0x0db8) || (g[0] === 0x2001 && g[1] < 0x0200) || reserved;
+  return { loopback, linkLocal, multicast, unspecified, reserved, global: !priv && !multicast };
+}
+
+function checkIp(a: Address): void {
+  const c = classify(a);
+  if (c.linkLocal || c.multicast || c.unspecified || c.reserved) throw new BlockedURL(`Address ${a.text} is not allowed`);
+  if (c.loopback) throw new BlockedURL(`Loopback address ${a.text} is not allowed`);
+}
+
+function checkHost(host: string): string {
+  host = host.toLowerCase().replace(/\.+$/, "");
+  if (BLOCKED_HOSTS.includes(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) throw new BlockedURL(`Host '${host}' is not allowed`);
+  return host;
+}
+
+/** Refuse URLs that would let users reach internal services (SSRF). Used when saving a URL and again when sending.
+ *  Returns whether the host is on the public internet (false: a private address written as a literal). */
+export function checkUrl(url: string): boolean {
+  let parts: URL;
+  try {
+    parts = new URL(url);
+  } catch {
+    throw new BlockedURL("Only http(s) URLs are allowed");
+  }
+  if (!["http:", "https:"].includes(parts.protocol) || !parts.hostname) throw new BlockedURL("Only http(s) URLs are allowed");
+  // WHATWG URL parsing already turns 0x7f.1, 2130706433 and the like into dotted IPv4, so one spelling is checked.
+  const host = checkHost(parts.hostname);
+  const addr = hostAddress(host);
+  if (!addr) return true;
+  checkIp(addr);
+  return classify(addr).global;
+}
+
+export interface SendResponse {
+  status: number;
+  text: string;
+  /** false when the server is on a private network: callers that show responses to non-admins hide the body, so
+   *  webhooks can't be used to read internal pages. */
+  public: boolean;
+}
+
+const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** `X-Plugboard-Signature`: `t=<unix>,v1=hex(hmac_sha256(secret, "<t>.<body>"))` (cases: shared-cases/webhook_signatures.json). */
+export async function sign(secret: string, body: string, timestamp: number): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, enc.encode(`${timestamp}.${body}`));
+  return `t=${timestamp},v1=${hex(mac)}`;
+}
+
+/** Self-contained JSON for external consumers (n8n etc.). */
+export function eventPayload(ctx: Ctx, event: DomainEvent): Record<string, any> {
+  const payload: Record<string, any> = {
+    id: event.id,
+    event: event.type,
+    occurred_at: event.occurred_at,
+    workspace_id: event.workspace_id,
+    actor: { type: event.actor.type, user_id: event.actor.user_id, name: event.actor.label },
+    data: event.data,
+  };
+  if (event.board_id) {
+    const board = ctx.db.get<Board>("board", event.board_id);
+    if (board) payload.board = { id: board.id, name: board.name, kind: board.kind };
+  }
+  if (event.row_id) {
+    const row = ctx.db.get<Row>("row", event.row_id);
+    if (row) {
+      const g = new DataGraph(ctx);
+      g.load([row]);
+      payload.row = g.rowDict(row, { named: true });
+      payload.row.url = rowUrl(ctx, row);
+      payload.row.deleted = row.deleted_at !== null;
+    }
+  }
+  return payload;
+}
+
+/** Queue one delivery job per matching subscription. */
+export function fanOut(ctx: Ctx, event: DomainEvent): number {
+  let subs = ctx.db.all<WebhookSubscription>("webhook_subscription",
+    "SELECT * FROM webhook_subscription WHERE workspace_id = ? AND enabled = 1 AND (board_id IS NULL OR board_id = ?)",
+    event.workspace_id, event.board_id);
+  subs = subs.filter((s) => (s.events ?? []).includes("*") || (s.events ?? []).includes(event.type));
+  const board = subs.length && event.board_id ? ctx.db.get<Board>("board", event.board_id) ?? null : null;
+  // Private boards only reach webhooks set up on that board itself (by someone who can see it).
+  if (board && boardScope(ctx, board) !== null) subs = subs.filter((s) => s.board_id === event.board_id);
+  subs = stillAllowed(ctx, subs, board);
+  if (!subs.length) return 0;
+  const body = JSON.stringify(eventPayload(ctx, event));
+  const now = nowIso();
+  for (const sub of subs) {
+    const id = ctx.db.insertId("webhook_delivery", { subscription_id: sub.id, event: event.type, url: sub.url, request_body: body, status: "pending", attempts: 0, created_at: now });
+    enqueue(ctx, "deliver_webhook", { delivery_id: id }, { maxAttempts: MAX_ATTEMPTS });
+  }
+  return subs.length;
+}
+
+export function isAdmin(m: WorkspaceMember | null | undefined): boolean {
+  return Boolean(m) && (ROLE_RANK[m!.role] ?? 0) >= ROLE_RANK.admin;
+}
+
+/** Who may hold a subscription: a workspace admin, any; an unrestricted member who can see a board, that board's alone
+ *  (n8n's trigger with a member's key). Restricted members can't: a payload doesn't follow their row gates and grants. */
+export function maySubscribe(ctx: Ctx, m: WorkspaceMember | null | undefined, board: Board | null): boolean {
+  if (isAdmin(m)) return true;
+  return Boolean(m && board && (ROLE_RANK[m.role] ?? 0) >= ROLE_RANK.member && !m.restricted && canSeeBoard(ctx, board, m));
+}
+
+/** Subscriptions deliver while their creator may still hold them (as inbound hooks act only while theirs can).
+ *  Ownerless ones were made by admins and keep delivering. */
+function stillAllowed(ctx: Ctx, subs: WebhookSubscription[], board: Board | null): WebhookSubscription[] {
+  const allowed = new Map<string, boolean>();
+  return subs.filter((s) => {
+    if (s.created_by === null) return true;
+    const key = `${s.created_by}|${s.board_id === null}`;
+    if (!allowed.has(key)) {
+      const m = getMembership(ctx, s.workspace_id, s.created_by);
+      allowed.set(key, maySubscribe(ctx, m, s.board_id === null ? null : board));
+    }
+    return allowed.get(key)!;
+  });
+}
+
+/** A header value as the bytes HTTP sends: non-ASCII text (accented names) goes out as UTF-8 rather than failing. */
+function headerValue(v: string): string {
+  // eslint-disable-next-line no-control-regex
+  return /^[\x00-\x7f]*$/.test(v) ? v : String.fromCharCode(...new TextEncoder().encode(v));
+}
+
+export interface SendOptions {
+  method?: string;
+  body: string | null;
+  headers?: Record<string, string> | null;
+  secret?: string | null;
+  event?: string | null;
+  deliveryId?: number | string | null;
+}
+
+/** One HTTP request. BlockedURL when the URL isn't allowed; SendError when no answer came (worth a retry). Redirects
+ *  aren't followed: the next address would go unchecked. */
+export async function send(url: string, opts: SendOptions): Promise<SendResponse> {
+  const method = (opts.method ?? "POST").toUpperCase();
+  const hdrs = new Map<string, [string, string]>();
+  const set = (k: string, v: string) => hdrs.set(k.toLowerCase(), [k, v]);
+  set("User-Agent", USER_AGENT);
+  set("Content-Type", "application/json");
+  for (const [k, v] of Object.entries(opts.headers ?? {})) set(k, v);
+  if (opts.event) set("X-Plugboard-Event", opts.event);
+  if (opts.deliveryId !== null && opts.deliveryId !== undefined) set("X-Plugboard-Delivery", String(opts.deliveryId));
+  if (opts.secret && opts.body !== null) set("X-Plugboard-Signature", await sign(opts.secret, opts.body, Math.floor(Date.now() / 1000)));
+  const isPublic = checkUrl(url);
+  const sendsBody = opts.body !== null && method !== "GET" && method !== "HEAD";
+  let r: Response;
+  let text: string;
+  try {
+    const headers = new Headers();
+    for (const [k, v] of hdrs.values()) headers.set(k, headerValue(v));
+    r = await fetch(url, { method, headers, body: sendsBody ? opts.body : undefined, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_SECONDS * 1000) });
+    text = await r.text();
+  } catch (e) {
+    const err = e as Error;
+    throw new SendError(`${err.name || "Error"}: ${err.message}`);
+  }
+  return { status: r.status, text: text.slice(0, 4000), public: isPublic };
+}
+
+/** Attempt one delivery; throws on failure so the job runner retries. */
+export async function deliver(ctx: Ctx, deliveryId: number): Promise<void> {
+  const d = ctx.db.get<WebhookDelivery>("webhook_delivery", deliveryId);
+  if (!d || d.status === "success") return;
+  const sub = d.subscription_id ? ctx.db.get<WebhookSubscription>("webhook_subscription", d.subscription_id) ?? null : null;
+  const save = (patch: Partial<WebhookDelivery>) => ctx.db.update("webhook_delivery", patch, "id = ?", d.id);
+  if (sub && !sub.enabled) {
+    save({ status: "failed", response_body: "Subscription disabled" });
+    return;
+  }
+  const attempts = d.attempts + 1;
+  save({ attempts });
+  let res: SendResponse;
+  try {
+    res = await send(d.url, { body: d.request_body, secret: sub ? sub.secret : null, event: d.event, deliveryId: d.id });
+  } catch (e) {
+    if (e instanceof BlockedURL) {
+      save({ status: "failed", response_body: `Blocked: ${e.message}` });
+      return; // permanent failure: don't retry
+    }
+    if (e instanceof SendError) save({ status: "failed", response_body: e.message });
+    throw e;
+  }
+  // Board editors' subscriptions, like their automations' webhooks, don't read private networks.
+  const text = !res.public && !admins(ctx, sub) ? HIDDEN : res.text;
+  if (res.status >= 200 && res.status < 300) {
+    save({ response_status: res.status, response_body: text, status: "success", delivered_at: nowIso() });
+    return;
+  }
+  save({ response_status: res.status, response_body: text, status: "failed" });
+  throw new Error(`Webhook returned HTTP ${res.status}`);
+}
+
+function admins(ctx: Ctx, sub: WebhookSubscription | null): boolean {
+  return !sub || sub.created_by === null || isAdmin(getMembership(ctx, sub.workspace_id, sub.created_by));
+}
+
+export function newSecret(): string {
+  return "whsec_" + uuid().replaceAll("-", "") + uuid().replaceAll("-", "").slice(0, 16);
+}

@@ -1,0 +1,338 @@
+/** What summary, chart, calendar, Gantt and correlate widgets share: loading their sources (boards, as the reader, through the
+ *  board page's own queries so live updates refresh them), and the pieces of their settings forms. */
+import { ArrowDownIcon, ArrowUpIcon, CaretSortIcon, Cross2Icon, MixerHorizontalIcon, PlusIcon } from "@radix-ui/react-icons";
+import { Popover } from "radix-ui";
+import { useQueries, type QueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { allOps, SUMMARY_LABELS, summaryOp } from "../board/summary";
+import { PopoverBox } from "../components/ui/HoverScroll";
+import { TypeIcon } from "../fields/icons";
+import { hasValue, ROW_META } from "../fields/types";
+import { Field as FormField, Modal, Select } from "../components/ui/primitives";
+import type { MenuEntry } from "../components/ui/menu";
+import { useWorkspace } from "../layout/workspace";
+import { activeFilters, FilterEditor, onlyTyped, SortEditor } from "../board/Toolbar";
+import { boardQuery, rowsQuery, useBoard, useBoards, useSettled } from "../lib/hooks";
+import type { Board, Field, Filter, RowsPage } from "../lib/types";
+import { useFrame } from "./frame";
+import type { SourceRows } from "./chartData";
+import { cx } from "../lib/util";
+import { COUNT, GROUP, isReady, type Source, type Widget } from "./types";
+
+/** Each source's board and its rows: those its filters keep, in its order (and matching `q`, the board's own search, when
+ *  given). Filters and sorts on columns deleted since are left out. `data` holds the sources that have loaded, in order;
+ *  `missing` counts those that failed (deleted since, or no longer visible). */
+export function useSources(sources: Source[], q = ""): { loading: boolean; missing: number; data: SourceRows[] } {
+  const boards = useQueries({ queries: sources.map((s) => boardQuery(s.board_id)) });
+  // A value typed into a source's filter asks for rows once typing pauses, not at each keystroke (the board page's way).
+  const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  const asked = useSettled(sources, JSON.stringify(sources.map((s) => [s.board_id, s.filters, s.sort])), (a, b) =>
+    a.length === b.length && b.every((s, i) => s.board_id === a[i].board_id && same(s.sort, a[i].sort)
+      && (same(s.filters, a[i].filters) || onlyTyped(boards[i]?.data, activeFilters(a[i].filters), activeFilters(s.filters)))));
+  const rows = useQueries({ queries: asked.map((s, i) => sourceRowsQuery(s, boards[i]?.data, q)) });
+  // A source's last rows while its query changes (each character typed into a filter): useQueries gives a new key a new
+  // observer, which has no previous data for placeholderData to keep, so the source would drop out of `data` (the
+  // filter popover then lost its input) and the widget blank to a skeleton.
+  const kept = useRef(new Map<string, RowsPage>());
+  const pages = rows.map((r, i) => {
+    const k = `${i}:${sources[i].board_id}`;
+    if (r.data) kept.current.set(k, r.data);
+    return r.data ?? kept.current.get(k);
+  });
+  // The same list until a board or its rows refetch, so what widgets work out from it is kept between renders.
+  const stamp = [...boards, ...rows].map((x) => x.dataUpdatedAt).join();
+  const data = useMemo(() => sources.flatMap((source, i): SourceRows[] => {
+    const board = boards[i]?.data, page = pages[i];
+    return board && page ? [{ source, board, rows: page.rows }] : [];
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [sources, stamp]);
+  return {
+    loading: boards.some((x) => x.isLoading) || rows.some((x, i) => x.isLoading && !pages[i]),
+    missing: boards.filter((x) => x.isError).length + rows.filter((x) => x.isError).length,
+    data,
+  };
+}
+
+/** A source's rows, as `useSources` asks for them: its filters and sort, less those on columns deleted since. */
+export function sourceRowsQuery(s: Source, board: Board | undefined, q = "") {
+  const known = (id: string) => id === GROUP || id in ROW_META || !!board?.fields.some((f) => f.id === id);
+  return {
+    ...rowsQuery(s.board_id, { filters: activeFilters(s.filters?.filter((f) => known(f.field_id))), sort: s.sort?.filter((x) => known(x.field_id)) ?? [],
+      ...(q && { q }) }),
+    enabled: !!board,
+  };
+}
+
+/** Start the boards (and sources' rows) a layout's widgets read as soon as the layout is known, while the widgets' code
+ *  downloads: otherwise each widget asks for its boards once its chunk is in, and for their rows once those are. Only what
+ *  isn't cached yet is fetched, with the very queries the widgets then run. */
+export function prefetchSources(qc: QueryClient, widgets: Widget[]) {
+  for (const w of widgets) {
+    if (w.type === "board_view") {
+      if (w.board_id) void qc.ensureQueryData(boardQuery(w.board_id)).catch(() => undefined);
+      continue;
+    }
+    if (!("sources" in w) || !isReady(w)) continue;
+    for (const s of w.sources) {
+      if (!s.board_id) continue;
+      void qc.ensureQueryData(boardQuery(s.board_id))
+        .then((board) => qc.ensureQueryData(sourceRowsQuery(s, board)))
+        .catch(() => undefined);  // the widget shows the failure itself
+    }
+  }
+}
+
+/** A source's column by key; undefined once it's been deleted. */
+export const sourceField = (board: Board, key: string | null | undefined) => (key ? board.fields.find((f) => f.id === key) : undefined);
+
+/** Board names, for widget titles: "Roadmap", "Roadmap & Bugs", "Roadmap & 2 more". */
+export function boardsTitle(boards: Board[], fallback: string): string {
+  if (!boards.length) return fallback;
+  if (boards.length <= 2) return boards.map((b) => b.name).join(" & ");
+  return `${boards[0].name} & ${boards.length - 1} more`;
+}
+
+/** "Filter…" and "Sort…" for the widget's menu (layout editors only; `sort` where order shows), and the popover they open
+ *  under it: the board toolbar's editors, for one source at a time. Changes save with the widget. */
+export function useSourceControls(widget: Widget & { sources: Source[] }, data: SourceRows[], { sort = false } = {}):
+  { entries: MenuEntry[]; popover: ReactNode } {
+  const { onChange, editable } = useFrame();
+  const [open, setOpen] = useState<"filter" | "sort" | null>(null);
+  const [index, setIndex] = useState(0);
+  const loaded = data.filter((d) => widget.sources.includes(d.source));
+  const current = loaded.find((d) => d.source === widget.sources[index]) ?? loaded[0];
+  const at = current ? widget.sources.indexOf(current.source) : -1;
+  const set = (patch: Partial<Source>) => onChange({ sources: widget.sources.map((s, i) => (i === at ? { ...s, ...patch } : s)) } as Partial<Widget>);
+  const count = (pick: (s: Source) => unknown[] | undefined) => widget.sources.reduce((n, s) => n + (pick(s)?.length ?? 0), 0);
+  const filters = widget.sources.reduce((n, s) => n + activeFilters(s.filters).length, 0);
+  const entries: MenuEntry[] = !editable || !loaded.length ? [] : [
+    { label: `Filter…${filters ? ` (${filters})` : ""}`, icon: <MixerHorizontalIcon />, onSelect: () => setOpen("filter") },
+    sort && { label: `Sort…${count((s) => s.sort) ? ` (${count((s) => s.sort)})` : ""}`, icon: <CaretSortIcon />, onSelect: () => setOpen("sort") },
+  ];
+  const popover = open && current && (
+    <MenuPopover filters={open === "filter"} onClose={() => setOpen(null)}>
+      {loaded.length > 1 && (
+        <div className="widget-source-pick">
+          <Select value={String(at)} onChange={(v) => setIndex(Number(v))} ariaLabel="Board"
+            options={loaded.map((d) => ({ value: String(widget.sources.indexOf(d.source)), label: d.board.name }))} />
+        </div>
+      )}
+      {open === "filter"
+        ? <FilterEditor board={current.board} filters={current.source.filters ?? []} onChange={(f) => set({ filters: f })} />
+        : <SortEditor board={current.board} sort={current.source.sort ?? []} onChange={(s) => set({ sort: s })}
+          hint={at === 0 ? "The order of the primary board's items." : "The order of the matching items beside each primary item, and of the lines while the primary board has no sort."} />}
+    </MenuPopover>
+  );
+  return { entries, popover };
+}
+
+/** A popover a widget's menu opens (its filters or sorts), under the widget's title bar. */
+export function MenuPopover({ filters, onClose, children }: { filters?: boolean; onClose: () => void; children: ReactNode }) {
+  return (
+    <Popover.Root open onOpenChange={(o) => !o && onClose()}>
+      <Popover.Anchor asChild><span className="widget-anchor" /></Popover.Anchor>
+      <Popover.Portal>
+        {/* Opened from the menu, which hands focus back to its button as it closes: only a click outside closes this. */}
+        <PopoverBox collisionPadding={8} className={cx("popover wide", filters && "filters")} sideOffset={4} align="end"
+          onFocusOutside={(e) => e.preventDefault()}>
+          {children}
+        </PopoverBox>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+/** Under a widget reading several boards, when some couldn't be loaded (deleted since, or no longer visible). */
+export const MissingHint = ({ count }: { count: number }) =>
+  count > 0 ? <p className="hint">{count === 1 ? "A board" : `${count} boards`} couldn't be loaded.</p> : null;
+
+// ── settings ─────────────────────────────────────────────────────────────
+
+/** What a widget type's settings form gets: the widget as it would be saved, and how to change it. */
+export interface SetupProps<W extends Widget> { widget: W; onChange: (w: W) => void }
+
+/** The frame menu's "Settings…" entry and the dialog it opens (layout editors only), saving the widget at once. */
+export function useWidgetSettings<W extends Widget>(widget: W, Setup: (p: SetupProps<W>) => ReactNode):
+  { entry: MenuEntry; dialog: ReactNode } {
+  const { onChange, editable } = useFrame();
+  const [draft, setDraft] = useState<W | null>(null);
+  const entry: MenuEntry = editable && { label: "Settings…", onSelect: () => setDraft(widget) };
+  const dialog = draft && (
+    <Modal open onOpenChange={(o) => !o && setDraft(null)} title="Widget settings"
+      footer={<>
+        <button className="btn ghost" onClick={() => setDraft(null)}>Cancel</button>
+        <button className="btn primary" disabled={!isReady(draft)} onClick={() => { onChange(draft, true); setDraft(null); }}>Save</button>
+      </>}>
+      <Setup widget={draft} onChange={setDraft} />
+    </Modal>
+  );
+  return { entry, dialog };
+}
+
+const NONE = "-";
+
+/** The boards a widget reads, one card each: the board and whatever the type asks of it (`children`). `min`/`max`: how
+ *  many it needs and takes; `labels` name the cards (correlate: primary, others); `distinct`: each board once; `fixed`:
+ *  how many lead cards can't be removed or moved (correlate's primary); `movable`: the others can be reordered; `filters`:
+ *  each card has a Filter button (the board toolbar's editor, in a popover beside the board, so cards stay short). */
+export function SourceList({ sources, onChange, min = 1, max = 12, labels, blank = {}, start, distinct, fixed = 0, movable, filters, children }: {
+  sources: Source[]; onChange: (s: Source[]) => void; min?: number; max?: number; labels?: string[]; distinct?: boolean; fixed?: number;
+  movable?: boolean; filters?: boolean;
+  /** What a newly added source starts with besides its board. */
+  blank?: Partial<Source>;
+  /** Its columns once its board has loaded, for a source that has none chosen yet (`fields` unset). */
+  start?: (board: Board, source: Source) => Partial<Source>;
+  children: (board: Board, source: Source, set: (patch: Partial<Source>) => void, index: number) => ReactNode;
+}) {
+  const ws = useWorkspace();
+  const boards = useBoards(ws?.id);
+  const options = (boards.data ?? []).map((b) => ({ value: b.id, label: b.name }));
+  const free = (keep?: string) => (distinct ? options.filter((o) => o.value === keep || !sources.some((s) => s.board_id === o.value)) : options);
+  const set = (i: number, patch: Partial<Source>) => onChange(sources.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+  const move = (i: number, by: number) => {
+    const next = [...sources];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    onChange(next);
+  };
+  const reorder = movable && sources.length - fixed > 1;
+  const [adding, setAdding] = useState(sources.length === 0);
+  return (
+    <div className="stack source-list">
+      {sources.map((s, i) => (
+        <SourceCard key={i} source={s} label={labels?.[i]} boards={free(s.board_id)} start={start} filters={filters} onChange={(patch) => set(i, patch)}
+          onRemove={sources.length > min && i >= fixed ? () => onChange(sources.filter((_, j) => j !== i)) : undefined}
+          onMove={reorder && i >= fixed ? { up: i > fixed ? () => move(i, -1) : undefined, down: i < sources.length - 1 ? () => move(i, 1) : undefined } : undefined}>
+          {(board, source, setSource) => children(board, source, setSource, i)}
+        </SourceCard>
+      ))}
+      {sources.length < max && (adding || sources.length < min ? (
+        <FormField label={labels?.[sources.length] ?? (sources.length ? "Add a board" : "Board")}>
+          {/* A fresh picker after each pick (an unset value would keep showing the last one). */}
+          <Select key={sources.length} value={undefined} placeholder="Choose a board" options={free()}
+            onChange={(id) => { onChange([...sources, { board_id: id, ...blank }]); setAdding(false); }} />
+        </FormField>
+      ) : (
+        <button className="btn ghost sm" style={{ alignSelf: "flex-start" }} onClick={() => setAdding(true)}><PlusIcon /> Add a board</button>
+      ))}
+    </div>
+  );
+}
+
+function SourceCard({ source, label, boards, start, filters, onChange, onRemove, onMove, children }: {
+  source: Source; label?: string; boards: { value: string; label: string }[]; start?: (board: Board, source: Source) => Partial<Source>; filters?: boolean;
+  onChange: (patch: Partial<Source>) => void; onRemove?: () => void; onMove?: { up?: () => void; down?: () => void };
+  children: (board: Board, source: Source, set: (patch: Partial<Source>) => void) => ReactNode;
+}) {
+  const board = useBoard(source.board_id);
+  useEffect(() => {
+    if (board.data && start && source.fields === undefined) onChange(start(board.data, source));
+  }, [board.data, source.fields]);  // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="source-card">
+      <div className="source-card-head">
+        <FormField label={label ?? "Board"}>
+          {/* Another board's columns mean nothing here: changing the board starts its settings over. */}
+          <Select value={source.board_id} options={boards}
+            onChange={(id) => id !== source.board_id && onChange({ board_id: id, fields: start ? undefined : [], ops: {}, x: null, y: null, by: null, key: null, link: null, depends: null, milestone: null, color_by: null })} />
+        </FormField>
+        <span className="row source-tools">
+          {filters && board.data && <SourceFilter board={board.data} filters={source.filters ?? []} onChange={(f) => onChange({ filters: f })} />}
+          {onMove && <>
+            <button className="btn ghost icon sm" aria-label="Move up" title="Move up" disabled={!onMove.up} onClick={onMove.up}><ArrowUpIcon /></button>
+            <button className="btn ghost icon sm" aria-label="Move down" title="Move down" disabled={!onMove.down} onClick={onMove.down}><ArrowDownIcon /></button>
+          </>}
+          {onRemove && <button className="btn ghost icon sm" aria-label="Remove board" title="Remove board" onClick={onRemove}><Cross2Icon /></button>}
+        </span>
+      </div>
+      {board.data && children(board.data, source, onChange)}
+    </div>
+  );
+}
+
+/** A source card's Filter button and the popover it opens. */
+function SourceFilter({ board, filters, onChange }: { board: Board; filters: Filter[]; onChange: (f: Filter[]) => void }) {
+  const count = activeFilters(filters).length;
+  return (
+    <Popover.Root>
+      <Popover.Trigger asChild>
+        <button className={cx("btn ghost sm", count > 0 && "active")} title={`Filter ${board.name}'s items`}>
+          <MixerHorizontalIcon /> Filter{count > 0 && ` (${count})`}
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <PopoverBox collisionPadding={8} className="popover wide filters" sideOffset={6} align="end">
+          <FilterEditor board={board} filters={filters} onChange={onChange} />
+        </PopoverBox>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+const columnLabel = (f: Field) => <span className="row" style={{ gap: 6 }}><TypeIcon type={f.type} icon={f.icon} /> {f.name}</span>;
+
+/** One column of a board (or GROUP, the board's groups, when `groups`), or none when `none` names that choice. */
+export function ColumnSelect({ board, value, onChange, filter, none, groups, placeholder = "Choose a column" }: {
+  board: Board; value: string | null | undefined; onChange: (key: string | null) => void; filter: (f: Field) => boolean;
+  none?: string; groups?: boolean; placeholder?: string;
+}) {
+  const options = [
+    ...(none ? [{ value: NONE, label: <span className="subtle">{none}</span> }] : []),
+    ...(groups ? [{ value: GROUP, label: "Group" }] : []),
+    ...board.fields.filter(filter).map((f) => ({ value: f.id, label: columnLabel(f) })),
+  ];
+  return <Select value={value ?? (none ? NONE : undefined)} placeholder={placeholder} options={options}
+    onChange={(v) => onChange(v === NONE ? null : v)} />;
+}
+
+/** Several columns in order, each removable, with `extra` beside each (a summary's calculation). COUNT, when `count`
+ *  names it, stands for the items themselves. `movable`: their order shows (a table's columns), so each can move up or down. */
+export function ColumnList({ board, value, onChange, filter, count, extra, movable, addLabel = "Add a column" }: {
+  board: Board; value: string[]; onChange: (keys: string[]) => void; filter: (f: Field) => boolean; count?: string;
+  extra?: (key: string) => ReactNode; movable?: boolean; addLabel?: string;
+}) {
+  const move = (i: number, by: number) => {
+    const next = [...value];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    onChange(next);
+  };
+  const name = (k: string) => (k === COUNT ? count : board.fields.find((f) => f.id === k)?.name) ?? "Deleted column";
+  const left = [
+    ...(count && !value.includes(COUNT) ? [{ value: COUNT, label: count }] : []),
+    ...board.fields.filter((f) => filter(f) && !value.includes(f.id)).map((f) => ({ value: f.id, label: columnLabel(f) })),
+  ];
+  return (
+    <div className={cx("column-list", extra && "with-extra")}>
+      {value.map((k, i) => (
+        <div key={k} className="column-list-item">
+          <span className="truncate">{name(k)}</span>
+          {extra?.(k)}
+          {movable && value.length > 1 && <>
+            <button className="btn ghost icon sm" aria-label={`Move ${name(k)} up`} title="Move up" disabled={i === 0} onClick={() => move(i, -1)}><ArrowUpIcon /></button>
+            <button className="btn ghost icon sm" aria-label={`Move ${name(k)} down`} title="Move down" disabled={i === value.length - 1} onClick={() => move(i, 1)}><ArrowDownIcon /></button>
+          </>}
+          <button className="btn ghost icon sm" aria-label={`Remove ${name(k)}`} onClick={() => onChange(value.filter((x) => x !== k))}><Cross2Icon /></button>
+        </div>
+      ))}
+      {left.length > 0 && <Select key={value.length} value={undefined} placeholder={addLabel} options={left} onChange={(k) => onChange([...value, k])} />}
+    </div>
+  );
+}
+
+/** A source's columns to summarize (and COUNT, its items), each with its calculation (`ops`). */
+export function SummaryColumns({ board, source, set, movable }: { board: Board; source: Source; set: (patch: Partial<Source>) => void; movable?: boolean }) {
+  const ops = source.ops ?? {};
+  const opSelect = (key: string) => {
+    const f = board.fields.find((x) => x.id === key);
+    if (!f) return null;
+    return (
+      <Select value={ops[key] ?? summaryOp(f, [], undefined)} style={{ width: 170 }} ariaLabel={`Calculation for ${f.name}`}
+        options={allOps(f).map((o) => ({ value: o, label: SUMMARY_LABELS[o] }))} onChange={(o) => set({ ops: { ...ops, [key]: o } })} />
+    );
+  };
+  return (
+    <ColumnList board={board} value={source.fields ?? []} count="Item count" movable={movable} addLabel="Add a column to summarize"
+      filter={(f) => hasValue(f.type) && allOps(f).length > 0}
+      onChange={(fields) => set({ fields, ops: Object.fromEntries(Object.entries(ops).filter(([k]) => fields.includes(k))) })}
+      extra={opSelect} />
+  );
+}

@@ -1,0 +1,89 @@
+*, *::before, *::after { box-sizing: border-box; }
+* { margin: 0; }
+[hidden] { display: none !important; }
+
+html, body, #root { height: 100%; }
+/* No rubber-band bounce at the ends of the page's scroll areas (.page, .board-body, .sheet-body and the tables' sideways
+   scroll also opt out); inner vertical scrollers keep handing on to them. */
+html, body { overscroll-behavior: none; }
+/* The app scrolls its own panes, never the document. A home-screen web app on iOS latches a touch scroll to the document
+   whenever it could scroll (WebKit 222654: 100dvh a pixel past 100%, an inner scroller's end), and every scroll then dies. */
+html:has(.shell), html:has(.shell) body { overflow: hidden; }
+
+body {
+  font-family: var(--font-ui);
+  font-size: 15px;
+  line-height: 1.55;
+  background: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "ss01", "cv11";
+}
+
+h1, h2, h3, .display {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+  font-weight: 700;
+}
+h1 { font-size: clamp(26px, 3vw, 34px); }
+h2 { font-size: 22px; }
+h3 { font-size: 17px; letter-spacing: -0.01em; }
+
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid rgba(var(--accent-rgb), 0.7); outline-offset: 2px; }
+
+::selection { background: rgba(var(--accent-rgb), 0.3); }
+
+.gradient-text {
+  background: linear-gradient(135deg, var(--text) 30%, var(--accent) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.tag {
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--subtle);
+}
+
+.muted { color: var(--muted); }
+.subtle { color: var(--subtle); }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.92em; }
+.truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row { display: flex; align-items: center; gap: 8px; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.spacer { flex: 1; }
+.grow { flex: 1; min-width: 0; }
+.strong { font-weight: 650; }
+.text-left { text-align: left; }
+.stack.tight { gap: 8px; }
+.check-row { gap: 8px; cursor: pointer; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* Thin scrollbars */
+* { scrollbar-width: thin; scrollbar-color: var(--surface-3) transparent; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 10px; border: 2px solid var(--bg); }
+
+/* Icons draw edge to edge (e.g. the envelope's outline sits on its box). At fractional zoom
+   (125%, 150%) that edge lands on a half pixel; let it render instead of being clipped. */
+svg { overflow: visible; }
+
+/* Phones and touch screens. iOS zooms into any input under 16px when it's tapped, and the zoomed page then pans sideways. */
+@media (max-width: 640px), (hover: none) and (pointer: coarse) {
+  input, textarea, select { font-size: 16px !important; }
+}
+/* Phones never scroll the page sideways: iOS pans even content a box clips, so nothing may be wider than its column. */
+@media (max-width: 640px) {
+  html, body { overflow-x: hidden; overflow-x: clip; overscroll-behavior-x: none; }
+  .prop-value, .prop-value > *, .prop-value .cell { min-width: 0; max-width: 100%; }
+}

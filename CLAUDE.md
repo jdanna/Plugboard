@@ -1,0 +1,131 @@
+# Plugboard (self-hosted edition)
+
+Plugboard is a work-management server. It runs as a Cloudflare Worker with one Durable Object (`TenantDO`) that holds
+the database, auth, API, jobs and live feed. A self-hosted server runs it in `wrangler dev` (workerd) in Docker, with
+`MODE=selfhost`. `INSTALL.md` is the user guide.
+
+This repository is generated from a private repository that also holds the hosted service. Accepted pull requests are
+applied there by hand and come back with the next export (`CONTRIBUTING.md`).
+
+## Layout
+
+| Path | Content |
+| --- | --- |
+| `app/` | The app Worker: entry `src/selfhost.ts`, request path `src/worker.ts`, `TenantDO` `src/tenant.ts` |
+| `web/` | React 19 SPA (Vite). Builds into `web/dist`, which the app Worker serves as static files |
+| `shared-cases/` | JSON cases that backend and frontend must both pass; `openapi.json` is the API contract |
+| `docker/`, `Dockerfile`, `docker-compose*.yml`, `scripts/`, `dev/` | The Docker stack, its setup and the dev stack |
+| `brand/` | Logo sources |
+
+### App Worker (`app/src/`)
+
+| Path | Content |
+| --- | --- |
+| `selfhost.ts` | Entry (`wrangler.selfhost.jsonc`) |
+| `selfhost/router.ts` | Every host is the one tenant `selfhost`; `/__setup/owner` makes the first account |
+| `worker.ts` | Static files with security headers, and the proxy to the `TenantDO` |
+| `tenant.ts` | `TenantDO`: schema, auth, alarm, live feed, `init`, `devSeed` |
+| `edition.ts` | Hooks for other editions. Empty here |
+| `ctx.ts` | `Ctx`: `db`, `env`, `tenant`, `live`, `memo`, `waitUntil`. Every service takes it first |
+| `db/sql.ts` | `Db`: synchronous SQLite helper (`one`, `all`, `raw`, `value`, `run`, `insert`, `update`, `get`, `whereIn`, `tx`, `meta`) |
+| `db/schema.ts` | `MIGRATIONS`, `JSON_COLUMNS`, `BOOL_COLUMNS` |
+| `api/` | `app.ts` (the Hono app), `deps.ts` (auth helpers), `validate.ts` (zod), `serializers.ts`, `routes/` |
+| `services/` | Business logic. `entitlements.ts`: limits, which do nothing without a record (always here) |
+| `fields/`, `formula/` | Column types and the formula language |
+| `automations/` | Triggers, conditions, actions, engine, schedule |
+| `integrations/` | Providers: dropbox, gdrive, quickbooks, scope, slack, ssh |
+| `jobs.ts` | `job` table runner: `registerJob`, `registerPass`, `runDue`, `nextWake` |
+| `realtime.ts` | Hibernating WebSocket hub (`GET /api/ws`) |
+| `storage.ts` | `r2Key`: every R2 key is `t/<tenant id>/<key>` |
+
+## Commands
+
+| Task | Command |
+| --- | --- |
+| Install | `npm ci` (root), `npm ci` (in `web/`) |
+| Run the dev stack | `scripts/dev.sh` (`down`, `reset`, `logs`) |
+| Run without Docker | `npm run dev` (builds `web/`, then `wrangler dev` on port 8787 with the seeded accounts) |
+| Typecheck and test the app | `npm run typecheck`, `npm test` |
+| Typecheck and test the frontend | `cd web && npm run typecheck`, `cd web && npm test` |
+
+The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password `plugboard-dev`.
+
+## Self-hosted server
+
+- `app/wrangler.selfhost.jsonc` is a local runtime config. Never deploy it.
+- `docker/entrypoint.sh` passes a fixed list of variables to the Worker. Add a new variable there and in
+  `docker-compose.yml` (`x-app-env`).
+- `publicOrigin` is `PUBLIC_URL`. Allowed origins: `TRUSTED_ORIGINS`, and the local network with `DEV_SEED`.
+- Email: `mail.ts` posts to `docker/mailer` (`SMTP_RELAY_URL`, `MAILER_TOKEN`).
+- First account: `POST /__setup/owner` (Bearer `SETUP_TOKEN`, only while there is no user), called by
+  `scripts/create-owner.sh` inside the container. Caddy answers 404 for `/__setup/*` and `/__backup/*`.
+- There are no public sign-ups. Accounts come from the owner setup, invites and Settings → Users.
+
+## Rules for code in `app/`
+
+### Database
+
+- Database calls are synchronous. Only network calls (fetch, R2, email, WebCrypto) are async.
+- A `TenantDO` runs one request at a time between awaits. Do not add locks.
+- Do every `await` first or last in a handler. Do the database work of a write request in one `ctx.db.tx(() => …)`.
+- A statement accepts at most 100 bound parameters. Pass lists as `json_each(?)` with `ids(list)` or `db.whereIn`.
+- Timestamps are ISO strings with `Z` (`nowIso()`). Ids are `uuid()`.
+- JSON columns and boolean columns decode only if the table lists them in `JSON_COLUMNS` and `BOOL_COLUMNS`.
+- A board holds at most 10,000 rows (`MAX_BOARD_ROWS`).
+- Row queries (`rowQuery`) work in SQL when SQL can read every value they ask about, else in a `DataGraph` in
+  JavaScript. Both paths must give the same rows in the same order (`app/test/rowQueries.test.ts`).
+- Rows keep computed values and search text (`services/computed.ts`). A new value that can change without a row, link
+  or column write (the clock, names outside the row) must make its type `volatile`.
+- A new table name must not start with `_`. A new foreign key to the same table or to a later table must be nullable.
+
+### Schema changes
+
+1. Append a new entry to `MIGRATIONS` in `app/src/db/schema.ts`. Never edit an existing entry.
+2. Update `JSON_COLUMNS` and `BOOL_COLUMNS` if the new columns need them.
+3. Update the types in `app/src/models.ts`.
+4. Make each migration additive (a new table, or a new column that is nullable or has a default).
+
+### Routes
+
+- Use `app/src/api/routes/workspaces.ts` (the `/me` route) as the pattern.
+- Each module exports `router` (and `publicRouter` for public routes). `routes/index.ts` mounts every module.
+- Read UUID path parameters with `uuidParam(c, "board_id")`. Validate bodies and queries with `body(c, Schema)` and
+  `query(c, Schema)`.
+- Auth: `currentUser(c)`, `actorOf(c)`, `accountUser(c)` (`api/deps.ts`). Context: `c.get("ctx")`.
+- Throw service errors (`services/errors.ts`). `api/app.ts` turns them into `{detail, errors?}`.
+- Keep the JSON response shapes. `shared-cases/openapi.json` is the contract.
+
+### Jobs and alarms
+
+- Queue a job with `enqueue(ctx, kind, payload)` (`services/events.ts`). Register its handler with `registerJob`.
+- Register periodic work with `registerPass` in the module that owns it, and import that module in `tenant.ts`.
+- Do not poll. A pass that runs more often than hourly must give `due`.
+- An automation run is not one transaction. Each step is its own `ctx.db.tx`. A step that uses the network sets
+  `static network = true`.
+
+### Files, email, secrets
+
+- Build every R2 key with `r2Key(ctx, key)`.
+- Seal integration credentials with `integrations/crypto.ts`. Sealing is async, so keep it out of `ctx.db.tx`.
+- Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
+- Do not put secrets in the repository. `.env` is git-ignored.
+
+### Live feed
+
+Call `publish` to push a message to `ctx.live`. The `TenantDO` broadcasts after the request. The frontend's
+`web/src/lib/realtime.ts` depends on the event registry from `/meta`.
+
+## Frontend (`web/`)
+
+Read `web/CLAUDE.md` for the structure, query keys, conventions and pitfalls.
+
+## Tests
+
+- `app/test/`: pure logic on the real schema through `test/sqlite.ts` (a `SqlStorage` on `node:sqlite`). Check route
+  changes in the dev stack.
+- Add a shared case in `shared-cases/` when backend and frontend must agree on the same logic.
+
+## Writing style
+
+Write prose, comments, commit messages and documentation in Simplified Technical English: short sentences, active
+voice, one idea per sentence. Keep code identifiers and standard technical terms intact.

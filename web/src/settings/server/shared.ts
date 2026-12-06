@@ -1,0 +1,28 @@
+/** Types and queries shared by the Server settings sections (superadmins only). */
+import { useQuery, type QueryKey } from "@tanstack/react-query";
+import { api } from "../../lib/api";
+
+/** Per kind: drop entries older than `days` and all but the newest `count`; null = no limit. */
+export interface RetentionLimits { days: number | null; count?: number | null }
+export interface InstanceSettings {
+  retention: Record<string, RetentionLimits>;
+}
+export interface EmailStatus {
+  configured: boolean; host: string | null; port: number; from: string | null; security: string;
+  username: string | null; password_set: boolean;
+}
+export interface InstanceWorkspace { id: string; name: string; image: string | null; created_at: string | null; member_count: number; board_count: number }
+export interface InstanceUser {
+  id: string; name: string; email: string; image: string | null; created_at: string | null; superadmin: boolean; deactivated_at: string | null;
+  workspaces: { workspace_id: string; workspace_name: string; role: string }[];
+}
+export interface ServerInvite { id: string; email: string; role: string; expires_at: string; expired: boolean; workspace_id: string; workspace_name: string }
+
+/** Membership and account changes refresh everything that depends on access. */
+export const ACCESS_KEYS: QueryKey[] = [["instance"], ["me"], ["members"]];
+
+export const useInstanceSettings = () => useQuery({ queryKey: ["instance", "settings"], queryFn: () => api.get<InstanceSettings>("/instance/settings") });
+export const useInstanceWorkspaces = () => useQuery({ queryKey: ["instance", "workspaces"], queryFn: () => api.get<InstanceWorkspace[]>("/instance/workspaces") });
+export const useInstanceUsers = () => useQuery({ queryKey: ["instance", "users"], queryFn: () => api.get<InstanceUser[]>("/instance/users") });
+export const useInstanceInvites = () => useQuery({ queryKey: ["instance", "invites"], queryFn: () => api.get<ServerInvite[]>("/instance/invites") });
+export const useEmailStatus = () => useQuery({ queryKey: ["instance", "email"], queryFn: () => api.get<EmailStatus>("/instance/email") });

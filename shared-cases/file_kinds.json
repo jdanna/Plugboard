@@ -1,0 +1,53 @@
+{
+  "kinds": [
+    {"key": "image", "extensions": ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "heic", "heif", "tif", "tiff", "ico", "psd", "ai", "eps"], "types": ["image/", "application/vnd.google-apps.drawing"]},
+    {"key": "document", "extensions": ["pdf", "doc", "docx", "odt", "rtf", "txt", "md", "markdown", "pages", "html", "htm", "epub", "json", "xml", "yaml", "yml", "log"], "types": ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml", "application/vnd.oasis.opendocument.text", "application/rtf", "application/json", "text/", "application/vnd.google-apps.document"]},
+    {"key": "spreadsheet", "extensions": ["xls", "xlsx", "xlsm", "ods", "csv", "tsv", "numbers"], "types": ["application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml", "application/vnd.oasis.opendocument.spreadsheet", "text/csv", "text/tab-separated-values", "application/vnd.google-apps.spreadsheet"]},
+    {"key": "presentation", "extensions": ["ppt", "pptx", "odp", "key"], "types": ["application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml", "application/vnd.oasis.opendocument.presentation", "application/vnd.google-apps.presentation"]},
+    {"key": "video", "extensions": ["mp4", "mov", "webm", "m4v", "avi", "mkv", "ogv", "mpg", "mpeg"], "types": ["video/"]},
+    {"key": "audio", "extensions": ["mp3", "wav", "m4a", "aac", "ogg", "oga", "flac", "opus"], "types": ["audio/"]},
+    {"key": "archive", "extensions": ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"], "types": ["application/zip", "application/x-tar", "application/gzip", "application/x-7z-compressed", "application/vnd.rar"]},
+    {"key": "other", "extensions": [], "types": []}
+  ],
+  "cases": [
+    {"name": "photo.JPG", "content_type": "image/jpeg", "kind": "image", "ext": "jpg"},
+    {"name": "IMG_1.HEIC", "content_type": "application/octet-stream", "kind": "image", "ext": "heic"},
+    {"name": "logo.svg", "content_type": "image/svg+xml", "kind": "image", "ext": "svg"},
+    {"name": "paste", "content_type": "image/png", "kind": "image", "ext": ""},
+    {"name": "Brief.pdf", "content_type": "application/pdf", "kind": "document", "ext": "pdf"},
+    {"name": "scan", "content_type": "application/pdf", "kind": "document", "ext": ""},
+    {"name": "notes.md", "content_type": "text/markdown", "kind": "document", "ext": "md"},
+    {"name": "README", "content_type": "text/plain", "kind": "document", "ext": ""},
+    {"name": "report.final.docx", "content_type": "", "kind": "document", "ext": "docx"},
+    {"name": "data.csv", "content_type": "text/csv", "kind": "spreadsheet", "ext": "csv"},
+    {"name": "export", "content_type": "text/csv", "kind": "spreadsheet", "ext": ""},
+    {"name": "Budget.xlsx", "content_type": "application/octet-stream", "kind": "spreadsheet", "ext": "xlsx"},
+    {"name": "deck.pptx", "content_type": "application/zip", "kind": "presentation", "ext": "pptx"},
+    {"name": "clip.mov", "content_type": "video/quicktime", "kind": "video", "ext": "mov"},
+    {"name": "song.mp3", "content_type": "audio/mpeg", "kind": "audio", "ext": "mp3"},
+    {"name": "bundle.tar.gz", "content_type": "application/gzip", "kind": "archive", "ext": "gz"},
+    {"name": "setup.exe", "content_type": "application/x-msdownload", "kind": "other", "ext": "exe"},
+    {"name": ".env", "content_type": "", "kind": "other", "ext": ""},
+    {"name": "trailing.", "content_type": "", "kind": "other", "ext": ""},
+    {"name": "weird.name with space", "content_type": "", "kind": "other", "ext": ""},
+    {"name": "a.toolongextension", "content_type": "", "kind": "other", "ext": ""},
+    {"name": "photo.jpg", "content_type": "text/html", "kind": "image", "ext": "jpg"},
+    {"name": "binary", "content_type": "application/octet-stream", "kind": "other", "ext": ""},
+    {"name": "Proposal", "content_type": "application/vnd.google-apps.document", "kind": "document", "ext": ""},
+    {"name": "Budget 2027", "content_type": "application/vnd.google-apps.spreadsheet", "kind": "spreadsheet", "ext": ""},
+    {"name": "Kickoff deck", "content_type": "application/vnd.google-apps.presentation", "kind": "presentation", "ext": ""},
+    {"name": "Floor plan", "content_type": "application/vnd.google-apps.drawing", "kind": "image", "ext": ""},
+    {"name": "Survey", "content_type": "application/vnd.google-apps.form", "kind": "other", "ext": ""}
+  ],
+  "matches": [
+    {"types": [], "name": "photo.jpg", "content_type": "image/jpeg", "matches": true},
+    {"types": ["image"], "name": "photo.jpg", "content_type": "image/jpeg", "matches": true},
+    {"types": ["image"], "name": "Brief.pdf", "content_type": "application/pdf", "matches": false},
+    {"types": ["document", "image"], "name": "Brief.pdf", "content_type": "application/pdf", "matches": true},
+    {"types": ["ext:pdf"], "name": "Brief.PDF", "content_type": "application/pdf", "matches": true},
+    {"types": ["ext:docx"], "name": "Brief.pdf", "content_type": "application/pdf", "matches": false},
+    {"types": ["ext:docx", "image"], "name": "photo.png", "content_type": "image/png", "matches": true},
+    {"types": ["other"], "name": "setup.exe", "content_type": "", "matches": true},
+    {"types": ["nonsense"], "name": "setup.exe", "content_type": "", "matches": false}
+  ]
+}

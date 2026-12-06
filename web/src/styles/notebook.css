@@ -1,0 +1,187 @@
+/* Notebook page: a centered document column under a sticky formatting bar. */
+/* Columns of flex so the column fills the page and the status dock can sit at its foot even in a short document. */
+.notebook-page { background: var(--bg); display: flex; flex-direction: column; }
+.notebook-wrap { width: 100%; max-width: 940px; margin: 0 auto; padding: 0 32px 16px; flex: 1 0 auto; display: flex; flex-direction: column; }
+/* Name, status, view switch and toolbar stay at the top while the document scrolls under them. */
+.notebook-top { position: sticky; top: 0; z-index: 6; padding: 26px 0 0; margin-bottom: 18px; background: var(--bg); }
+.notebook-top::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 18px; background: linear-gradient(var(--bg), transparent); pointer-events: none; }
+.notebook-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+.notebook-controls { display: flex; align-items: center; gap: 12px; margin-left: auto; flex-shrink: 0; }
+.notebook-status { font-size: 13px; color: var(--subtle); white-space: nowrap; }
+/* Centered under the document, sticking to the bottom of the screen while the document is longer than it. The padding is
+   the room to scroll past the end; it's see-through and lets clicks through to the text under it. */
+.notebook-foot { position: sticky; bottom: 16px; margin-top: auto; padding-top: 104px; display: flex; justify-content: center; z-index: 5; pointer-events: none; }
+.notebook-status-dock {
+  pointer-events: auto; display: flex; align-items: center; gap: 8px; max-width: 100%;
+  padding: 5px 6px 5px 12px; min-height: 30px; border-radius: 999px; background: var(--surface-raised); box-shadow: var(--shadow-pop);
+}
+.notebook-status-dock:not(.error) { padding-right: 12px; }
+.notebook-status-dock .notebook-status { overflow: hidden; text-overflow: ellipsis; }
+.notebook-status.error, .notebook-status.conflict { color: var(--danger); font-weight: 600; }
+.notebook-status.pending, .notebook-status.saving { color: var(--muted); }
+.notebook-conflict {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 12px;
+  border-radius: var(--radius); border: 1px solid var(--danger); background: var(--surface); font-size: 14px;
+}
+.notebook-conflict .spacer { flex: 1; }
+
+.notebook-toolbar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 2px; flex-wrap: wrap;
+  padding: 5px 6px; margin: 0 -6px 14px; border-radius: var(--radius); background: var(--surface);
+  border: 1px solid var(--border); box-shadow: 0 6px 18px -14px rgba(var(--shadow-rgb), 0.5);
+}
+.notebook-toolbar .btn.active { background: rgba(var(--accent-rgb), 0.14); color: var(--text); }
+.notebook-toolbar .sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; }
+
+/* The document. */
+.notebook-doc .notebook-prose { outline: none; min-height: 50vh; font-size: 16px; line-height: 1.65; color: var(--text); }
+.notebook-prose > * + * { margin-top: 0.7em; }
+.notebook-prose h1, .notebook-prose h2, .notebook-prose h3 { font-family: var(--font-display); letter-spacing: -0.02em; line-height: 1.25; }
+.notebook-prose h1 { font-size: 28px; font-weight: 750; margin-top: 1.1em; }
+.notebook-prose h2 { font-size: 22px; font-weight: 700; margin-top: 1em; }
+.notebook-prose h3 { font-size: 18px; font-weight: 700; margin-top: 0.9em; }
+.notebook-prose > :first-child { margin-top: 0; }
+.notebook-prose a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.notebook-prose ul, .notebook-prose ol { padding-left: 1.5em; }
+.notebook-prose li > p { margin: 0; }
+.notebook-prose li + li { margin-top: 0.2em; }
+.notebook-prose ul[data-type="taskList"] { list-style: none; padding-left: 0.2em; }
+.notebook-prose ul[data-type="taskList"] li { display: flex; align-items: flex-start; gap: 8px; }
+.notebook-prose ul[data-type="taskList"] li > label { margin-top: 0.2em; flex-shrink: 0; }
+.notebook-prose ul[data-type="taskList"] li > div { flex: 1; min-width: 0; }
+.notebook-prose ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--subtle); text-decoration: line-through; }
+.notebook-prose input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--accent); cursor: pointer; }
+.notebook-prose blockquote { border-left: 3px solid rgba(var(--tile, var(--accent-rgb)), 0.7); padding: 2px 0 2px 14px; color: var(--muted); }
+.notebook-prose code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; padding: 1px 5px; border-radius: 5px; background: var(--surface-2); }
+.notebook-prose pre { padding: 12px 14px; border-radius: var(--radius); background: var(--surface-2); border: 1px solid var(--border); overflow-x: auto; }
+.notebook-prose pre code { padding: 0; background: none; font-size: 13.5px; }
+.notebook-prose hr { border: none; border-top: 1px solid var(--border-strong); margin: 1.4em 0; }
+.notebook-image { position: relative; width: fit-content; max-width: 100%; }
+.notebook-image img { display: block; max-width: 100%; height: auto; border-radius: var(--radius); border: 1px solid var(--border); }
+.notebook-image.selected img { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Corner handle for the width; shown on hover or when the image is selected. */
+.image-resize {
+  position: absolute; right: -6px; bottom: -6px; width: 14px; height: 14px; border-radius: 4px; cursor: nwse-resize; touch-action: none;
+  background: var(--accent); border: 2px solid var(--surface); opacity: 0; transition: opacity 0.12s;
+}
+.notebook-image:hover .image-resize, .notebook-image.selected .image-resize { opacity: 1; }
+.image-size {
+  position: absolute; right: 8px; bottom: 8px; padding: 2px 7px; border-radius: 6px; font-size: 12px; font-weight: 600;
+  background: var(--overlay); color: var(--on-fill);
+}
+.notebook-prose .notebook-external-image { display: inline-block; font-size: 14px; color: var(--muted); padding: 4px 8px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); }
+.notebook-prose table { border-collapse: collapse; width: 100%; table-layout: fixed; font-size: 15px; }
+.notebook-prose th, .notebook-prose td { border: 1px solid var(--border-strong); padding: 6px 9px; vertical-align: top; }
+.notebook-prose th { background: var(--surface-2); font-weight: 650; text-align: left; }
+.notebook-prose td > p, .notebook-prose th > p { margin: 0; }
+.notebook-prose .selectedCell { background: rgba(var(--accent-rgb), 0.12); }
+.notebook-prose .tableWrapper { overflow-x: auto; }
+.notebook-prose p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder); color: var(--subtle); float: left; height: 0; pointer-events: none;
+}
+
+/* Reference chips: rows, boards and files, inline in the text. */
+.ref-wrap { display: inline; }
+.ref-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; vertical-align: baseline;
+  padding: 0 8px; margin: 0 1px; height: 1.6em; border-radius: 6px; font: inherit; font-size: 0.92em; line-height: 1;
+  color: var(--text); background: rgba(var(--c, var(--accent-rgb)), 0.12); border: 1px solid rgba(var(--c, var(--accent-rgb)), 0.35);
+  cursor: pointer; text-decoration: none !important;
+}
+button.ref-chip:hover, a.ref-chip:hover { background: rgba(var(--c, var(--accent-rgb)), 0.22); }
+.ref-chip .board-dot { width: 8px; height: 8px; border-radius: 3px; background: rgb(var(--c, var(--accent-rgb))); flex-shrink: 0; }
+.ref-chip .ref-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ref-chip .ref-hint { color: var(--subtle); font-size: 0.88em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 14em; }
+.ref-chip.page { color: rgb(var(--c, var(--accent-rgb))); }
+.ref-chip.page .ref-title { color: var(--text); }
+.ref-chip.file { --c: var(--c-slate); }
+.ref-chip.missing { cursor: default; color: var(--subtle); font-style: italic; --c: var(--c-slate); }
+.notebook-prose .mention { cursor: default; white-space: nowrap; }
+.ref-wrap.selected .mention { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 4px; }
+.ref-wrap.selected .ref-chip { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.pop-frame.ref-picker { max-width: 380px; max-height: 320px; }
+.ref-picker .menu-item { width: 100%; border: none; background: none; color: inherit; text-align: left; font: inherit; font-size: 14.5px; }
+.ref-picker .menu-item[data-highlighted] { background: var(--surface-3); }
+.ref-picker .menu-item .shortcut { max-width: 45%; }
+.ref-picker .avatar { width: 20px; height: 20px; font-size: 9.5px; flex-shrink: 0; }
+.ref-picker .board-dot, .mention-picker .board-dot { width: 9px; height: 9px; border-radius: 3px; background: rgb(var(--c, var(--accent-rgb))); flex-shrink: 0; }
+.ref-picker-icon { display: inline-flex; color: rgb(var(--c, var(--accent-rgb))); }
+.notebook-doc .suggestion { color: var(--accent); }
+/* Under a link while the cursor is in it; below the sticky top and foot (z-index 5, 6) so they cover it when scrolled past. */
+.notebook-body { position: relative; }
+.link-bubble {
+  position: absolute; z-index: 4; display: flex; align-items: center; gap: 2px; max-width: min(460px, 100%);
+  padding: 3px 4px 3px 10px; border-radius: var(--radius); background: var(--surface-raised); box-shadow: var(--shadow-pop);
+  animation: pop-in 0.12s ease-out;
+}
+.link-bubble-url { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 13.5px; color: var(--accent); text-decoration: none; padding-right: 4px; }
+.link-bubble-url:hover { text-decoration: underline; }
+.link-bubble .mdi-icon { flex-shrink: 0; }
+.link-bubble .sep { width: 1px; height: 18px; background: var(--border); margin: 0 3px; flex-shrink: 0; }
+
+@media (max-width: 860px) {
+  .notebook-wrap { padding: 0 16px 16px; }
+  .notebook-foot { padding-top: 64px; }
+  .notebook-top { padding-top: 16px; }
+  .notebook-toolbar { margin: 0 0 14px; }
+}
+/* Row and column controls, shown while the cursor is in a table. */
+.notebook-toolbar-group { display: inline-flex; align-items: center; gap: 2px; padding: 0 2px 0 4px; margin-left: 2px; border-left: 1px solid var(--border); }
+
+.notebook-mode { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--radius-sm); background: var(--surface-2); }
+.notebook-mode .btn.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(var(--shadow-rgb), 0.25); }
+.notebook-source-wrap { position: relative; }
+.notebook-source {
+  display: block; width: 100%; min-height: 50vh; resize: none; overflow: hidden; padding: 16px 18px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); outline: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; line-height: 1.6; tab-size: 2;
+}
+.notebook-source:focus { border-color: rgba(var(--accent-rgb), 0.6); }
+.notebook-source-copy { position: absolute; top: 8px; right: 8px; z-index: 1; }
+.notebook-top .notebook-toolbar { position: static; margin-bottom: 0; }
+
+/* Long text cells (notebooks/LongText.tsx): the large editor and the item panel's rendered box. */
+.dialog.long-text-dialog {
+  width: min(1040px, calc(100vw - 48px)); height: calc(100dvh - 48px); max-height: none; padding: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.long-text-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px 12px; border-bottom: 1px solid var(--border); }
+.long-text-title { flex: 1; min-width: 0; }
+.long-text-title .dialog-title { margin: 0; font-size: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.long-text-sub { color: var(--muted); font-size: 13px; }
+.long-text-toolbar { padding: 8px 20px 0; }
+.long-text-toolbar .notebook-toolbar { position: static; margin: 0; }
+.long-text-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 20px; overscroll-behavior: contain; }
+.long-text-scroll .notebook-doc .notebook-prose { min-height: calc(100dvh - 260px); font-size: 15.5px; }
+.long-text-source { min-height: 100%; height: 100%; overflow: auto; }
+.long-text-foot { padding: 8px 20px 12px; border-top: 1px solid var(--border); font-size: 12.5px; }
+/* The @ picker's floating wrapper sits on the page's body, which a modal dialog makes inert: above it, and clickable. */
+body > .react-renderer:has(> .ref-picker) { z-index: 70; pointer-events: auto; }
+
+.long-text-box {
+  position: relative; width: 100%; cursor: text; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+}
+.long-text-box-scroll { min-height: 72px; max-height: 340px; overflow: auto; padding: 8px 34px 8px 10px; overscroll-behavior: contain; }
+.long-text-box:hover { border-color: var(--border-strong, var(--border)); }
+.long-text-box.loading { white-space: pre-wrap; color: var(--muted); }
+.long-text-box .notebook-doc .notebook-prose { min-height: 0; font-size: 14px; line-height: 1.55; }
+.long-text-box .notebook-prose h1 { font-size: 20px; margin-top: 0.6em; }
+.long-text-box .notebook-prose h2 { font-size: 17px; margin-top: 0.6em; }
+.long-text-box .notebook-prose h3 { font-size: 15px; }
+.long-text-box .notebook-prose > :first-child { margin-top: 0; }
+.long-text-expand { position: absolute; top: 4px; right: 4px; opacity: 0.6; background: var(--surface); }
+.long-text-box:hover .long-text-expand, .long-text-expand:focus-visible { opacity: 1; }
+.long-text-empty { cursor: pointer; }
+
+@media (max-width: 640px) {
+  /* All of the screen: the toolbar scrolls sideways instead of wrapping into several rows. */
+  .dialog.long-text-dialog { width: 100vw; height: 100dvh; border-radius: 0; left: 0; top: 0; transform: none; animation: none; }
+  .long-text-head { padding: 12px 14px 10px; padding-top: max(12px, env(safe-area-inset-top)); }
+  .long-text-toolbar { padding: 6px 8px 0; }
+  .long-text-toolbar .notebook-toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .long-text-toolbar .notebook-toolbar .btn { flex-shrink: 0; }
+  .long-text-scroll { padding: 12px 14px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  .long-text-scroll .notebook-doc .notebook-prose { min-height: 50dvh; font-size: 16px; }
+  .long-text-expand { opacity: 1; }
+}

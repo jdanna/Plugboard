@@ -1,0 +1,505 @@
+.board-head { padding: 16px 28px 0; display: flex; flex-direction: column; gap: 10px; }
+.board-title-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.board-title { font-family: var(--font-display); font-size: clamp(24px, 2.6vw, 30px); font-weight: 750; letter-spacing: -0.025em; }
+.board-title-input { font-family: var(--font-display); font-size: clamp(24px, 2.6vw, 30px); font-weight: 750; letter-spacing: -0.025em; padding: 0 6px; margin-left: -6px; }
+.board-tabs { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); max-width: 100%; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: none; }
+.board-tab {
+  display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border: none; border-radius: 7px; background: none;
+  color: var(--muted); font-weight: 600; font-size: 14px; white-space: nowrap;
+}
+.board-tab svg { flex-shrink: 0; }
+.board-tab:hover { color: var(--text); }
+.board-tab[data-state="active"] { color: var(--text); background: var(--surface); box-shadow: 0 1px 2px rgba(var(--shadow-rgb), 0.12); }
+.board-desc { color: var(--muted); max-width: 820px; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 28px; border-bottom: 1px solid var(--border); }
+.toolbar .search { width: 220px; }
+.toolbar .btn.active { color: var(--accent); border-color: rgba(var(--accent-rgb), 0.4); background: rgba(var(--accent-rgb), 0.08); }
+/* Board pages never grow taller than the window: the header, view tabs and toolbar stay put and
+   the active tab scrolls inside the remaining space (big tables virtualize against .board-body). */
+.page.board-page { display: flex; flex-direction: column; overflow: hidden; }
+.board-tabs-root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.board-tab-content[data-state="active"] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.board-tab-content.scroll { overflow: auto; }
+.board-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 28px 40px; overscroll-behavior: none; --sticky-pad: 14px; --pad-x: 28px; }
+.board-body.view-kanban { overflow-y: hidden; padding-bottom: 12px; }
+.board-body.view-calendar { display: flex; flex-direction: column; padding-bottom: 16px; }
+.calendar-view { flex: 1; min-height: 420px; display: flex; flex-direction: column; }
+/* The table's bottom breathing room shrinks away when the content nearly fits, so groups sized to fill the window
+   (fixed height) don't leave a scroll that only uncovers blank space. Checked rows keep room for the floating bulk bar. */
+.board-body.view-table { display: flex; flex-direction: column; padding-bottom: 0; }
+.board-body.view-table > * { flex-shrink: 0; }
+.board-body.view-table::after { content: ""; flex: 0 1 70px; min-height: 12px; }
+.board-body.view-table:has(.bulk-bar)::after { min-height: 80px; }
+.board-body.view-table .group:last-child { margin-bottom: 0; }
+
+/* ─── Grid ─────────────────────────────────────────────────────────── */
+/* A subitem table's sideways scroll box (top-level tables scroll with the board: .shared-x below). It hugs the frame (no
+   padding) and has its left corners, so a table scrolled sideways keeps rounded left corners; clipping here rather than on
+   the frame stays in step with the scroll (a scroll handler lags a frame and flickers). */
+.grid-scroll { overflow-x: auto; overflow-y: visible; border-radius: 12px 0 0 12px; container-type: inline-size; overscroll-behavior-x: none; }
+/* Fixed-height groups (group.max_rows): the box stays put while the board scrolls sideways (pinned, as wide as the board
+   shows); its rows box scrolls down, and sideways in step with the board (GroupSection), so the first column stays pinned.
+   The column header sits above it inside the same border, scrolled sideways in step with the rows. */
+/* No left border: its colored edge is drawn over the rows, as in other tables, so its columns line up with theirs. */
+.grid-scroll.fixed {
+  position: sticky; left: 0; width: var(--view-w, 100%); overflow: clip; border: 1px solid var(--border); border-left: none;
+  border-radius: 12px;
+}
+.grid-scroll.fixed::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; z-index: 6; pointer-events: none; background: rgb(var(--c, var(--accent-rgb)));
+}
+.fixed-head { display: flex; overflow: hidden; background: var(--head-bg); }
+.fixed-head > * { flex-shrink: 0; }
+/* Its box's colored edge stays put while it scrolls, so its rows draw no edge (--edge-w) and its subitem tables span it all. */
+.fixed-body {
+  overflow-x: hidden; overflow-y: auto; container-type: inline-size; --edge-w: 0px; --grid-under: var(--surface);
+}
+.fixed-body > .grid > .grid-frame { border-radius: 0; overflow: visible; }
+.fixed-body > .grid > .grid-frame::after { display: none; }
+/* A top-level table doesn't scroll sideways itself: the board does, all groups together (GroupSection), so its column
+   header sticks to the board's top and its pinned columns to the board's left. Each sits on a CSS grid with its masks:
+   strips pinned over the board's side padding (--pad-x), so columns scrolled under the pinned ones don't show beside them
+   and the table ends where the board's content does, as a fixed-height group's box does.
+   Sticky offsets count from inside the scroller's padding: --sticky-pad (its top padding) puts the header flush with the edge. */
+.grid-scroll.shared-x { overflow: visible; container-type: normal; border-radius: 0; }
+.shared-x > .grid { display: grid; }
+.shared-x > .grid > * { grid-area: 1 / 1; }
+.gutter-mask {
+  justify-self: start; width: var(--pad-x, 0px); margin-left: calc(-1 * var(--pad-x, 0px));
+  position: sticky; left: calc(-1 * var(--pad-x, 0px)); z-index: 6; background: var(--grid-under, var(--bg)); pointer-events: none;
+}
+.gutter-mask.end { justify-self: end; margin: 0 calc(-1 * var(--pad-x, 0px)) 0 0; left: auto; right: calc(-1 * var(--pad-x, 0px)); }
+.grid-row.header { position: sticky; top: calc(-1 * var(--sticky-pad, 0px)); z-index: 3; }
+.group-list { min-width: max-content; }
+/* As wide as the board shows, so it stays pinned (a sticky box as wide as its group couldn't move). */
+.group-list > .group > .group-head { width: var(--view-w, auto); }
+.add-group { position: sticky; left: 0; }
+/* Keyboard moves and focus scroll a cell clear of the stuck header. */
+.grid-row.body .cell, .grid-row.body .cell * { scroll-margin-top: 36px; }
+.group.drop-target .grid-scroll.fixed { box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.55); }
+.fixed-body .group-foot { position: sticky; bottom: 0; z-index: 3; background: var(--surface); }
+.group-resize { position: sticky; left: 0; width: var(--view-w, 100%); z-index: 6; height: 14px; margin-top: 2px; display: flex; align-items: center; justify-content: center; cursor: ns-resize; touch-action: none; }
+.group-resize::before { content: ""; width: 48px; height: 4px; border-radius: 2px; background: var(--border-strong); opacity: 0; transition: opacity 0.15s; }
+.group:hover .group-resize::before, .group-resize.active::before { opacity: 1; }
+.group-resize:hover::before { background: rgb(var(--c, var(--accent-rgb))); }
+.group-size {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%); padding: 1px 8px; border-radius: 999px;
+  font-size: 12px; font-weight: 700; color: var(--accent); background: var(--surface-2); border: 1px solid var(--border);
+}
+@media (hover: none) { .group-resize::before { opacity: 1; } }
+.group { margin-bottom: 22px; position: relative; }
+.group.group-drop-before::before, .group.group-drop-after::after {
+  content: ""; position: absolute; left: 0; right: 0; height: 3px; border-radius: 2px; background: var(--accent); z-index: 5;
+}
+.group.group-drop-before::before { top: -12px; }
+.group.group-drop-after::after { bottom: -12px; }
+.group.dragging-group { opacity: 0.45; }
+/* Extra drop room below the last group while reordering groups. */
+.group-list-dragging { padding-bottom: 80px; }
+.group-grip { display: inline-flex; color: var(--subtle); cursor: grab; padding: 2px; margin-left: -4px; opacity: 0; transition: opacity 0.12s; }
+.group-head:hover .group-grip, .group-grip:focus-visible { opacity: 1; }
+@media (hover: none) { .group-grip { display: none; } }
+.group-head { display: flex; align-items: center; gap: 8px; padding: 0 0 6px; position: sticky; left: 0; }
+.group-name {
+  font-family: var(--font-display); font-weight: 700; font-size: 17.5px; letter-spacing: -0.01em; color: rgb(var(--c));
+  background: none; border: none; padding: 2px 4px; border-radius: 6px;
+}
+.group-name:hover { background: var(--surface-2); }
+.collapse-btn { background: none; border: none; color: rgb(var(--c)); padding: 2px; display: inline-flex; border-radius: 6px; }
+.collapse-btn:hover { background: var(--surface-2); }
+.collapse-btn svg { transition: transform 0.15s; }
+.collapse-btn[data-collapsed="true"] svg { transform: rotate(-90deg); }
+
+.grid { display: flex; flex-direction: column; width: max-content; min-width: 100%; border-radius: 12px; }
+/* --snap-pad: room snap-to-grid scrolling adds so a table's far end is a column edge too (lib/snap.ts). It's set on the
+   scroller (the board, a widget, a subitem table's own box) and widens every table's last column, so the frames still
+   reach the end and tables shown later get it too. Subitem tables don't take their parent's. */
+.cell.filler, .head-cell.filler { flex: 1 0 calc(48px + var(--snap-pad, 0px)); }
+/* Room for the columns a wide table leaves unrendered off screen (Grid.tsx useColumnWindow). */
+.col-gap { flex: 0 0 auto; }
+.grid-row.header .head-cell.filler { flex-basis: calc(8px + var(--snap-pad, 0px)); }
+.grid-scroll:not(.shared-x):not(.fixed) { --snap-pad: 0px; }
+.grid-row { display: flex; min-height: var(--row-h); position: relative; }
+.grid-row.body { border-top: 1px solid var(--border); background: var(--surface); }
+/* Alternate row shading (a table view's setting); hover and selection still show over it. */
+.grid-row.body.alt, .grid-row.body.alt .cell.sticky { background: color-mix(in srgb, var(--text) 4%, var(--surface)); }
+.grid-row.body:hover { background: var(--surface-2); }
+.grid-row.body:hover .cell.sticky { background: var(--surface-2); }
+/* The column header is the table's first row (inside the frame), with the same column lines as the rows. */
+.grid { --head-bg: color-mix(in srgb, var(--surface) 55%, var(--surface-2)); }
+.grid-row.header { background: var(--head-bg); min-height: 34px; }
+.grid-row.drop-before::before, .grid-row.drop-after::after {
+  content: ""; position: absolute; left: 0; right: 0; height: 2px; background: var(--accent); z-index: 4;
+}
+.grid-row.drop-before::before { top: -1px; }
+.grid-row.drop-after::after { bottom: -1px; }
+.grid-row.dragging { opacity: 0.4; }
+/* The drag image when several selected rows move together (gridShared setDragCount); drawn off-screen for the snapshot. */
+.drag-count {
+  position: fixed; top: -100px; left: -200px; padding: 4px 10px; border-radius: 6px; font: 600 13px/1.4 var(--font-ui);
+  background: var(--accent); color: var(--on-fill); box-shadow: 0 2px 8px rgba(var(--shadow-rgb), 0.3); white-space: nowrap;
+}
+/* A subitem held over another row: it would move under that row. */
+.grid-row.drop-into::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--accent); border-radius: 4px; z-index: 4; pointer-events: none; }
+.grid-row.drop-into .cell { background: rgba(var(--accent-rgb), 0.08); }
+
+/* The frame's outline is an overlay above the rows, and its left corners are drawn by two caps pinned to the left (masking
+   what's outside the curve and drawing the curved line), so the corners stay round while the table scrolls sideways,
+   whatever the scrollbar takes at the bottom. */
+.grid-frame { position: relative; border-radius: 12px; overflow: clip; }
+.grid-frame::after {
+  content: ""; position: absolute; inset: 0; z-index: 4; pointer-events: none;
+  border: 1px solid var(--border); border-left: none; border-radius: 12px;
+}
+.frame-corner { position: sticky; left: 0; z-index: 5; width: 0; height: 0; pointer-events: none; }
+.frame-corner::before { content: ""; position: absolute; left: 0; width: 12px; height: 12px; }
+.frame-corner.top::before {
+  top: 0; background: radial-gradient(circle at 100% 100%, transparent 10.6px, var(--border) 11.1px 11.6px, var(--corner-under, var(--grid-under, var(--bg))) 12.1px);
+}
+.frame-corner.bottom::before {
+  bottom: 0;
+  background: radial-gradient(circle at 100% 0, transparent 10.6px, var(--border) 11.1px 11.6px,
+    var(--corner-bottom-under, var(--corner-under, var(--grid-under, var(--bg)))) 12.1px);
+}
+/* The group's colored edge, drawn by each row's pinned handle cell (and the pinned subitems area) rather than the frame,
+   so it stays at the left while the table scrolls sideways. Reaches over the row's top border so the edge is unbroken. */
+.grid-frame .cell.handle::before, .grid-frame .head-cell.handle::before, .subitems-wrap::before {
+  content: ""; position: absolute; left: 0; top: -1px; bottom: 0; width: var(--edge-w, 3px); background: rgb(var(--c, var(--accent-rgb)));
+  pointer-events: none;
+}
+
+.cell {
+  flex: 0 0 auto; display: flex; align-items: center; min-width: 0; padding: 0 10px;
+  border-right: 1px solid var(--border); position: relative; font-size: 15px;
+}
+.cell:last-child { border-right: none; }
+.cell.sticky { position: sticky; z-index: 2; background: var(--surface); }
+.cell.handle { width: 56px; padding: 0 9px 0 0; justify-content: flex-end; gap: 5px; color: var(--subtle); left: 0; }
+.head-cell.handle { justify-content: flex-end; padding: 0 9px 0 0; }
+.row-check { width: 15px; height: 15px; margin: 0; flex-shrink: 0; cursor: pointer; accent-color: var(--accent); }
+.row-check:disabled { cursor: default; opacity: 0.4; }
+.grid-row.body.row-selected, .grid-row.body.row-selected .cell.sticky { background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+.cell.handle .grip { opacity: 0; cursor: grab; display: inline-flex; }
+.grid-row:hover .cell.handle .grip { opacity: 1; }
+.cell.primary { left: 56px; box-shadow: 1px 0 0 var(--border); }
+.cell.editable { cursor: text; }
+.cell.editable:hover { box-shadow: inset 0 0 0 1px var(--border-strong); }
+.cell.selected, .cell:focus-within { box-shadow: inset 0 0 0 1.5px rgba(var(--accent-rgb), 0.7) !important; }
+/* The cell's ring shows where focus is (after Enter, say); its editors don't add the page's focus outline inside it. */
+.cell :is(.cell-content, .status-cell, .popover-cell, .btn-cell, .cell-input):focus-visible { outline: none; }
+.cell.readonly { color: var(--muted); }
+.cell .cell-input { width: 100%; align-self: stretch; border: none; outline: none; background: transparent; padding: 0; font-size: 15px; }
+.cell-content { min-width: 0; flex: 1; align-self: stretch; min-height: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 5px; cursor: inherit; }
+.cell-content.wrap { white-space: normal; flex-wrap: nowrap; overflow: hidden; }
+.cell .placeholder { color: var(--subtle); opacity: 0; }
+.popover-cell { cursor: pointer; }
+.cell-items { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; overflow: hidden; }
+.cell-content.wrap .cell-items { flex-wrap: wrap; }
+.cell-caret {
+  flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin-left: auto;
+  border-radius: 6px; color: var(--subtle); opacity: 0.55; transition: opacity 0.12s, background 0.12s;
+}
+.cell:hover .cell-caret, .popover-cell[data-state="open"] .cell-caret { opacity: 1; background: var(--surface-3); color: var(--text); }
+/* People in table cells: avatars nearly as tall as the row (like status fills), overlapping just enough to keep initials clear. */
+.grid-row.body .cell .avatar { width: 30px; height: 30px; font-size: 13px; }
+.grid-row.body .cell .avatar-stack .avatar + .avatar { margin-left: -6px; }
+.status-cell { position: relative; }
+.status-cell .cell-caret { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); color: color-mix(in srgb, var(--on-fill) 60%, transparent); background: transparent !important; }
+.status-cell.is-empty .cell-caret { color: var(--subtle); }
+.status-cell .truncate { padding: 0 14px; }
+.cell:hover .placeholder { opacity: 1; }
+.cell.center { justify-content: center; }
+.cell.right { justify-content: flex-end; }
+
+.head-cell {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 7px; padding: 0 10px; height: 34px; position: relative;
+  font-size: 13.5px; font-weight: 650; color: var(--muted); user-select: none; min-width: 0;
+}
+.grid-row.header .head-cell:not(.add-col):not(.filler) { border-right: 1px solid var(--border); }
+.head-cell.sticky { position: sticky; z-index: 3; background: var(--head-bg); }
+.head-cell .head-label { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.head-cell .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.head-tip-desc { margin-top: 4px; color: var(--muted); white-space: pre-wrap; }
+.head-cell .type-icon { color: var(--subtle); flex-shrink: 0; display: inline-flex; }
+.head-cell .menu-btn { opacity: 0; margin-left: auto; }
+.head-cell:hover .menu-btn, .head-cell .menu-btn[data-state="open"] { opacity: 1; }
+.head-cell.drag-over { box-shadow: inset 2px 0 0 var(--accent); }
+.head-cell[draggable="true"] { cursor: grab; }
+.resize-handle { position: absolute; right: -3px; top: 6px; bottom: 6px; width: 6px; cursor: col-resize; z-index: 4; border-radius: 3px; }
+.resize-handle:hover, .resize-handle.active { background: rgba(var(--accent-rgb), 0.6); }
+.add-col { width: 40px; padding: 0 4px; display: flex; align-items: center; justify-content: flex-start; }
+.add-col button { opacity: 0; transition: opacity 0.12s; }
+.grid-row.header:hover .add-col button, .add-col button:focus-visible { opacity: 1; }
+
+.title-cell { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.title-cell .title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+/* Only while the row is hovered (or focused): it takes room from the name then, so fitted name columns needn't hold it. */
+.open-btn {
+  display: none; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 6px; font-size: 12.5px; font-weight: 650;
+  color: var(--muted); background: var(--surface-3); border: 1px solid var(--border); white-space: nowrap;
+}
+.grid-row:is(:hover, :focus-within) .open-btn { display: inline-flex; flex-shrink: 0; }
+@media (hover: none) { .open-btn { display: inline-flex; flex-shrink: 0; } }
+.open-btn:hover { color: var(--accent); }
+/* Fixed-width chevron so names line up; the subitem count sits at the far right of the name cell. */
+.sub-toggle {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; flex-shrink: 0;
+  border-radius: 6px; border: none; background: transparent; color: var(--subtle);
+}
+.sub-toggle:hover, .sub-toggle[data-open="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.08); }
+/* Comment and subitem counts at the far right of the name cell */
+.row-count {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 99px; border: none;
+  background: var(--surface-3); color: var(--muted); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.row-count + .row-count { margin-left: -2px; }
+.row-count:hover, .row-count[data-open="true"] { color: var(--accent); background: rgba(var(--accent-rgb), 0.12); }
+.sub-toggle svg { transition: transform 0.15s; }
+.sub-toggle[data-open="true"] svg { transform: rotate(90deg); }
+
+.add-row { border-top: 1px solid var(--border); background: var(--surface); }
+.add-row input { height: var(--row-h); border: none; outline: none; background: transparent; width: 100%; padding: 0 10px; color: var(--text); }
+.add-row input::placeholder { color: var(--subtle); }
+.add-row-menu {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: none;
+  border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.add-row-menu:hover, .add-row-menu[data-state=open] { background: var(--surface-3); color: var(--text); }
+
+.summary-row { background: transparent; border-top: 1px solid var(--border); }
+.summary-row .cell { border-right-color: transparent; color: var(--muted); font-size: 13.5px; background: transparent; }
+/* Pinned like the rows' handle and name cells, over whatever the table sits on, so totals slide under the name column. */
+.summary-row .cell.sticky { background: var(--grid-under, var(--bg)); }
+.summary-cell { cursor: context-menu; border-radius: 8px; gap: 5px; }
+.summary-cell:hover { background: var(--surface-2); }
+.sum-tag { font-size: 11.5px; font-weight: 650; color: var(--subtle); letter-spacing: 0.02em; }
+.dist-bar { display: flex; width: 100%; height: 8px; border-radius: 99px; overflow: hidden; background: var(--surface-3); }
+
+/* Pinned to the left and exactly as wide as the parent table's visible area (the board's, --view-w, or a fixed-height
+   group's rows box, the .fixed-body container), so a subitem table scrolls sideways on its own and never widens the parent.
+   No right padding: the gap comes from the subitem table's min-width (Grid.tsx). */
+.subitems-wrap {
+  position: sticky; left: 0; width: 100cqw; padding: 6px 0 10px 48px;
+  /* The tint fades in under the parent row and out diagonally from the elbow, gone by the right and the bottom. It's flat around the subitem table's
+     top-left corner and plain by its bottom-left, so the corner caps (pinned while it scrolls) match what's under them. */
+  --sub-bg: color-mix(in srgb, rgb(var(--c, var(--accent-rgb))) 7%, var(--bg));
+  background: linear-gradient(var(--bg), transparent 10px), radial-gradient(farthest-side at 0 0, var(--sub-bg) 25%, var(--bg) 75%);
+  --corner-under: var(--sub-bg); --corner-bottom-under: var(--bg); --grid-under: var(--bg);
+}
+.shared-x .subitems-wrap { width: var(--view-w, 100cqw); }
+/* The subitem table sits on plain background (its summary row is see-through), not on the fading tint. */
+.subitems-wrap .grid-frame { background: var(--bg); }
+/* An elbow from under the parent row into the subitem table's header. */
+.subitems-wrap::after {
+  content: ""; position: absolute; left: 26px; top: 0; width: 22px; height: 23px; pointer-events: none;
+  border-left: 2px solid rgba(var(--c, var(--accent-rgb)), 0.7); border-bottom: 2px solid rgba(var(--c, var(--accent-rgb)), 0.7);
+  border-bottom-left-radius: 10px;
+}
+.subitems-wrap .grid { --edge-w: 2px; }
+.subitems-grid .cell.filler, .subitems-grid .grid-row.header .head-cell.filler { flex-basis: var(--snap-pad, 0px); }
+/* Inside the frame: the scroll box clips anything outside it. */
+.group.drop-target .grid-frame { outline: 2px solid rgba(var(--accent-rgb), 0.55); outline-offset: -2px; }
+.group-head.drop-target .group-name { background: rgba(var(--accent-rgb), 0.12); }
+
+/* Cell renderers */
+.stars { display: inline-flex; gap: 1px; }
+.star { background: none; border: none; padding: 1px; color: var(--surface-3); font-size: 17px; line-height: 1; }
+.star.on { color: var(--warning); }
+.stars:hover .star { color: var(--warning); }
+.stars .star:hover ~ .star { color: var(--surface-3); }
+.btn-cell { height: 28px; padding: 0 12px; border-radius: 8px; font-weight: 650; font-size: 13.5px; border: 1px solid rgba(var(--c), 0.4);
+  background: rgba(var(--c), 0.12); color: rgb(var(--c)); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn-cell:hover { background: rgba(var(--c), 0.22); }
+.btn-cell.firing { opacity: 0.6; }
+.formula-error { color: var(--danger); font-weight: 600; font-size: 13.5px; }
+.status-cell { width: calc(100% + 12px); height: calc(100% - 7px); margin: 0 -6px; border-radius: 7px; display: flex; align-items: center; justify-content: center;
+  font-weight: 650; font-size: 14px; color: var(--on-fill); background: rgb(var(--c)); cursor: pointer; padding: 0 8px; }
+.status-cell.is-empty { background: transparent; color: var(--subtle); }
+.status-split { width: calc(100% + 12px); height: calc(100% - 7px); margin: 0 -6px; border-radius: 7px; display: flex; gap: 2px; overflow: hidden; }
+.status-seg { flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center; font-weight: 650; font-size: 14px;
+  color: var(--on-fill); background: rgb(var(--c)); }
+.status-seg .truncate { padding: 0 8px; }
+
+.option-list { display: flex; flex-direction: column; gap: 2px; max-height: 300px; overflow: auto; margin-top: 8px; }
+.option-btn { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; border: none; background: none; text-align: left; width: 100%; }
+.option-btn:hover, .option-btn[data-active="true"] { background: var(--surface-3); }
+.option-btn .check { margin-left: auto; color: var(--accent); display: inline-flex; }
+.option-row { padding: 2px 2px 2px 8px; }
+.option-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; background: none; border: none; padding: 4px 0; text-align: left; }
+.option-more { opacity: 0; }
+.option-row:hover .option-more, .option-more[data-state="open"] { opacity: 1; }
+
+.file-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.file-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--surface-2); font-size: 14px; }
+.drop-zone { border: 1.5px dashed var(--border-strong); border-radius: 10px; padding: 14px; text-align: center; color: var(--muted); cursor: pointer; }
+.drop-zone.over { border-color: var(--accent); color: var(--accent); background: rgba(var(--accent-rgb), 0.05); }
+
+@media (max-width: 640px) {
+  .cell.primary, .grid-row.header .head-cell.sticky:nth-child(2) { max-width: 190px; }
+  .add-row .cell.primary { max-width: 190px; }
+}
+
+@media (max-width: 860px) {
+  .board-head { padding: 16px 16px 0; }
+  .toolbar { padding: 10px 16px; }
+  .toolbar .search { width: 100%; order: 10; }
+  .board-body { padding: 14px 0 40px 16px; }
+  .board-body.view-calendar { padding-right: 16px; }
+  .subitems-wrap { padding-left: 20px; }
+  .subitems-wrap::after { left: 6px; width: 14px; }
+}
+
+.default-dot { width: 6px; height: 6px; border-radius: 99px; background: var(--accent); display: inline-block; }
+/* A page's tabs beside its name (TabStrip): a board's views, a pane's tabs. */
+.tab-strip { gap: 4px; flex-wrap: wrap; min-width: 0; }
+.pane-title { gap: 12px; flex-wrap: wrap; min-width: 0; }
+.view-tab { position: relative; }
+.btn.view-tab.active { color: var(--text); background: var(--surface-2); }
+.view-tab[draggable="true"] { cursor: grab; }
+.view-tab.dragging { opacity: 0.5; }
+.view-tab.drop-before::before, .view-tab.drop-after::after {
+  content: ""; position: absolute; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: var(--accent);
+}
+.view-tab.drop-before::before { left: -3px; }
+.view-tab.drop-after::after { right: -3px; }
+
+/* Center data in every column except the primary (name) column. */
+.grid-row.body .cell:not(.primary):not(.handle):not(.filler) { justify-content: center; text-align: center; }
+.grid-row.body .cell:not(.primary) .cell-content,
+.grid-row.body .cell:not(.primary) .cell-items { justify-content: center; }
+.grid-row.body .cell:not(.primary) .cell-input { text-align: center !important; }
+/* The caret sits in the cell's padding, past the popover cell's edge: what it shows still clips in `.cell-items`. */
+.grid-row.body .cell:not(.primary) .popover-cell { position: relative; padding: 0 16px; overflow: visible; }
+.grid-row.body .cell:not(.primary) .popover-cell .cell-caret { position: absolute; right: -6px; top: 50%; transform: translateY(-50%); }
+.summary-row .cell:not(:nth-child(2)) { justify-content: center; text-align: center; }
+.grid-row.header .head-cell:not(.sticky):not(.add-col):not(.filler) { justify-content: center; padding: 0 30px; }
+.grid-row.header .head-cell:not(.sticky) .menu-btn { position: absolute; right: 4px; }
+
+/* Bulk actions for checked rows */
+.bulk-bar {
+  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 4px;
+  padding: 7px 8px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pop); max-width: calc(100vw - 32px); overflow-x: auto; white-space: nowrap;
+}
+.bulk-count {
+  min-width: 26px; height: 26px; padding: 0 7px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent); color: var(--bg); font-weight: 750; font-size: 13.5px; font-variant-numeric: tabular-nums;
+}
+.bulk-label { font-weight: 600; font-size: 14px; margin: 0 6px 0 4px; }
+.bulk-sep { width: 1px; align-self: stretch; margin: 2px 4px; background: var(--border); }
+@media (max-width: 640px) { .bulk-bar { bottom: 12px; } .bulk-label { display: none; } }
+
+/* Move to board: where each column's values go */
+.move-plan { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow-y: auto; padding: 6px 0; border-top: 1px solid var(--border); }
+.move-plan-row { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; padding: 3px 0; font-size: 14px; }
+.move-plan-row.dropped .move-plan-name { color: var(--subtle); text-decoration: line-through; }
+.move-plan-name, .move-plan-target { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.move-plan-tag { font-size: 11.5px; font-weight: 600; padding: 1px 6px; border-radius: 6px; background: var(--surface-2); color: var(--muted); }
+
+/* ─── Kanban ───────────────────────────────────────────────────────── */
+/* Columns share the window width, each between 240px and 360px; past that the board scrolls sideways. */
+.kanban { display: flex; gap: 12px; height: 100%; align-items: stretch; }
+.kanban-col {
+  flex: 1 0 240px; max-width: 360px; display: flex; flex-direction: column; min-height: 0; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); border-top: 3px solid rgb(var(--c, var(--c-slate)));
+  transition: background 0.12s, border-color 0.12s;
+}
+.kanban-col { position: relative; }
+.kanban-col.dragging { opacity: 0.45; }
+.kanban-col.col-drop-before::before, .kanban-col.col-drop-after::after {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--accent); z-index: 5;
+}
+.kanban-col.col-drop-before::before { left: -8px; }
+.kanban-col.col-drop-after::after { right: -8px; }
+.kanban-col-head { cursor: grab; }
+.kanban-col-grip { color: var(--subtle); margin-left: -4px; opacity: 0; transition: opacity 0.12s; flex-shrink: 0; }
+.kanban-col-head:hover .kanban-col-grip { opacity: 1; }
+@media (hover: none) { .kanban-col-grip { display: none; } }
+.kanban-col.drop-target { background: rgba(var(--c, var(--accent-rgb)), 0.08); border-color: rgba(var(--c, var(--accent-rgb)), 0.5); }
+.kanban-col-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-weight: 650; }
+.kanban-col-head .count { margin-left: auto; color: var(--subtle); font-size: 13px; font-weight: 600; }
+.kanban-col-dot { width: 9px; height: 9px; border-radius: 99px; background: rgb(var(--c, var(--c-slate))); flex-shrink: 0; display: inline-block; }
+.kanban-cards { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+.kanban-virtual { position: relative; flex-shrink: 0; }
+.kanban-virtual > div { position: absolute; top: 0; left: 0; right: 0; padding-bottom: 6px; }
+.kanban-card {
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; cursor: pointer;
+  display: flex; flex-direction: column; gap: 5px; transition: border-color 0.12s, transform 0.12s;
+}
+.kanban-card:hover, .kanban-card:focus-visible { border-color: var(--border-strong); outline: none; }
+.kanban-card[draggable="true"] { cursor: grab; }
+.kanban-card.dragging { opacity: 0.4; }
+.kanban-card-top { display: flex; align-items: flex-start; gap: 8px; }
+.kanban-card-top .kanban-card-title { flex: 1; min-width: 0; }
+.kanban-card-counts { display: inline-flex; align-items: center; flex-shrink: 0; margin: -2px -4px 0 0; }
+.kanban-card-title { font-weight: 600; overflow-wrap: anywhere; }
+/* Names right-aligned, values left-aligned, meeting at one line shared by every card on the board. */
+.kanban-card-fields {
+  display: grid; grid-template-columns: min(var(--kanban-label-w, max-content), 45%) minmax(0, 1fr);
+  column-gap: 10px; row-gap: 4px; align-items: center; font-size: 13.5px;
+}
+.kanban-card-fields.no-labels { grid-template-columns: minmax(0, 1fr); }
+.kanban-card-field { display: contents; }
+.kanban-card-label {
+  display: flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--subtle); min-width: 0;
+  overflow: hidden; white-space: nowrap; text-align: right;
+}
+.kanban-card-label .truncate { min-width: 0; }
+.kanban-card-label svg { flex-shrink: 0; }
+.kanban-card-value { min-width: 0; overflow: hidden; display: flex; align-items: center; justify-content: flex-start; }
+.kanban-add { justify-content: flex-start; color: var(--muted); }
+.kanban-card-value .cell-content { flex: 0 1 auto; min-height: 0; justify-content: flex-start; }
+.kanban-card-value .popover-cell { flex: 1 1 auto; min-height: 26px; border-radius: 6px; padding: 0 2px; }
+.kanban-card-value .popover-cell:hover { background: var(--surface-3); }
+.kanban-card-value .popover-cell:hover .cell-caret { opacity: 1; }
+.kanban-card-value .btn-cell { height: 26px; }
+
+/* A board near or at its item limit (`/meta` limits.rows_per_board). */
+.board-limit { padding: 6px 28px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.board-limit.full { color: var(--text); background: var(--surface-2); }
+@media (max-width: 860px) { .board-limit { padding: 6px 16px; } }
+
+/* The table on a phone (MobileTable): groups of item nodes, like the item panel's subitems; nothing scrolls sideways. */
+.mobile-table { display: flex; flex-direction: column; gap: 18px; padding-right: 16px; min-width: 0; }
+.mobile-group { min-width: 0; }
+.mobile-group-head {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 0 6px; border: 0; border-radius: 8px; background: none;
+  color: rgb(var(--c, var(--accent-rgb))); font: inherit; font-family: var(--font-display); font-weight: 700; font-size: 16px; text-align: left;
+}
+.mobile-group-head:hover { background: var(--surface-2); }
+.mobile-group-head .tag { margin-left: auto; }
+.mobile-group-chevron { flex-shrink: 0; transition: transform 0.12s ease; }
+.mobile-group-chevron.open { transform: rotate(90deg); }
+.mobile-group-rows { margin-top: 4px; padding-left: 8px; border-left: 3px solid rgb(var(--c, var(--accent-rgb))); }
+.mobile-group-rows .sub-node-head .open-btn { display: inline-flex; flex-shrink: 0; }
+.mobile-subitems { margin: 0 0 10px 31px; padding-left: 14px; border-left: 2px dashed var(--border); }
+.mobile-empty { padding: 8px 6px; }
+.board-body:has(> .mobile-table), .board-body:has(.mobile-table) { overflow-x: hidden; }
+.mobile-subitems .sub-tree-foot { flex-wrap: wrap; }
+.mobile-subitems .sub-tree-add { flex: 1 1 160px; min-width: 0; }
+
+/* Phones: the views in one menu, the toolbar's controls in an Options popover (BoardPage, Toolbar `compact`). */
+.view-menu-row { padding: 8px 16px 0; }
+.view-menu-btn { max-width: 100%; font-weight: 650; }
+.toolbar.compact { flex-wrap: nowrap; }
+.toolbar.compact .search { order: 0; width: auto; flex: 1; min-width: 0; }
+.popover.toolbar-options { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 200px; }
+.popover.toolbar-options .btn { width: 100%; justify-content: flex-start; }
+.popover.toolbar-options .btn.active { color: var(--accent); border-color: rgba(var(--accent-rgb), 0.4); background: rgba(var(--accent-rgb), 0.08); }
+.mobile-subitems-toggle { margin: -4px 0 10px 45px; color: var(--muted); }
+.timer-cell { gap: 7px; }
+.timer-btn { flex-shrink: 0; width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; padding: 0;
+  border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--muted); cursor: pointer; }
+.timer-btn:hover { color: var(--accent); border-color: rgba(var(--accent-rgb), 0.6); }
+.timer-btn.running { background: rgba(var(--accent-rgb), 0.16); border-color: rgba(var(--accent-rgb), 0.6); color: var(--accent); }
+.timer-btn svg { width: 12px; height: 12px; }
+.timer-time { cursor: text; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.timer-time.running { color: var(--accent); font-weight: 600; }
+.cell .cell-input.invalid { color: var(--danger); }
+/* Long text in tables: the expand button opens the full editor; the text opens the quick one. */
+.long-text-max { border: none; background: none; cursor: pointer; padding: 0; font: inherit; }
+.cell .long-text-max:hover { color: var(--accent); }
+.long-text-quick { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.55; tab-size: 2; }
+.long-text-quick-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.long-text-quick-foot .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.long-text-quick-foot .btn { flex-shrink: 0; }

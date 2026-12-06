@@ -1,0 +1,324 @@
+/** Read-only renderers for every column type. Used in cells, the row panel and Reference columns. */
+import { fileHref, openFile } from "../lib/files";
+import { ExternalLinkIcon } from "@radix-ui/react-icons";
+import { createContext, useContext, useMemo, type CSSProperties, type ReactNode } from "react";
+import { Avatar, Pill, Tip } from "../components/ui/primitives";
+import { BoardContext, findField, useBoardCtx } from "../board/context";
+import { useMeta } from "../lib/hooks";
+import { entityOf, statusColor } from "../lib/integrations";
+import type { Field, FileRef, RecordValue } from "../lib/types";
+import { colorStyle, cx, formatBytes, formatDate, formatNumber } from "../lib/util";
+import { dateVariants, isPast } from "./dates";
+import { formatClock, formatDuration, timerOf, totalSeconds, useNow } from "./durations";
+import { textWidth } from "./measure";
+import { isEmptyValue as isEmpty, isMultiValued, numberFormatFor, referenceElement } from "./types";
+import { markdownPreview, memberNames } from "./markdownText";
+
+/** `rowId`: the row holding the value, where the caller knows it (files open quicker with it, and on public links only so). */
+export interface ViewProps { field: Field; value: any; rowId?: string }
+
+export function TextView({ value }: ViewProps) {
+  return isEmpty(value) ? null : <>{String(value)}</>;
+}
+
+/** Long text (Markdown) as plain text on one line: the first, then " …" when there's more. */
+export function LongTextView({ value }: ViewProps) {
+  const names = memberNames(useContext(BoardContext)?.members);
+  if (isEmpty(value)) return null;
+  const lines = markdownPreview(String(value), names).split("\n");
+  return <>{lines[0] + (lines.length > 1 ? " …" : "")}</>;
+}
+
+/** Schemes that run code or embed content; mirrors UNSAFE_SCHEMES in app/src/fields/basic.ts. */
+const UNSAFE_SCHEME = /^(javascript|vbscript|data|blob|file):/i;
+
+/** A value shown as a link: `href` builds the address (a scheme for email and phone), `external` opens web pages in a new
+ *  tab and shows them without their scheme. */
+function LinkView({ value, href: build, external }: ViewProps & { href: (v: string) => string; external?: boolean }) {
+  if (isEmpty(value)) return null;
+  const raw = build(String(value));
+  // eslint-disable-next-line no-control-regex
+  const href = UNSAFE_SCHEME.test(raw.replace(/[\u0000- ]/g, "")) ? undefined : raw;
+  const label = external ? String(value).replace(/^https?:\/\//, "").replace(/\/$/, "") : String(value);
+  return (
+    <a href={href} target={external ? "_blank" : undefined} rel="noreferrer" onClick={(e) => e.stopPropagation()} className="truncate">
+      {label}
+    </a>
+  );
+}
+
+export const EmailView = (p: ViewProps) => <LinkView {...p} href={(v) => `mailto:${v}`} />;
+export const PhoneView = (p: ViewProps) => <LinkView {...p} href={(v) => `tel:${v}`} />;
+export const UrlView = (p: ViewProps) => <LinkView {...p} href={(v) => v} external />;
+
+export function NumberView({ field, value }: ViewProps) {
+  if (isEmpty(value) || typeof value !== "number") return isEmpty(value) ? null : <>{String(value)}</>;
+  return <span className="num">{formatNumber(value, field.config)}</span>;
+}
+
+export function RatingView({ field, value }: ViewProps) {
+  const max = field.config.max ?? 5;
+  return (
+    <span className="stars" aria-label={`${value ?? 0} of ${max}`}>
+      {Array.from({ length: max }, (_, i) => (
+        <span key={i} className={`star ${i < (value ?? 0) ? "on" : ""}`}>★</span>
+      ))}
+    </span>
+  );
+}
+
+/** Recorded time, or a running timer's clock, ticking. */
+export function TimeTrackingView({ value }: ViewProps) {
+  const timer = timerOf(value);
+  const running = timer?.startedAt != null;
+  const now = useNow(running);
+  if (!timer) return null;
+  const total = totalSeconds(timer, now);
+  return <span className={cx("timer-time num", running && "running")}>{running ? formatClock(total) : formatDuration(total)}</span>;
+}
+
+export function CheckboxView({ value }: ViewProps) {
+  return value ? <span style={{ color: "var(--accent)", fontWeight: 800 }}>✓</span> : null;
+}
+
+/** The width of the table cell a view is drawn in (GridCell), for views that shorten to fit it; unset elsewhere. */
+export const CellWidth = createContext<number | null>(null);
+
+// A cell's padding and border. Digits are tabular, so they're measured as zeros, two at least: "Nov 1" takes a form when
+// "Nov 28" would, so a column of dates changes form together.
+const CELL_INSET = 22;
+const fits = (s: string, room: number) => textWidth(s.replace(/\d+/g, (n) => "0".repeat(Math.max(2, n.length)))) <= room;
+
+/** A date in the longest form its cell fits (all of it outside tables), the full form in the tooltip when shortened. */
+function FittedDate({ value, className, style }: { value: unknown; className: string; style?: CSSProperties }) {
+  const width = useContext(CellWidth);
+  const [full, text] = useMemo(() => {
+    const all = dateVariants(value);
+    return [all[0], width == null ? all[0] : all.find((s) => fits(s, width - CELL_INSET)) ?? all[all.length - 1]];
+  }, [value, width]);
+  return <span className={className} style={style} title={text !== full ? full : undefined}>{text}</span>;
+}
+
+export function DateView({ field, value }: ViewProps) {
+  if (isEmpty(value)) return null;
+  // Past days (and ranges that have ended) fade; times don't, they're often a record of when something happened.
+  const overdue = field.type === "date" && !/T/.test(String(value)) && isPast(value);
+  return <FittedDate value={value} className="num" style={overdue ? { color: "var(--muted)" } : undefined} />;
+}
+
+export function optionOf(field: Field, id: string) {
+  return (field.config.options ?? []).find((o: any) => o.id === id) as { id: string; label: string; color: string } | undefined;
+}
+
+export function SelectView({ field, value }: ViewProps) {
+  const ids: string[] = isEmpty(value) ? [] : Array.isArray(value) ? value : [value];
+  return (
+    <>
+      {ids.map((id) => {
+        const o = optionOf(field, id);
+        return o ? <Pill key={id} color={o.color}>{o.label}</Pill> : null;
+      })}
+    </>
+  );
+}
+
+export function PeopleView({ field, value }: ViewProps) {
+  const { members } = useBoardCtx();
+  const ids: string[] = isEmpty(value) ? [] : Array.isArray(value) ? value : [value];
+  if (!ids.length) return null;
+  const users = ids.map((id) => members.find((m) => m.id === id) ?? { id, name: "Former member", image: null });
+  if (users.length === 1 && field.config.avatars_only) {
+    return <Tip content={users[0].name}><span className="avatar-stack"><Avatar name={users[0].name} image={users[0].image} seed={users[0].id} /></span></Tip>;
+  }
+  if (users.length === 1) {
+    return (
+      <span className="row" style={{ gap: 7, minWidth: 0 }}>
+        <Avatar name={users[0].name} image={users[0].image} seed={users[0].id} />
+        <span className="truncate">{users[0].name}</span>
+      </span>
+    );
+  }
+  return (
+    <Tip content={users.map((u) => u.name).join(", ")}>
+      <span className="avatar-stack">
+        {users.slice(0, 4).map((u) => <Avatar key={u.id} name={u.name} image={u.image} seed={u.id} />)}
+        {users.length > 4 && <span className="avatar" style={{ background: "var(--surface-3)", color: "var(--muted)" }}>+{users.length - 4}</span>}
+      </span>
+    </Tip>
+  );
+}
+
+/** A plain click opens the viewer; the address is there for a new tab. */
+export function FileView({ value, rowId }: ViewProps) {
+  const files: FileRef[] = Array.isArray(value) ? value : [];
+  return (
+    <>
+      {files.map((f) => (
+        <a key={f.id} className="chip link" href={fileHref(f.id, { row: rowId })} target="_blank" rel="noreferrer"
+          onClick={(e) => { e.stopPropagation(); openFile(e, files, f, rowId); }}>
+          {f.name}
+        </a>
+      ))}
+    </>
+  );
+}
+
+export function ConnectionView({ value }: ViewProps) {
+  const ctx = useBoardCtx();
+  const links: { id: string; title: string }[] = Array.isArray(value) ? value : [];
+  return (
+    <>
+      {links.map((l) => (
+        <span key={l.id} className="chip link conn" onClick={(e) => { e.stopPropagation(); ctx.openRow(l.id); }}>
+          {l.title}
+        </span>
+      ))}
+    </>
+  );
+}
+
+export function ReferenceView({ field, value }: ViewProps) {
+  const ctx = useBoardCtx();
+  const agg = field.config.aggregate ?? "list";
+  if (isEmpty(value)) return null;
+  const target = referenceElement(field, (id) => findField(ctx, id));
+  if (["count", "sum", "avg", "min", "max"].includes(agg)) {
+    return <span className="num">{formatNumber(Number(value), numberFormatFor(field, target))}</span>;
+  }
+  if (agg === "join") return <>{String(value)}</>;
+  if (!target) return <span className="subtle">—</span>;
+  const items = agg === "first" ? [value] : (value as any[]);
+  const V = viewFor(target.type);
+  // These render a list of items themselves.
+  if (target.type === "single_select" || isMultiValued(target.type)) {
+    return <V field={target} value={items} />;
+  }
+  return (
+    <span className="row" style={{ gap: 6, minWidth: 0, flexWrap: "nowrap" }}>
+      {items.map((v, i) => (
+        <span key={i} className="chip"><V field={target} value={v} /></span>
+      ))}
+    </span>
+  );
+}
+
+export function SubitemMathView({ field, value }: ViewProps) {
+  const ctx = useBoardCtx();
+  if (isEmpty(value)) return null;
+  const agg = field.config.aggregate ?? "sum";
+  const target = findField(ctx, field.config.target_field_id);
+  if (agg === "first" || agg === "last") {
+    if (!target) return <>{String(value)}</>;
+    const V = viewFor(target.type);
+    return <V field={target} value={value} />;
+  }
+  if (agg === "earliest" || agg === "latest") return <>{formatDate(String(value), String(value).length > 10)}</>;
+  if (agg === "concat" || agg === "concat_unique") return <>{String(value)}</>;
+  return <span className="num">{formatNumber(Number(value), numberFormatFor(field, target))}</span>;
+}
+
+export function FormulaView({ field, value }: ViewProps) {
+  if (value && typeof value === "object" && !Array.isArray(value) && "error" in value) {
+    return <Tip content={value.error}><span className="formula-error">#ERROR</span></Tip>;
+  }
+  if (typeof value === "number") return <span className="num">{formatNumber(value, field.config)}</span>;
+  if (typeof value === "boolean") return <>{value ? "✓" : "✗"}</>;
+  if (Array.isArray(value)) return <>{value.join(", ")}</>;
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}(T.*)?$/.test(value)) return <>{formatDate(value, value.length > 10)}</>;
+  return isEmpty(value) ? null : <>{String(value)}</>;
+}
+
+/** A linked integration record: its name, its status, and a link to it in the service. */
+export function RecordView({ field, value }: ViewProps) {
+  const meta = useMeta();
+  if (!value || typeof value !== "object") return null;
+  const rec = value as RecordValue;
+  const entity = entityOf(meta.data, field.config.provider, field.config.entity);
+  // The status is a colored stripe (and the tooltip): names matter more in a narrow cell, and lookups can show it in full.
+  return (
+    <span className={cx("chip record", rec.status && "has-status", rec.missing && "missing")} style={rec.status ? colorStyle(statusColor(entity, rec.status)) : undefined}
+      title={rec.missing ? "No longer found in the service" : rec.status ? `${rec.name} · ${rec.status}` : rec.name}>
+      <span className="truncate">{rec.name}</span>
+      {rec.url && (
+        <a className="record-open" href={rec.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} aria-label={`Open ${rec.name}`}>
+          <ExternalLinkIcon />
+        </a>
+      )}
+    </span>
+  );
+}
+
+/** A field of the linked record, shown by its kind (`config.value_type`). */
+export function RecordFieldView({ field, value }: ViewProps) {
+  const ctx = useBoardCtx();
+  const meta = useMeta();
+  if (isEmpty(value)) return null;
+  switch (field.config.value_type) {
+    case "money":
+    case "number":
+      return typeof value === "number" ? <span className="num">{formatNumber(value, numberFormatFor(field))}</span> : <>{String(value)}</>;
+    case "bytes":
+      return typeof value === "number" ? <span className="num" title={`${value.toLocaleString()} bytes`}>{formatBytes(value)}</span> : <>{String(value)}</>;
+    case "date":
+      return <>{formatDate(String(value))}</>;
+    case "bool":
+      return value ? <span style={{ color: "var(--accent)", fontWeight: 800 }}>✓</span> : null;
+    case "email":
+      return <EmailView field={field} value={value} />;
+    case "url":
+      return <UrlView field={field} value={value} />;
+    case "status": {
+      const listed = (field.config.statuses ?? []) as { label: string; color: string }[];
+      const source = findField(ctx, field.config.record_field_id);
+      const color = listed.find((s) => s.label === String(value))?.color ?? statusColor(entityOf(meta.data, source?.config.provider, source?.config.entity), String(value));
+      return <Pill color={color}>{String(value)}</Pill>;
+    }
+    default:
+      return <>{String(value)}</>;
+  }
+}
+
+export function SystemDateView({ value }: ViewProps) {
+  return value ? <FittedDate value={value} className="num subtle" /> : null;
+}
+
+export function SystemUserView(p: ViewProps) {
+  return <PeopleView {...p} value={p.value ? [p.value] : []} />;
+}
+
+export function AutoNumberView({ value }: ViewProps) {
+  return <span className="num subtle">#{value}</span>;
+}
+
+const VIEWS: Record<string, (p: ViewProps) => ReactNode> = {
+  text: TextView,
+  long_text: LongTextView,
+  email: EmailView,
+  phone: PhoneView,
+  url: UrlView,
+  number: NumberView,
+  rating: RatingView,
+  time_tracking: TimeTrackingView,
+  checkbox: CheckboxView,
+  date: DateView,
+  single_select: SelectView,
+  multi_select: SelectView,
+  people: PeopleView,
+  file: FileView,
+  connection: ConnectionView,
+  reference: ReferenceView,
+  formula: FormulaView,
+  subitem_math: SubitemMathView,
+  record: RecordView,
+  record_field: RecordFieldView,
+  button: () => null,
+  created_at: SystemDateView,
+  updated_at: SystemDateView,
+  created_by: SystemUserView,
+  updated_by: SystemUserView,
+  auto_number: AutoNumberView,
+};
+
+export function viewFor(type: string): (p: ViewProps) => ReactNode {
+  return VIEWS[type] ?? TextView;
+}

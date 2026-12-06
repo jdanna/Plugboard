@@ -1,0 +1,29 @@
+{
+  "about": "Which filters apply, as OR-ed clauses of AND-ed filters (by field_id). backend filters.active_clauses and frontend activeFilters (board/Toolbar.tsx) must agree; tests/test_filter_clauses.py and src/board/filters.test.ts both read this.",
+  "cases": [
+    {"name": "none", "filters": [], "clauses": []},
+    {"name": "one", "filters": [{"field_id": "a", "op": "eq", "value": 1}], "clauses": [["a"]]},
+    {"name": "and binds tighter than or", "filters": [
+      {"field_id": "a", "op": "eq", "value": 1}, {"field_id": "b", "op": "eq", "value": 2, "join": "and"},
+      {"field_id": "c", "op": "eq", "value": 3, "join": "or"}], "clauses": [["a", "b"], ["c"]]},
+    {"name": "missing join is and", "filters": [{"field_id": "a", "op": "eq", "value": 1}, {"field_id": "b", "op": "eq", "value": 2}],
+      "clauses": [["a", "b"]]},
+    {"name": "a first filter's or is ignored", "filters": [{"field_id": "a", "op": "eq", "value": 1, "join": "or"},
+      {"field_id": "b", "op": "eq", "value": 2}], "clauses": [["a", "b"]]},
+    {"name": "empty string is half-built", "filters": [{"field_id": "a", "op": "eq", "value": ""}, {"field_id": "b", "op": "eq", "value": 2}],
+      "clauses": [["b"]]},
+    {"name": "null and missing values are half-built", "filters": [{"field_id": "a", "op": "eq", "value": null}, {"field_id": "b", "op": "eq"}],
+      "clauses": []},
+    {"name": "empty list is half-built", "filters": [{"field_id": "a", "op": "any_of", "value": []}], "clauses": []},
+    {"name": "zero and false are values", "filters": [{"field_id": "a", "op": "eq", "value": 0}, {"field_id": "b", "op": "eq", "value": false}],
+      "clauses": [["a", "b"]]},
+    {"name": "no-value operators apply without one", "filters": [{"field_id": "a", "op": "empty"}, {"field_id": "b", "op": "not_empty", "join": "or"}],
+      "clauses": [["a"], ["b"]]},
+    {"name": "a half-built or branch is dropped, not merged", "filters": [
+      {"field_id": "a", "op": "eq", "value": 1}, {"field_id": "b", "op": "eq", "value": "", "join": "or"},
+      {"field_id": "c", "op": "eq", "value": 3}], "clauses": [["a"], ["c"]]},
+    {"name": "a half-built first filter keeps its clause", "filters": [
+      {"field_id": "a", "op": "eq", "value": ""}, {"field_id": "b", "op": "eq", "value": 2},
+      {"field_id": "c", "op": "eq", "value": 3, "join": "or"}], "clauses": [["b"], ["c"]]}
+  ]
+}

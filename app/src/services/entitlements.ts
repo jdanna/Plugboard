@@ -1,0 +1,149 @@
+/** Limits and the lifecycle status, as an entitlements record and a lifecycle record in `_meta` set them. Without a
+ *  record (a self-hosted server, development, or before the platform's first push) nothing is limited and the status is
+ *  "active". The hosted service writes the records (src/saas/platform.ts) and words the messages (src/edition.ts). */
+import type { Ctx } from "../ctx";
+import type { Db } from "../db/sql";
+import { edition } from "../edition";
+import { ServiceError } from "./errors";
+
+export type LifecycleStatus = "provisioning" | "trialing" | "active" | "past_due" | "suspended" | "cancelled" | "deleted";
+
+export interface Lifecycle {
+  status: LifecycleStatus;
+  deadline: string | null;
+  reason: string;
+  updated_at: string;
+}
+
+export interface Entitlements {
+  plan: string;
+  seats: number;
+  storage_bytes: number;
+  automation_runs_per_month: number;
+  api_requests_per_minute: number;
+  features: Record<string, boolean>;
+  flags: Record<string, unknown>;
+  updated_at: string;
+}
+
+// ── lifecycle ──
+export function lifecycle(db: Db): Lifecycle {
+  return db.meta<Lifecycle>("lifecycle") ?? { status: "active", deadline: null, reason: "", updated_at: "" };
+}
+
+export function lifecycleStatus(ctx: Pick<Ctx, "db">): LifecycleStatus {
+  return lifecycle(ctx.db).status;
+}
+
+/** Job kinds that do not run while the customer is suspended or cancelled (they stay pending until it is active again). */
+export const PAUSED_JOB_KINDS = new Set(["run_automations", "run_schedule", "fan_out_webhooks", "deliver_webhook", "integration_sync"]);
+
+export function jobsPaused(db: Db): boolean {
+  const s = lifecycle(db).status;
+  return s === "suspended" || s === "cancelled";
+}
+
+// ── entitlements ──
+/** No record yet (a dev tenant, or before the platform's first push): no limits. */
+export function entitlements(db: Db): Entitlements | null {
+  return db.meta<Entitlements>("entitlements") ?? null;
+}
+
+/** Whether a feature is on (true when there is no record, or the record does not name the feature). */
+export function featureOn(ctx: Pick<Ctx, "db">, feature: string): boolean {
+  const e = entitlements(ctx.db);
+  return !e || e.features?.[feature] !== false;
+}
+
+// ── counts ──
+/** Active members: people in at least one workspace whose account is not deactivated. */
+export function seatCount(db: Db): number {
+  return Number(db.value(`SELECT count(DISTINCT m.user_id) FROM workspace_member m LEFT JOIN user_setting us ON us.user_id = m.user_id
+    WHERE us.deactivated_at IS NULL`) ?? 0);
+}
+
+export function storageBytes(db: Db): number {
+  return Number(db.value("SELECT coalesce(sum(size), 0) FROM stored_file") ?? 0);
+}
+
+// ── plan limits (entitlements), checked where each is used ──
+/** Whether `userId` already holds a seat (active member of some workspace). */
+function holdsSeat(db: Db, userId: string): boolean {
+  return Boolean(db.value(`SELECT 1 FROM workspace_member m LEFT JOIN user_setting us ON us.user_id = m.user_id
+    WHERE m.user_id = ? AND us.deactivated_at IS NULL LIMIT 1`, userId));
+}
+
+/** Refuse a change that gives `userId` a seat when every seat is taken (adding them to a workspace, reactivating them). */
+export function checkSeat(ctx: Pick<Ctx, "db">, userId: string): void {
+  const e = entitlements(ctx.db);
+  if (!e || holdsSeat(ctx.db, userId)) return;
+  if (seatCount(ctx.db) + 1 > e.seats) {
+    throw new LimitReached(edition.limitText.seats(e.seats), "seats");
+  }
+}
+
+/** Refuse an upload that would take the customer's files past the plan's storage. */
+export function checkStorage(ctx: Pick<Ctx, "db">, addBytes: number): void {
+  const e = entitlements(ctx.db);
+  if (!e || !e.storage_bytes) return;
+  if (storageBytes(ctx.db) + addBytes > e.storage_bytes) {
+    const gb = (e.storage_bytes / 1024 ** 3).toFixed(e.storage_bytes >= 10 * 1024 ** 3 ? 0 : 1);
+    throw new LimitReached(edition.limitText.storage(gb), "storage");
+  }
+}
+
+// ── automation runs ──
+const RUNS = "usage:runs:";
+const thisMonth = () => new Date().toISOString().slice(0, 7);
+
+/** Runs this UTC month that were not skipped. A counter in `_meta`, so a check reads one row: the first read of a month
+ *  counts the month's runs once (and drops older counters). Deleted runs (retention) still count. */
+export function automationRunsUsed(db: Db): number {
+  const key = RUNS + thisMonth();
+  const n = db.meta<number>(key);
+  if (typeof n === "number") return n;
+  const counted = Number(db.value("SELECT count(*) FROM automation_run WHERE started_at >= ? AND status != 'skipped'", `${thisMonth()}-01`) ?? 0);
+  db.run("DELETE FROM _meta WHERE key LIKE ? AND key != ?", `${RUNS}%`, key);
+  db.setMeta(key, counted);
+  return counted;
+}
+
+/** Count one run that was not skipped. */
+export function countAutomationRun(db: Db): void {
+  db.setMeta(RUNS + thisMonth(), automationRunsUsed(db) + 1);
+}
+
+export interface AutomationRunUsage {
+  used: number;
+  /** null: no limit. */
+  limit: number | null;
+  /** The start of the next UTC month, when the count starts again. */
+  resets_at: string;
+}
+
+export function automationRunUsage(db: Db): AutomationRunUsage {
+  const now = new Date();
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+  return { used: automationRunsUsed(db), limit: entitlements(db)?.automation_runs_per_month || null, resets_at: next };
+}
+
+/** Whether another automation run fits this month's allowance. */
+export function automationRunAllowed(ctx: Pick<Ctx, "db">): boolean {
+  const e = entitlements(ctx.db);
+  if (!e || !e.automation_runs_per_month) return true;
+  return automationRunsUsed(ctx.db) < e.automation_runs_per_month;
+}
+
+/** Refuse to set up something the plan doesn't include (`integrations`, `webhooks`, `gantt`, `files_view`, `gallery_view`,
+ *  `public_links`). */
+export function checkFeature(ctx: Pick<Ctx, "db">, feature: string, label: string): void {
+  if (!featureOn(ctx, feature)) throw new LimitReached(edition.limitText.feature(label), "feature");
+}
+
+/** A plan limit: 402 with `code` so the app can point owners at Billing. */
+export class LimitReached extends ServiceError {
+  status = 402;
+  constructor(message: string, readonly limit: string) {
+    super(message, { details: { limit } });
+  }
+}
