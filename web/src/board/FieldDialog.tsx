@@ -365,8 +365,9 @@ function RecordConfig({ board, config, set, editing, suggestName }: {
     return <p className="hint">No service is connected yet: a workspace admin connects one in Settings → Integrations.</p>;
   }
   return (
-    <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
-      <FormField label="Connection" hint={editing ? "What a record column links can't change." : undefined}>
+    <>
+    <div className="row" style={{ gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
+      <FormField label="Connection">
         <Select value={config.connection_id} disabled={editing} style={{ width: 260 }} placeholder="Choose a connection"
           onChange={(v) => set({ connection_id: v, provider: usable.find((c) => c.id === v)?.provider, entity: undefined })}
           options={usable.map((c) => ({ value: c.id, label: `${providerOf(meta.data, c.provider)?.label ?? c.provider} · ${c.account_name ?? c.name}` }))} />
@@ -377,6 +378,9 @@ function RecordConfig({ board, config, set, editing, suggestName }: {
           options={(provider?.entities ?? []).filter((e) => e.searchable).map((e) => ({ value: e.key, label: e.label }))} />
       </FormField>
     </div>
+    {/* Under both dropdowns: a hint inside one field made that field taller and pushed the other out of line. */}
+    {editing && <p className="hint" style={{ margin: "6px 0 0" }}>The connection and the kind of record can't change after the column is made.</p>}
+    </>
   );
 }
 
