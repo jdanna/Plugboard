@@ -10,6 +10,9 @@ export interface PlanLimits {
   workspaces: Used;
   storage_bytes: Used;
   automation_runs: Used;
+  /** Requests that API keys made this month, all keys together. */
+  api_requests: Used;
+  /** For each API key. */
   api_requests_per_minute: number | null;
   /** The longest time the trash and deleted files are kept. Null: no maximum. */
   retention_days: number | null;

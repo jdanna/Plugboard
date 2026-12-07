@@ -48,6 +48,8 @@ export interface Edition {
     storage: (gb: string) => string;
     feature: (label: string) => string;
     workspaces: (n: number) => string;
+    /** `resets`: the day the count starts again, as text. */
+    apiRequests: (n: number, resets: string) => string;
   };
 }
 
@@ -59,5 +61,6 @@ export const edition: Edition = {
     storage: (gb) => `This server holds ${gb} GB of files, and this upload doesn't fit. Delete files first.`,
     feature: (label) => `${label} isn't turned on for this server.`,
     workspaces: (n) => `This server allows ${n} workspace${n === 1 ? "" : "s"}.`,
+    apiRequests: (n, resets) => `This server allows ${n.toLocaleString("en-US")} API requests a month, and all are used. The count starts again on ${resets}.`,
   },
 };

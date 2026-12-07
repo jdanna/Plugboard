@@ -33,7 +33,10 @@ export interface Entitlements {
   seats: number;
   storage_bytes: number;
   automation_runs_per_month: number;
+  /** Requests a minute for each API key. */
   api_requests_per_minute: number;
+  /** Requests that API keys make in a UTC month, all keys together. Absent or 0: no limit. */
+  api_requests_per_month?: number;
   /** The most workspaces. Absent or 0: no limit. */
   workspaces?: number;
   /** The longest time, in days, that the trash and deleted files are kept (services/instance.ts
@@ -183,6 +186,35 @@ export function automationRunAllowed(ctx: Pick<Ctx, "db">): boolean {
   const e = entitlements(ctx.db);
   if (!e || !e.automation_runs_per_month) return true;
   return automationRunsUsed(ctx.db) < e.automation_runs_per_month;
+}
+
+// ── API requests ──
+/** The `_meta` counters of requests that API keys made: one key a UTC day (`usage:api:<YYYY-MM-DD>`, src/saas/platform.ts
+ *  `countApiRequest`). The month's number is the sum of its days, so a request writes one row only. */
+export const API_USAGE = "usage:api:";
+
+/** Requests that API keys made this UTC month. */
+export function apiRequestsUsed(db: Db): number {
+  const from = API_USAGE + thisMonth();
+  return Number(db.value("SELECT coalesce(sum(CAST(value AS INTEGER)), 0) FROM _meta WHERE key >= ? AND key < ?", `${from}-`, `${from}.`) ?? 0);
+}
+
+/** This month's API requests with the plan's allowance (null: no limit) and the start of the next UTC month. */
+export function apiRequestUsage(db: Db): AutomationRunUsage {
+  const now = new Date();
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+  return { used: apiRequestsUsed(db), limit: entitlements(db)?.api_requests_per_month || null, resets_at: next };
+}
+
+/** Refuse a request of an API key when the month's allowance is used up. Browser sessions do not count. */
+export function checkApiRequests(ctx: Pick<Ctx, "db">): void {
+  const limit = entitlements(ctx.db)?.api_requests_per_month;
+  if (!limit) return;
+  if (apiRequestsUsed(ctx.db) >= limit) {
+    const u = apiRequestUsage(ctx.db);
+    const resets = new Date(u.resets_at).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
+    throw new LimitReached(edition.limitText.apiRequests(limit, resets), "api_requests");
+  }
 }
 
 /** Refuse to set up something the plan doesn't include (`integrations`, `integration_<provider>`, `webhooks`,
