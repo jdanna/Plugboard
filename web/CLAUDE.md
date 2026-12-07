@@ -54,7 +54,7 @@ src/views/             view-type registry, Kanban, CalendarView (`config.calenda
                        toolbar. On phones
                        (lib/media.ts `PHONE`) the table view is board/MobileTable.tsx: a tree of item nodes (SubitemTree's
                        ItemNode), subitems opening inside, so nothing scrolls sideways
-components/File*.tsx   FileThumb (the server's preview; 202 means it's still being drawn, 404 that there's none), FileViewer (whole window;
+components/File*.tsx   FileThumb (the server's preview; 202 means it's still being drawn, 204 that this browser draws the tile: lib/pdfPreview.ts, lib/picturePreview.ts; 404 that there's none), FileViewer (whole window;
                        lazy) and PdfView (lazy). Any link to a file opens the viewer through lib/files.ts `openFile` (mounted by AppShell and
                        PublicPage); a files view mounts its own, with the open file in the address (`?file=`, `?fileview=` the view). Addresses come
                        from lib/files.ts (`fileHref`, `useFileUrl`, with the row as a hint): they go through a public link, whose unlock grant

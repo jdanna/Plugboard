@@ -12,7 +12,6 @@ const RETENTION: { kind: string; label: string; unit?: string; hint?: string }[]
   { kind: "automation_runs", label: "Automation runs", unit: "per automation" },
   { kind: "webhook_deliveries", label: "Webhook deliveries", unit: "per webhook" },
   { kind: "failed_jobs", label: "Failed background jobs", unit: "in total" },
-  { kind: "finished_jobs", label: "Finished background jobs", unit: "in total" },
   { kind: "orphaned_files", label: "Unattached files", hint: "Deleted once no row has held them for this many days." },
   { kind: "trash", label: "Trash", hint: "Deleted rows, boards, notebooks and panes are removed for good after this many days." },
   { kind: "audit_events", label: "Audit log", hint: "Events older than this many days are removed." },

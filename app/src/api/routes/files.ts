@@ -14,7 +14,7 @@ import { RowService } from "../../services/rows";
 import { Uuid } from "../../services/layouts";
 import { isUuid } from "../../services/refs";
 import type { Ctx } from "../../ctx";
-import { saveBrowserPreview } from "../../previews"; // also registers the job that draws preview pictures
+import { DIRECT_TILE_MAX, saveBrowserPreview } from "../../previews"; // also registers the job that draws preview pictures
 import type { HonoEnv } from "../app";
 import { actorOf } from "../deps";
 import { RequestInvalid, query, uuidParam } from "../validate";
@@ -91,6 +91,8 @@ const RawQuery = z.object({
   workspace_id: Uuid.nullable().optional(),
   field_id: Uuid.nullable().optional(),
   row_id: Uuid.nullable().optional(),
+  /** "client": the sender draws the picture's tile and sends it (`PUT /files/{file_id}/preview`). */
+  tile: z.enum(["client"]).nullable().optional(),
 });
 
 /** Upload a file as the request body (no form). The body goes to R2 as a stream, so the file is never whole in memory:
@@ -154,7 +156,7 @@ async function rawUpload(c: Context<HonoEnv>): Promise<Response> {
   // A plain "application/octet-stream" says nothing: the name then gives the type.
   const sent = (c.req.header("content-type") ?? "").trim().slice(0, 255);
   const type = sent && sent.toLowerCase() !== "application/octet-stream" ? sent : null;
-  const stored = await storeStream(ctx, act, workspaceId, { name: q.name, type, size: length, body: c.req.raw.body });
+  const stored = await storeStream(ctx, act, workspaceId, { name: q.name, type, size: length, body: c.req.raw.body, browserTile: q.tile === "client" });
   if (rowId !== null && field) {
     const column = field;
     ctx.db.tx(() => {
@@ -196,8 +198,9 @@ router.get("/files/:file_id/preview", async (c) => {
   return servePreview(ctx, f, q.size);
 });
 
-/** The browser's drawing of a PDF's first page (PNG, JPEG or WebP, up to 8 MB), for a file whose preview waits for one
- *  (the preview answered 204). Members only. 204 stored · 409 no longer waiting · 413 too large · 422 not a picture. */
+/** The tile a browser drew of a file whose preview waits for one (the preview answered 204): a PDF's first page, or a
+ *  picture. PNG, JPEG or WebP. A tile up to 1 MB is stored as it is; a larger drawing (up to 8 MB) is resized, where the
+ *  server can. Members only. 204 stored · 409 no longer waiting · 413 too large · 422 not a picture. */
 const BROWSER_PREVIEW_MAX = 8 * 2 ** 20;
 router.put("/files/:file_id/preview", async (c) => {
   const ctx = c.get("ctx");
@@ -210,11 +213,13 @@ router.put("/files/:file_id/preview", async (c) => {
   const length = declaredLength(c.req.header("content-length"));
   if (length === null || length === 0) throw new Invalid("Send the picture's length");
   if (length > BROWSER_PREVIEW_MAX) return c.json({ detail: "That picture is too large" }, 413);
-  // The body is not read into memory here: it goes to the Images binding as a stream. Its length is the declared one
-  // (the runtime ends a body at its Content-Length), which was checked above.
+  // A tile is small: it is read here and stored as it is. A larger drawing is not read into memory: it goes to the
+  // Images binding as a stream. The length is the declared one (the runtime ends a body at its Content-Length).
   const stream = c.req.raw.body;
   if (!stream) throw new Invalid("Send a PNG, JPEG or WebP picture");
-  if (!(await saveBrowserPreview(ctx, f, stream))) throw new Conflict("This file's preview isn't waiting for a drawing");
+  const body = length <= DIRECT_TILE_MAX ? await c.req.arrayBuffer() : stream;
+  const fresh = ctx.db.get<StoredFile>("stored_file", f.id); // the body was awaited: the file may have changed
+  if (!fresh || !(await saveBrowserPreview(ctx, fresh, body))) throw new Conflict("This file's preview isn't waiting for a drawing");
   return c.body(null, 204);
 });
 

@@ -4,14 +4,17 @@
  *  drawn again.
  *
  *  The original drew them in a process of its own with Pillow and pdfium. A Worker has neither, so:
- *  - pictures are resized by the Cloudflare Images binding (`IMAGES`, wrangler.jsonc), when the Worker has one;
+ *  - a small picture that browsers show is its own preview ("original": services/files.ts `showsAsItIs`), and nothing
+ *    is drawn or stored for it;
+ *  - a larger one uploaded in the web app: that browser draws the tile from the file it holds and sends it ("client");
+ *  - other pictures are resized by the Cloudflare Images binding (`IMAGES`, wrangler.jsonc), when the Worker has one
+ *    (each call is billed, so the cases above come first); without it a browser draws those it can show;
  *  - Office and OpenDocument files: the picture they carry of themselves (`THUMBS`, read from the zip here), resized
  *    the same way;
  *  - PDFs: a Worker can't render one, so the first browser that shows the file draws page 1 with pdf.js and sends it
- *    (`preview` = "client" until then; the preview route answers 204, and PUT stores what the browser drew, resized
- *    here: `saveBrowserPreview`);
- *  - without the binding nothing is drawn, and every file gets "none" rather than waiting forever (202). A file marked
- *    "none" for want of the binding is drawn when its preview is next asked for (services/files.ts `servePreview`). */
+ *    (`preview` = "client" until then; the preview route answers 204, and PUT stores what the browser drew:
+ *    `saveBrowserPreview`);
+ *  - any other file gets "none" rather than waiting forever (202). */
 import type { Ctx } from "../ctx";
 import { ids } from "../db/sql";
 import { registerJob } from "../jobs";
@@ -19,7 +22,7 @@ import type { StoredFile } from "../models";
 import { Invalid } from "../services/errors";
 import { enqueue } from "../services/events";
 import { extension, fileKind } from "../services/fileKinds";
-import { PREVIEW_JOB, PREVIEW_SIZES, objectKey, previewKey } from "../services/files";
+import { PREVIEW_JOB, PREVIEW_SIZES, SHOWN_PICTURES, browserDrawsPicture, objectKey, previewKey, showsAsItIs } from "../services/files";
 
 export const JOB = PREVIEW_JOB;
 export const BATCH = 24; // files per pass
@@ -28,7 +31,7 @@ export const TILE = 640, LARGE = 2000;
 export const MAX_SOURCE = 20 * 2 ** 20;
 export const OFFICE = new Set(["docx", "xlsx", "xlsm", "pptx", "odt", "ods", "odp", "pages", "numbers", "key"]);
 /** Pictures browsers show themselves; the others get a large preview to look at. */
-export const SHOWN = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico"]);
+export const SHOWN = new Set(Object.keys(SHOWN_PICTURES));
 /** What the Images binding reads. */
 export const RESIZABLE = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "heif", "tif", "tiff"]);
 const RESIZABLE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/heic", "image/heif", "image/tiff"]);
@@ -69,21 +72,45 @@ export function browserDrawn(f: Pick<StoredFile, "filename" | "content_type" | "
   return (extension(f.filename) === "pdf" || f.content_type === "application/pdf") && !f.remote && f.size <= BROWSER_PDF_MAX;
 }
 
-/** Store the first page a browser drew of a PDF waiting for one ("client"): resized to a tile, as the original drew it.
- *  False when the file no longer waits (another browser was first). Throws Invalid when the body isn't a picture. */
-export async function saveBrowserPreview(ctx: Ctx, f: StoredFile, body: ReadableStream): Promise<boolean> {
-  const images = (ctx.env as unknown as { IMAGES?: Images }).IMAGES;
-  if (!images || f.preview !== "client") return false;
+/** The largest tile of a browser that is stored as it came. A larger drawing (an older web app sent 1280px ones) is
+ *  resized by the Images binding, when there is one. */
+export const DIRECT_TILE_MAX = 1024 * 1024;
+
+/** The picture type that the first bytes say: the stored tile goes out with it, so the sender's word is not enough. */
+export function pictureType(b: Uint8Array): "image/png" | "image/jpeg" | "image/webp" | null {
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return "image/png";
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return "image/webp";
+  return null;
+}
+
+/** Store the tile a browser drew of a file waiting for one ("client"): a PDF's first page, or a picture.
+ *  - Bytes (a drawing up to DIRECT_TILE_MAX): stored as they came, after a check of the picture type. No Images call.
+ *  - A stream (a larger drawing): resized to a tile by the Images binding. False without the binding.
+ *  False also when the file no longer waits (another browser was first). Throws Invalid when the body isn't a picture. */
+export async function saveBrowserPreview(ctx: Ctx, f: StoredFile, body: ReadableStream | ArrayBuffer): Promise<boolean> {
+  if (f.preview !== "client") return false;
   let data: ArrayBuffer;
-  try {
-    const out = await images.input(body).transform({ width: TILE, height: TILE, fit: "scale-down" }).output({ format: "image/webp", quality: 80 });
-    data = await out.response().arrayBuffer();
-  } catch {
-    throw new Invalid("That isn't a picture");
+  let type: string;
+  if (body instanceof ArrayBuffer) {
+    const found = body.byteLength <= DIRECT_TILE_MAX ? pictureType(new Uint8Array(body)) : null;
+    if (!found) throw new Invalid("That isn't a picture");
+    data = body;
+    type = found;
+  } else {
+    const images = (ctx.env as unknown as { IMAGES?: Images }).IMAGES;
+    if (!images) return false;
+    try {
+      const out = await images.input(body).transform({ width: TILE, height: TILE, fit: "scale-down" }).output({ format: "image/webp", quality: 80 });
+      data = await out.response().arrayBuffer();
+    } catch {
+      throw new Invalid("That isn't a picture");
+    }
+    if (!data.byteLength) throw new Invalid("That isn't a picture");
+    type = "image/webp";
   }
-  if (!data.byteLength) throw new Invalid("That isn't a picture");
   const key = objectKey(ctx, previewKey(f.storage_key, "tile"));
-  await ctx.env.FILES.put(key, data, { httpMetadata: { contentType: "image/webp" } });
+  await ctx.env.FILES.put(key, data, { httpMetadata: { contentType: type } });
   const saved = ctx.db.run("UPDATE stored_file SET preview = 'ready' WHERE id = ? AND preview = 'client'", f.id);
   if (!saved && !ctx.db.value("SELECT 1 FROM stored_file WHERE id = ? AND preview = 'ready'", f.id)) await ctx.env.FILES.delete(key);
   return Boolean(saved);
@@ -200,10 +227,15 @@ export async function drawPending(ctx: Ctx): Promise<number> {
   // Anything "making" now was left by a run that died over it: it isn't tried again.
   ctx.db.run("UPDATE stored_file SET preview = 'failed' WHERE preview = 'making'");
   const images = (ctx.env as unknown as { IMAGES?: Images }).IMAGES;
-  const todo = images ? files.filter(resizable) : [];
-  const forBrowser = images ? files.filter(browserDrawn) : [];
+  // In this order: what needs no drawing, what the binding draws, what a browser draws. A browser stores its tile
+  // without the binding, so PDFs wait for one on every server; pictures do only where there is no binding (a browser
+  // must download the whole picture to draw it).
+  const own = files.filter(showsAsItIs);
+  const todo = images ? files.filter((f) => !own.includes(f) && resizable(f)) : [];
+  const forBrowser = files.filter((f) => !own.includes(f) && !todo.includes(f) && (browserDrawn(f) || browserDrawsPicture(f)));
+  mark(ctx, own.map((f) => f.id), "original");
   mark(ctx, forBrowser.map((f) => f.id), "client");
-  mark(ctx, files.filter((f) => !todo.includes(f) && !forBrowser.includes(f)).map((f) => f.id), "none");
+  mark(ctx, files.filter((f) => !own.includes(f) && !todo.includes(f) && !forBrowser.includes(f)).map((f) => f.id), "none");
   for (const f of todo) {
     mark(ctx, [f.id], "making");
     await draw(images!, ctx, f);

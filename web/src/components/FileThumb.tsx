@@ -4,6 +4,7 @@ import { MdiIcon } from "../fields/icons";
 import { fetchBytes } from "../lib/api";
 import { fileExt, fileKind, hasPreview, isPdf, isVector, kindDef } from "../lib/fileKinds";
 import { drawPdfPreview } from "../lib/pdfPreview";
+import { drawPicturePreview } from "../lib/picturePreview";
 import { refPath, useFileUrl } from "../lib/files";
 import type { FileRef } from "../lib/types";
 import { colorStyle, cx, type ColorName } from "../lib/util";
@@ -48,8 +49,9 @@ export function FileThumb({ file, rowId, fit, fallback = <FileTypeTile file={fil
     if (!waiting) return;
     let gone = false, timer = 0;
     fetchBytes(base, { cache: "no-store" }).then((r) => r.status, () => 404).then(async (status) => {
-      // 204: a PDF waiting for a browser to draw its first page (lib/pdfPreview.ts). Drawn, it shows at the next try.
-      if (status === 204 && isPdf(file) && tries < RETRY_MS.length && (await drawPdfPreview(file, rowId))) {
+      // 204: a PDF or a picture waiting for a browser to draw its tile (lib/pdfPreview.ts, lib/picturePreview.ts). Drawn,
+      // it shows at the next try.
+      if (status === 204 && tries < RETRY_MS.length && (await (isPdf(file) ? drawPdfPreview(file, rowId) : drawPicturePreview(file, rowId)))) {
         if (!gone) { setWaiting(false); setTries(tries + 1); }
         return;
       }

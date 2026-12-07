@@ -114,6 +114,8 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 ### Jobs and alarms
 
 - Queue a job with `enqueue(ctx, kind, payload)` (`services/events.ts`). Register its handler with `registerJob`.
+- A job that is done leaves no row: `execute` deletes it (a kept row costs billed row writes). A failed job stays.
+  Do not read a job's row after its run to learn the result.
 - Register periodic work with `registerPass` in the module that owns it, and import that module in `tenant.ts`.
 - Do not poll. A pass that runs more often than hourly must give `due`.
 - An automation run is not one transaction. Each step is its own `ctx.db.tx`. A step that uses the network sets

@@ -239,7 +239,7 @@ describe("the monday.com import", () => {
     // The end: no working state, so no key, sealed or not.
     expect(workKeys()).toBe(0);
     expect(count("SELECT COUNT(*) FROM _meta WHERE value LIKE '%g1.%'")).toBe(0);
-    expect(importJob().status).toBe("done");
+    expect(count("SELECT COUNT(*) FROM job WHERE kind = 'monday_import'")).toBe(0); // done: the job leaves no row
   });
 
   it("continues where it was after an error of a slice and after a stop of the Worker", async () => {

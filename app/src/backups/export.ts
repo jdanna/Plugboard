@@ -14,11 +14,14 @@
  *    files/<workspace id>/<file id>/<name>       the files themselves (when asked for)
  *  Beside the tar, `<name>.tar.index.json` holds the manifest and where each entry is, so a restore reads one board with a
  *  range request (src/backups/archive.ts). Version 1 had no index, no `storage_key` in files.json and no link ids.
+ *  Version 3 (the hosted nightly export, `compress`) holds each JSON entry but the manifest as a gzip file of its own
+ *  (`….json.gz`), so one entry can still be read by range.
  *  Left out on purpose: password hashes, sessions, API keys, webhook secrets and integration credentials.
  *
  *  The tar goes to R2 as a multipart upload, a part at a time, so neither the export nor any file is held in memory whole.
  *  Rows are read a board at a time between awaits: the export is not one snapshot, as edits made while it runs may or may
  *  not be in it. */
+import { createHash } from "node:crypto";
 import { DUMP_INFO, dumpTables } from "./tables";
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
@@ -32,7 +35,21 @@ import { r2Key } from "../storage";
 
 export const EXPORTS = "exports/";
 export const FORMAT = "plugboard-export";
-export const FORMAT_VERSION = 2;
+/** The newest version this code reads. Version 3 has JSON entries that are gzip files (`<path>.json.gz`): only an export
+ *  written with `compress` is one. Any other export is still version 2, so an older server reads it. */
+export const FORMAT_VERSION = 3;
+export const PLAIN_VERSION = 2;
+/** What a compressed entry's path ends with. A reader gives the entry under its path without it (src/backups/archive.ts). */
+export const GZ = ".gz";
+
+/** Gzip, as the platform's streams do it (Workers and Node have both classes). */
+export async function gzip(data: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+}
+
+export async function gunzip(data: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+}
 /** The index of an archive is the object at its key plus this. */
 export const INDEX_SUFFIX = ".index.json";
 /** R2 multipart parts are all one size, the last aside, and at least 5 MiB. */
@@ -162,6 +179,12 @@ export interface ExportOptions {
   /** Only these boards (and their subitems boards), with their workspaces' records and file lists: the copy kept before
    *  a board is restored in place. The manifest says `partial`. */
   boards?: string[];
+  /** Write each JSON entry (the manifest aside) as a gzip file of its own: format version 3. For exports that this
+   *  service keeps and reads itself (the nightly export), not for a file that a person downloads. */
+  compress?: boolean;
+  /** The `fingerprint` of the last export. When this export has the same one, nothing is kept and the result says
+   *  `skipped`: the last export already holds this content. */
+  unlessFingerprint?: string | null;
   /** Also every table as rows (`db/`, src/backups/tables.ts): what a restore of the whole server loads. It holds
    *  password hashes and sealed credentials. Only a self-hosted server's snapshot sets it. */
   tables?: boolean;
@@ -177,6 +200,11 @@ export interface ExportResult {
   filename: string;
   bytes: number;
   manifest: Record<string, unknown>;
+  /** A hash of every entry's path and content, the manifest aside (it holds the time). Two exports of the same data
+   *  have the same one. */
+  fingerprint: string;
+  /** True when `unlessFingerprint` matched: no object was kept, and `key` names nothing. */
+  skipped?: boolean;
 }
 
 function boardExport(ctx: Ctx, board: Board): Record<string, unknown> {
@@ -228,6 +256,14 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
   const only = opts.boards ? new Set(opts.boards) : null;
   const upload = await ctx.env.FILES.createMultipartUpload(r2Key(ctx, key), { httpMetadata: { contentType: "application/x-tar" } });
   const tar = new TarUpload(upload);
+  const hash = createHash("sha256");
+  /** One JSON entry: counted in the fingerprint, and written plain or as a gzip file. */
+  const json = async (path: string, value: unknown): Promise<void> => {
+    const data = utf8.encode(JSON.stringify(value));
+    hash.update(`${path}\0${data.length}\0`).update(data);
+    if (opts.compress) await tar.addBytes(path + GZ, await gzip(data), mtime);
+    else await tar.addBytes(path, data, mtime);
+  };
   try {
     let workspaces = ctx.db.all<Workspace>("workspace", "SELECT * FROM workspace ORDER BY created_at");
     if (only) {
@@ -244,7 +280,7 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
       for (const [path, data] of dump.chunks) await tar.addBytes(path, data, mtime);
       database = { schema_version: dump.info.schema_version, rows: dump.info.tables.reduce((n, t) => n + t.rows, 0) };
     }
-    await tar.addJson("users.json", ctx.db.raw('SELECT id, name, email, image, createdAt AS created_at FROM "user" ORDER BY createdAt'), mtime);
+    await json("users.json", ctx.db.raw('SELECT id, name, email, image, createdAt AS created_at FROM "user" ORDER BY createdAt'));
     for (const ws of workspaces) {
       say(`Writing ${ws.name}`);
       const base = `workspaces/${ws.id}`;
@@ -262,17 +298,17 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
         items += rows.length;
         listed.push({ id: board.id, name: board.name, kind: board.kind, parent_board_id: board.parent_board_id, folder_id: board.folder_id,
           visibility: board.visibility, created_by: board.created_by, deleted_at: board.deleted_at, items: rows.filter((r) => r.deleted_at === null).length });
-        await tar.addJson(`${base}/boards/${board.id}.json`, data, mtime);
+        await json(`${base}/boards/${board.id}.json`, data);
       }
-      await tar.addJson(`${base}/workspace.json`, {
+      await json(`${base}/workspace.json`, {
         workspace: ws, members, access,
         folders: ctx.db.all("board_folder", "SELECT * FROM board_folder WHERE workspace_id = ? ORDER BY position", ws.id),
         boards: listed,
-      }, mtime);
+      });
       const notebooks = only ? [] : ctx.db.all<Notebook>("notebook", "SELECT * FROM notebook WHERE workspace_id = ? ORDER BY position", ws.id);
-      for (const nb of notebooks) await tar.addJson(`${base}/notebooks/${nb.id}.json`, nb, mtime);
+      for (const nb of notebooks) await json(`${base}/notebooks/${nb.id}.json`, nb);
       const panes = only ? [] : ctx.db.all<Pane>("pane", "SELECT * FROM pane WHERE workspace_id = ? ORDER BY position", ws.id);
-      for (const p of panes) await tar.addJson(`${base}/panes/${p.id}.json`, p, mtime);
+      for (const p of panes) await json(`${base}/panes/${p.id}.json`, p);
       const files = ctx.db.all<StoredFile>("stored_file", "SELECT * FROM stored_file WHERE workspace_id = ? ORDER BY created_at", ws.id);
       const paths = new Map(files.map((f) => [f.id, `files/${ws.id}/${f.id}/${tarName(f.filename)}`]));
       const missing: string[] = [];
@@ -289,25 +325,32 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
           await tar.addStream(paths.get(f.id)!, obj.size, obj.body, mtime);
         }
       }
-      await tar.addJson(`${base}/files.json`, files.map((f) => ({
+      await json(`${base}/files.json`, files.map((f) => ({
         id: f.id, name: f.filename, content_type: f.content_type, size: f.size, uploaded_by: f.uploaded_by, created_at: f.created_at,
         storage_key: f.storage_key,
         stored_in: f.remote ? String(f.remote.provider || "") : null,
         path: includeFiles && !f.remote && !missing.includes(f.id) ? paths.get(f.id) : null,
-      })), mtime);
+      })));
       summary.push({ id: ws.id, name: ws.name, boards: boards.filter((b) => b.kind === "board").length, items, notebooks: notebooks.length,
         panes: panes.length, members: members.length, files: files.length, file_bytes: files.reduce((n, f) => n + (f.remote ? 0 : f.size), 0) });
     }
-    const manifest = { format: FORMAT, version: FORMAT_VERSION, tenant: { id: ctx.tenant.id, slug: ctx.tenant.slug, origin: ctx.tenant.origin },
-      created_at: at, include_files: includeFiles, ...(only ? { partial: true } : {}), workspaces: summary,
+    const fingerprint = hash.digest("hex");
+    // The same content as the last export: keep nothing. Parts that went out already are dropped with the upload.
+    if (opts.unlessFingerprint && opts.unlessFingerprint === fingerprint) {
+      await upload.abort().catch(() => undefined);
+      return { key, objectKey: r2Key(ctx, key), folderKey, filename, bytes: 0, manifest: {}, fingerprint, skipped: true };
+    }
+    const version = opts.compress ? FORMAT_VERSION : PLAIN_VERSION;
+    const manifest = { format: FORMAT, version, tenant: { id: ctx.tenant.id, slug: ctx.tenant.slug, origin: ctx.tenant.origin },
+      created_at: at, include_files: includeFiles, ...(only ? { partial: true } : {}), ...(opts.compress ? { compressed: true } : {}), workspaces: summary,
       ...(database ? { database } : {}) };
     await tar.addJson("manifest.json", manifest, mtime);
     say("Finishing");
     await tar.finish();
     // The index goes last: an archive without one is still whole, and is read by its headers.
-    await ctx.env.FILES.put(r2Key(ctx, key + INDEX_SUFFIX), JSON.stringify({ format: FORMAT, version: FORMAT_VERSION, bytes: tar.bytes, manifest, entries: tar.entries }),
+    await ctx.env.FILES.put(r2Key(ctx, key + INDEX_SUFFIX), JSON.stringify({ format: FORMAT, version, bytes: tar.bytes, manifest, entries: tar.entries }),
       { httpMetadata: { contentType: "application/json" } });
-    return { key, objectKey: r2Key(ctx, key), folderKey, filename, bytes: tar.bytes, manifest };
+    return { key, objectKey: r2Key(ctx, key), folderKey, filename, bytes: tar.bytes, manifest, fingerprint };
   } catch (e) {
     await upload.abort().catch(() => undefined);
     throw e;

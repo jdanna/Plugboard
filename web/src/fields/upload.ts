@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useBoardCtx } from "../board/context";
 import { api } from "../lib/api";
+import { drawsOwnTile, sendPictureTile } from "../lib/picturePreview";
 import { useApiAction, useConnections } from "../lib/hooks";
 import { canWrite } from "../lib/integrations";
 import type { Field, Row } from "../lib/types";
@@ -53,7 +54,14 @@ export function useUpload() {
     await run(() => track(remote ? list.slice(0, 1) : list, (f, onProgress) => {
       // A file for Plugboard's own storage goes through the streamed route. A connected service (a record column, or a
       // Files column with `storage`) takes a form.
-      if (!remote && !field.config?.storage) return api.uploadFile(f, { row_id: row.id, field_id: field.id }, onProgress);
+      if (!remote && !field.config?.storage) {
+        // A picture too large to be its own preview: this browser draws its tile from the file and sends it.
+        const tile = drawsOwnTile(f);
+        return api.uploadFile<{ id: string }>(f, { row_id: row.id, field_id: field.id }, onProgress, { tile }).then((stored) => {
+          if (tile && stored?.id) void sendPictureTile(f, stored, row.id);
+          return stored;
+        });
+      }
       const form = new FormData();
       form.append("file", f);
       return api.upload(remote ? `/rows/${row.id}/records/${field.id}/upload` : `/rows/${row.id}/fields/${field.id}/files`, form, onProgress);

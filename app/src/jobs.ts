@@ -173,7 +173,7 @@ function text(e: unknown): string {
  *  - Any other job with an attempt left goes back to pending. The attempt stays counted (claiming counts it), so a job
  *    that kills its alarm can't loop forever.
  *  - A job with no attempt left fails. Its handler did not return, so its kind's `interrupted` hook runs.
- *  Then the `afterHousekeeping` callbacks run. Finished jobs are pruned by retention. */
+ *  Then the `afterHousekeeping` callbacks run. A job that is done is deleted at once (`execute`); retention prunes failed ones. */
 export function housekeeping(ctx: Ctx): void {
   const now = nowIso();
   for (const job of ctx.db.all<JobRow>("job", "SELECT * FROM job WHERE status = 'running'")) {
@@ -222,7 +222,7 @@ function claim(ctx: Ctx): JobRow | undefined {
 async function execute(ctx: Ctx, job: JobRow): Promise<boolean> {
   const handler = JOB_HANDLERS.get(job.kind);
   const now = Date.now();
-  let values: Record<string, unknown>;
+  let values: Record<string, unknown> | null;
   let waited = false;
   const probe = setTimeout(() => {
     waited = true;
@@ -230,7 +230,7 @@ async function execute(ctx: Ctx, job: JobRow): Promise<boolean> {
   try {
     if (!handler) throw new Error(`No handler for job kind ${job.kind}`);
     await handler(ctx, job.payload, job);
-    values = { status: "done", finished_at: nowIso(), last_error: null, locked_at: null };
+    values = null; // done: the row is deleted below
   } catch (e) {
     if (e instanceof Defer) {
       if (e.refund || job.attempts < job.max_attempts) {
@@ -247,6 +247,12 @@ async function execute(ctx: Ctx, job: JobRow): Promise<boolean> {
     }
   }
   clearTimeout(probe);
+  // A job that is done leaves no row: nothing reads finished jobs, and a kept row costs billed row writes twice (the
+  // update now, the deletion by retention later). Failed jobs stay for retention's `failed_jobs`.
+  if (values === null) {
+    ctx.db.run("DELETE FROM job WHERE id = ?", job.id);
+    return waited;
+  }
   const sets = Object.keys(values).map((k) => `${k} = ?`).join(", ");
   ctx.db.run(`UPDATE job SET ${sets} WHERE id = ?`, ...Object.values(values).map((v) => v as string | number | null), job.id);
   return waited;

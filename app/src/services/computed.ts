@@ -148,9 +148,12 @@ function refreshBatch(ctx: Ctx, batch: string[]): string[] {
       const old = r.computed === null || r.computed === undefined ? null : JSON.stringify(r.computed);
       const differs = computed !== old || search !== (r.search_text ?? null);
       if (differs) changed.push(r.id);
-      if (differs || cv !== r.computed_cv) {
+      // `computed_cv` is in an index (ix_row_live_board_cv): a statement that names it writes the index entry again,
+      // also when the value stays the same. So each statement names only what changed.
+      if (differs && cv !== r.computed_cv) {
         ctx.db.run('UPDATE "row" SET computed = ?, computed_cv = ?, search_text = ? WHERE id = ?', computed, cv, search, r.id);
-      }
+      } else if (differs) ctx.db.run('UPDATE "row" SET computed = ?, search_text = ? WHERE id = ?', computed, search, r.id);
+      else if (cv !== r.computed_cv) ctx.db.run('UPDATE "row" SET computed_cv = ? WHERE id = ?', cv, r.id);
     }
   });
   return changed;

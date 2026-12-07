@@ -104,6 +104,34 @@ export const PREVIEWS = "previews/";
 export const PREVIEW_JOB = "draw_previews";
 /** A tile's, and a full-window one only for pictures browsers can't show themselves (HEIC, TIFF…): src/previews. */
 export const PREVIEW_SIZES = ["tile", "large"] as const;
+/** Pictures that browsers show themselves, and the type each one goes out with as its own preview. */
+export const SHOWN_PICTURES: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon",
+};
+/** A picture up to this size is its own preview (`preview` = "original"): a tile of it would save little, and each tile
+ *  made by the Images binding is billed. */
+export const ORIGINAL_MAX = 200 * 1024;
+/** The largest picture a browser is asked to draw a tile of (it holds the decoded picture in memory). */
+export const BROWSER_PICTURE_MAX = 50 * 2 ** 20;
+type Sized = Pick<StoredFile, "filename" | "remote" | "size">;
+const shownExt = (f: Pick<StoredFile, "filename">): string => (/\.([A-Za-z0-9]+)$/.exec(f.filename)?.[1] ?? "").toLowerCase();
+
+/** Whether the file is a small picture that browsers show: it needs no preview picture. */
+export function showsAsItIs(f: Sized): boolean {
+  return shownExt(f) in SHOWN_PICTURES && !f.remote && f.size > 0 && f.size <= ORIGINAL_MAX;
+}
+
+/** Whether a browser can draw the file's tile itself: a picture it shows, kept in the bucket. */
+export function browserDrawsPicture(f: Sized): boolean {
+  return shownExt(f) in SHOWN_PICTURES && !f.remote && f.size > ORIGINAL_MAX && f.size <= BROWSER_PICTURE_MAX;
+}
+
+/** The preview state of a new file: "original" (a small picture), "client" (the uploading browser said that it sends
+ *  the tile, `browserTile`), or null (the `draw_previews` job decides). */
+export function firstPreviewState(f: Sized, browserTile = false): string | null {
+  if (showsAsItIs(f)) return "original";
+  return browserTile && browserDrawsPicture(f) ? "client" : null;
+}
 /** The largest upload, in MB (the original's MAX_UPLOAD_MB). The customer's `max_upload_mb` setting may lower it. */
 export const MAX_UPLOAD_MB = 100;
 
@@ -246,10 +274,11 @@ export async function putFile(ctx: Ctx, actor: Actor, workspaceId: string, file:
   return fileRecord(actor, workspaceId, id, key, name, ctype, up.size);
 }
 
-function fileRecord(actor: Actor, workspaceId: string, id: string, key: string, name: string, ctype: string, size: number): StoredFile {
+function fileRecord(actor: Actor, workspaceId: string, id: string, key: string, name: string, ctype: string, size: number, browserTile = false): StoredFile {
   const now = nowIso();
   return { id, workspace_id: workspaceId, storage_key: key, filename: name, content_type: ctype, size, uploaded_by: actor.user_id,
-    unreferenced_since: null, needs_check: true, preview: null, remote: null, created_at: now, updated_at: now };
+    unreferenced_since: null, needs_check: true, preview: firstPreviewState({ filename: name, remote: null, size }, browserTile), remote: null,
+    created_at: now, updated_at: now };
 }
 
 /** A file that arrives as a stream of exactly `size` bytes (the request's Content-Length). */
@@ -259,6 +288,8 @@ export interface StreamedUpload {
   size: number;
   /** null only for an empty file. */
   body: ReadableStream<Uint8Array> | null;
+  /** The uploading browser sends the picture's tile itself (`PUT /files/{id}/preview`), so none is made here. */
+  browserTile?: boolean;
 }
 
 /** The stream with a known length, which R2 needs. `FixedLengthStream` (a Workers class) fails when the bytes are more
@@ -305,7 +336,7 @@ export async function storeStream(ctx: Ctx, actor: Actor, workspaceId: string, u
     drop();
     throw new Invalid("The file did not arrive whole. Send it again.");
   }
-  return saveChecked(ctx, fileRecord(actor, workspaceId, id, key, name, ctype, up.size));
+  return saveChecked(ctx, fileRecord(actor, workspaceId, id, key, name, ctype, up.size, up.browserTile));
 }
 
 /** Add the record of a file that is written already, or delete the file when the record cannot be added. */
@@ -325,8 +356,9 @@ function saveChecked(ctx: Ctx, f: StoredFile): StoredFile {
 /** Add a stored file's record (synchronous: call it in the request's database stretch). */
 export function saveFile(ctx: Ctx, f: StoredFile): StoredFile {
   ctx.db.insert("stored_file", f);
-  // Its preview picture is drawn by a job (src/previews); one waiting job covers every new file.
-  if (ctx.db.value("SELECT 1 FROM job WHERE kind = ? AND status = 'pending' LIMIT 1", PREVIEW_JOB) === undefined) enqueue(ctx, PREVIEW_JOB, {}, { maxAttempts: 1 });
+  // Its preview picture is drawn by a job (src/previews); one waiting job covers every new file. A file that is its own
+  // preview, or whose tile the browser sends, needs no job.
+  if (f.preview === null && ctx.db.value("SELECT 1 FROM job WHERE kind = ? AND status = 'pending' LIMIT 1", PREVIEW_JOB) === undefined) enqueue(ctx, PREVIEW_JOB, {}, { maxAttempts: 1 });
   return f;
 }
 
@@ -419,15 +451,21 @@ export async function serveFile(ctx: Ctx, f: StoredFile, opts: { download?: bool
   return new Response(obj.body, { status: span ? 206 : 200, headers });
 }
 
-/** A picture of the file (WebP). 202 while it's still to be drawn, 204 while it waits for a browser to draw it (a PDF:
- *  src/previews `saveBrowserPreview`), 404 when there's none. */
+/** A picture of the file. 202 while it's still to be drawn, 204 while it waits for a browser to draw it (a PDF or a
+ *  large picture: src/previews `saveBrowserPreview`), 404 when there's none. A small picture is its own tile
+ *  ("original"). */
+const TILE_TYPES = new Set(["image/webp", "image/jpeg", "image/png"]);
 export async function servePreview(ctx: Ctx, f: StoredFile, size: string): Promise<Response> {
   if (f.preview === null || f.preview === "making") return new Response(null, { status: 202, headers: { "Cache-Control": "no-store" } });
   if (f.preview === "client" && size === "tile") return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
-  if (f.preview !== "ready") throw new NotFound("No preview");
-  const obj = await ctx.env.FILES.get(objectKey(ctx, previewKey(f.storage_key, size)));
+  const own = f.preview === "original" && size === "tile" ? SHOWN_PICTURES[shownExt(f)] : undefined;
+  if (f.preview !== "ready" && !own) throw new NotFound("No preview");
+  const obj = await ctx.env.FILES.get(objectKey(ctx, own ? f.storage_key : previewKey(f.storage_key, size)));
   if (!obj) throw new NotFound("No preview");
+  // A tile that a browser drew keeps the type it was checked as (WebP, JPEG or PNG).
+  const kept = obj.httpMetadata?.contentType ?? "";
+  const type = own ?? (TILE_TYPES.has(kept) ? kept : "image/webp");
   return new Response(obj.body, {
-    headers: { "Content-Type": "image/webp", "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff", "Content-Length": String(obj.size) },
+    headers: { "Content-Type": type, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff", "Content-Length": String(obj.size) },
   });
 }

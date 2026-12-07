@@ -9386,6 +9386,8 @@ export interface operations {
                 workspace_id?: string | null;
                 field_id?: string | null;
                 row_id?: string | null;
+                /** @description `client`: the browser sends the picture's preview tile after the upload, so the server makes none. */
+                tile?: "client" | null;
             };
             header?: never;
             path?: never;

@@ -189,14 +189,46 @@ export function automationRunAllowed(ctx: Pick<Ctx, "db">): boolean {
 }
 
 // ── API requests ──
-/** The `_meta` counters of requests that API keys made: one key a UTC day (`usage:api:<YYYY-MM-DD>`, src/saas/platform.ts
- *  `countApiRequest`). The month's number is the sum of its days, so a request writes one row only. */
+/** The `_meta` counters of requests that API keys made: one key a UTC day (`usage:api:<YYYY-MM-DD>`). The month's number
+ *  is the sum of its days. */
 export const API_USAGE = "usage:api:";
+/** A burst of requests writes its counter at most once in this time, and at least once for this many requests. A row
+ *  write is billed, so a client that sends many requests a second must not cost one write for each. */
+export const API_COUNT_FLUSH_MS = 10_000;
+export const API_COUNT_FLUSH_REQUESTS = 100;
+/** Requests counted in memory and not written yet, for each database (one TenantDO has one `Db`). They are lost when
+ *  the object leaves memory first: at most the requests of one burst's last API_COUNT_FLUSH_MS. */
+const WAITING = new WeakMap<Db, { day: string; n: number; wroteAt: number }>();
 
-/** Requests that API keys made this UTC month. */
+/** Count one request of an API key. The first request after a quiet time is written at once, so a client that sends a
+ *  request now and then is always counted. */
+export function countApiRequest(db: Db, now = Date.now()): void {
+  const day = new Date(now).toISOString().slice(0, 10);
+  let w = WAITING.get(db);
+  if (w && w.day !== day) flushApiRequests(db);
+  if (!w || w.day !== day) WAITING.set(db, (w = { day, n: 0, wroteAt: w?.wroteAt ?? 0 }));
+  w.n += 1;
+  if (now - w.wroteAt >= API_COUNT_FLUSH_MS || w.n >= API_COUNT_FLUSH_REQUESTS) flushApiRequests(db, now);
+}
+
+/** Write the requests that wait in memory to their day's counter. */
+export function flushApiRequests(db: Db, now = Date.now()): void {
+  const w = WAITING.get(db);
+  if (!w) return;
+  if (w.n > 0) {
+    const key = API_USAGE + w.day;
+    db.setMeta(key, (db.meta<number>(key) ?? 0) + w.n);
+  }
+  w.n = 0;
+  w.wroteAt = now;
+}
+
+/** Requests that API keys made this UTC month, with those that wait in memory. */
 export function apiRequestsUsed(db: Db): number {
   const from = API_USAGE + thisMonth();
-  return Number(db.value("SELECT coalesce(sum(CAST(value AS INTEGER)), 0) FROM _meta WHERE key >= ? AND key < ?", `${from}-`, `${from}.`) ?? 0);
+  const w = WAITING.get(db);
+  const waiting = w && w.day.startsWith(thisMonth()) ? w.n : 0;
+  return waiting + Number(db.value("SELECT coalesce(sum(CAST(value AS INTEGER)), 0) FROM _meta WHERE key >= ? AND key < ?", `${from}-`, `${from}.`) ?? 0);
 }
 
 /** This month's API requests with the plan's allowance (null: no limit) and the start of the next UTC month. */

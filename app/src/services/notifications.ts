@@ -11,7 +11,7 @@ import { registerJob } from "../jobs";
 import type { Board, Comment, Notebook, Row, User, UserSetting, Workspace, WorkspaceMember } from "../models";
 import { boardGrant, boardScope, canSee, canSeeNotebook, nestingOk, rootBoardId, rowGate } from "./access";
 import { actor as makeActor } from "./actor";
-import { COMMENT_CREATED, COMMENT_UPDATED, type DomainEvent, NOTEBOOK_EDITED, ROW_CREATED, ROW_UPDATED, eventFromDict, hooks, notifyUser } from "./events";
+import { COMMENT_CREATED, COMMENT_UPDATED, type DomainEvent, JOB_REFS, NOTEBOOK_EDITED, ROW_CREATED, ROW_UPDATED, enqueue, eventFromDict, hooks, notifyUser } from "./events";
 import { DataGraph, rowUrl } from "./graph";
 import * as mail from "./mail";
 import { membersOf } from "./memberships";
@@ -215,23 +215,69 @@ export function wantsEvent(event: DomainEvent, ctx?: Ctx): boolean {
   // What's left is the "was updated" email to the row's assignees: none to send when the row has no assignee but the
   // editor. Checked here (the original queued the job anyway) so a plain edit queues no job and sets no alarm.
   if (!mail.configured(ctx)) return false;
-  return ctx ? hasOtherAssignee(ctx, event) : true;
+  return ctx ? hasWatcher(ctx, event) : true;
 }
 
-/** Whether the event's row names a user other than the event's actor in a people column. */
-function hasOtherAssignee(ctx: Ctx, event: DomainEvent): boolean {
+/** Whether the event's row names, in a people column, a user other than the event's actor who asked for the "was
+ *  updated" email (`assigned_update`, off unless a person turns it on). Without one the job would send nothing, and a
+ *  job costs billed row writes and an alarm. */
+function hasWatcher(ctx: Ctx, event: DomainEvent): boolean {
   const row = event.row_id ? ctx.db.get<Row>("row", event.row_id) : undefined;
   if (!row || row.deleted_at !== null) return false;
   const g = new DataGraph(ctx);
+  const others = new Set<string>();
   for (const f of g.boardFields(row.board_id)) {
     const t = g.ftype(f);
     if (!t.namesUsers) continue;
-    for (const u of t.userIds((row.data ?? {})[f.id])) if (u !== event.actor.user_id) return true;
+    for (const u of t.userIds((row.data ?? {})[f.id])) if (u !== event.actor.user_id) others.add(u);
   }
-  return false;
+  return others.size > 0 && optedIn(ctx, others, "assigned_update").length > 0;
 }
 
 hooks.wantsEvent = wantsEvent;
+
+// ── the "was updated" email waits and merges ──
+/** The job of an update that only the "was updated" email is about. Its `ref` is the row and the person who edits. */
+export const UPDATE_JOB = "notify_update";
+/** How long that job waits. Edits of the same row by the same person in this time go into the one job, so a person who
+ *  changes five columns causes one email with five lines, not five emails. */
+export const UPDATE_DELAY_SECONDS = 120;
+JOB_REFS[UPDATE_JOB] = (p) => `${p.event.row_id}:${p.event.actor?.user_id}`;
+
+/** An update with no mention and no new assignee: nobody waits for its news at once. */
+function plainUpdate(event: DomainEvent): boolean {
+  return event.type === ROW_UPDATED && Boolean(event.row_id && event.actor.user_id) && !textMentions(event).size && assignmentChanges(event).length === 0;
+}
+
+/** The changes of two events of one row as one list: a column changed twice keeps its first old value and its last new
+ *  value. */
+export function mergeChanges(first: Record<string, any>[], later: Record<string, any>[]): Record<string, any>[] {
+  const out = first.map((c) => ({ ...c }));
+  for (const c of later) {
+    const at = c.field_id ? out.findIndex((o) => o.field_id === c.field_id) : -1;
+    if (at < 0) out.push({ ...c });
+    else out[at] = { ...c, ...("old_value" in out[at] ? { old_value: out[at].old_value } : {}), ...("old_text" in out[at] ? { old_text: out[at].old_text } : {}) };
+  }
+  return out;
+}
+
+hooks.queueNotify = (ctx, event, payload) => {
+  if (!plainUpdate(event)) {
+    enqueue(ctx, "notify", payload);
+    return;
+  }
+  const ref = JOB_REFS[UPDATE_JOB](payload);
+  const waiting = ctx.db.one<{ id: number; payload: Record<string, any> }>("job",
+    "SELECT id, payload FROM job WHERE kind = ? AND ref = ? AND status = 'pending' LIMIT 1", UPDATE_JOB, String(ref));
+  if (!waiting?.payload?.event) {
+    enqueue(ctx, UPDATE_JOB, payload, { delay: UPDATE_DELAY_SECONDS });
+    return;
+  }
+  // One row write, where a job of its own costs about ten and an alarm.
+  const e = waiting.payload.event as Record<string, any>;
+  const changes = mergeChanges((e.data?.changes ?? []) as Record<string, any>[], ((payload.event as Record<string, any>).data?.changes ?? []) as Record<string, any>[]);
+  ctx.db.update("job", { payload: { ...waiting.payload, event: { ...e, data: { ...(e.data ?? {}), changes } } } }, "id = ?", waiting.id);
+};
 
 /** Recipient → the one kind to send: the first in `PRIORITY` they qualify for and have on. */
 function pick(kinds: Map<string, Set<string>>, on: Map<string, Set<string>>): Map<string, string> {
@@ -403,8 +449,10 @@ export function notifyAddedToWorkspace(ctx: Ctx, userId: string, ws: Pick<Worksp
   mail.queue(ctx, to[0].email, heading, text, page);
 }
 
-registerJob("notify", (ctx, payload) => {
-  const event = eventFromDict(payload.event);
-  const n = ctx.db.tx(() => notifyEvent(ctx, event));
-  if (n) console.log(`queued ${n} notifications for ${event.type}`);
-});
+for (const kind of ["notify", UPDATE_JOB]) {
+  registerJob(kind, (ctx, payload) => {
+    const event = eventFromDict(payload.event);
+    const n = ctx.db.tx(() => notifyEvent(ctx, event));
+    if (n) console.log(`queued ${n} notifications for ${event.type}`);
+  });
+}

@@ -1,14 +1,15 @@
 /** A PDF's first page drawn in the browser and sent as its preview: the Worker can't render PDFs, so the first signed-in
  *  member to see one draws it (the preview answers 204 until then: app/src/previews `saveBrowserPreview`). */
-import { apiUrl, fetchBytes, isPublic } from "./api";
+import { fetchBytes, isPublic } from "./api";
 import { filePath } from "./files";
 import { loadPdfJs, openPdf } from "./pdfjs";
+import { TILE_MAX_BYTES, TILE_SIDE, sendTile } from "./picturePreview";
 import type { FileRef } from "./types";
 
-/** The longer side of the drawing: twice the server's 640px tile, as the original rendered it. */
-const SIDE = 1280;
-/** The most the server takes. */
-const MAX_BYTES = 8 * 2 ** 20;
+/** The longer side of the drawing: the server's 640px tile. The server stores a tile of this size as it is. */
+const SIDE = TILE_SIDE;
+/** The most the server stores as it is. */
+const MAX_BYTES = TILE_MAX_BYTES;
 /** Drawings at a time: a gallery of PDFs must not download them all at once. */
 const AT_ONCE = 2;
 
@@ -51,11 +52,8 @@ async function draw(file: FileRef, rowId?: string): Promise<boolean> {
     // WebP where the browser makes it (Safari gives PNG instead), JPEG when that is too large.
     let blob = await toBlob(canvas, "image/webp", 0.85);
     if (!blob || blob.size > MAX_BYTES) blob = await toBlob(canvas, "image/jpeg", 0.8);
-    if (!blob || blob.size > MAX_BYTES || !/^image\/(png|jpeg|webp)$/.test(blob.type)) return false;
-    const res = await fetch(apiUrl(filePath(file.id, { row: rowId, preview: "tile" })), {
-      method: "PUT", credentials: "same-origin", headers: { "Content-Type": blob.type }, body: blob,
-    });
-    return res.status === 204 || res.status === 409; // 409: another browser drew it first
+    if (!blob) return false;
+    return sendTile(file.id, blob, rowId);
   } finally {
     void pdf.loadingTask.destroy();
   }

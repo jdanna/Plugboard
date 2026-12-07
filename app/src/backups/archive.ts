@@ -1,7 +1,7 @@
 /** Reads one entry of an export archive (src/backups/export.ts) without the whole tar: by the archive's index when it
  *  has one (format version 2), by its tar headers when it does not (version 1). `ByteSource` is whatever holds the tar:
  *  an R2 object, or an object at a self-hosted server's own storage provider. */
-import { FORMAT, FORMAT_VERSION } from "./export";
+import { FORMAT, FORMAT_VERSION, GZ, gunzip } from "./export";
 
 export interface ByteSource {
   size: number;
@@ -80,8 +80,16 @@ async function scan(bytes: ByteSource): Promise<[string, number, number][]> {
 export class ArchiveReader {
   private at = new Map<string, [number, number]>();
 
+  /** Entries stored as gzip files (`<name>.gz`, format version 3): they are listed and read under `<name>`. */
+  private zipped = new Set<string>();
+
   private constructor(private bytes: ByteSource, public manifest: Manifest, entries: [string, number, number][]) {
-    for (const [name, offset, size] of entries) this.at.set(name, [offset, size]);
+    for (const [path, offset, size] of entries) {
+      const gz = path.endsWith(`.json${GZ}`);
+      const name = gz ? path.slice(0, -GZ.length) : path;
+      this.at.set(name, [offset, size]);
+      if (gz) this.zipped.add(name);
+    }
   }
 
   /** `index`: the parsed `<archive>.index.json`, when the archive has one. */
@@ -118,7 +126,12 @@ export class ArchiveReader {
     if (!e[1]) return new Uint8Array(0);
     const data = await this.bytes.range(e[0], e[1]);
     if (data.length !== e[1]) throw new ArchiveError(`The backup is cut short: ${name} is not all there`);
-    return data;
+    if (!this.zipped.has(name)) return data;
+    try {
+      return await gunzip(data);
+    } catch {
+      throw new ArchiveError(`The backup is damaged: ${name} cannot be read`);
+    }
   }
 
   async json<T>(name: string): Promise<T | null> {

@@ -151,8 +151,10 @@ function send<T>(method: "POST" | "PUT", path: string, body: FormData | Blob, on
 
 /** The address of the streamed upload route (`PUT /files/raw`): the file is the request body, and the server sends it
  *  to storage without holding it in memory. */
-export function rawUploadPath(file: { name: string }, to: { workspace_id: string; field_id?: string } | { row_id: string; field_id: string }): string {
-  const q = new URLSearchParams({ name: file.name || "file", ...to });
+export function rawUploadPath(file: { name: string }, to: { workspace_id: string; field_id?: string } | { row_id: string; field_id: string },
+  opts: { tile?: boolean } = {}): string {
+  // `tile=client`: this browser sends the picture's tile after the upload (lib/picturePreview.ts), so the server makes none.
+  const q = new URLSearchParams({ name: file.name || "file", ...to, ...(opts.tile ? { tile: "client" } : {}) });
   return `/files/raw?${q}`;
 }
 
@@ -219,8 +221,8 @@ export const api = {
   upload: <T>(path: string, form: FormData, onProgress?: (sent: number) => void) =>
     retryBusy(() => send<T>("POST", path, form, onProgress)),
   /** Send a file through the streamed upload route (see `rawUploadPath`). `onProgress`: as `upload`. */
-  uploadFile: <T>(file: File, to: Parameters<typeof rawUploadPath>[1], onProgress?: (sent: number) => void) =>
-    retryBusy(() => send<T>("PUT", rawUploadPath(file, to), file, onProgress)),
+  uploadFile: <T>(file: File, to: Parameters<typeof rawUploadPath>[1], onProgress?: (sent: number) => void, opts: Parameters<typeof rawUploadPath>[2] = {}) =>
+    retryBusy(() => send<T>("PUT", rawUploadPath(file, to, opts), file, onProgress)),
 };
 
 export function errorMessage(e: unknown): string {

@@ -212,7 +212,8 @@ the storage credentials and the passphrase. Keep both in a safe place that is no
 
 ## Limits
 
-- No preview pictures for uploaded images and PDFs (they need Cloudflare Images). Files open as usual.
+- Preview pictures: the browser draws them for the pictures it shows (PNG, JPEG, GIF, WebP, AVIF) and for PDFs. HEIC, TIFF
+  and Office files have none (they need Cloudflare Images). Files open as usual.
 - One server, one machine: it does not scale out across several containers.
 
 ## Development

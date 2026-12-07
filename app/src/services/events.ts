@@ -187,7 +187,9 @@ export interface TriggerInfo {
 /** Trigger type → the events it listens for (automations/triggers registers them). */
 export const TRIGGER_EVENTS = new Map<string, TriggerInfo>();
 /** Whether `notifyEvent` could notify anyone about the event (set by services/notifications). */
-export const hooks: { wantsEvent: (e: DomainEvent, ctx?: Ctx) => boolean } = { wantsEvent: () => false };
+/** `queueNotify`: queues the event's notification job (services/notifications: a plain update waits and merges). */
+export const hooks: { wantsEvent: (e: DomainEvent, ctx?: Ctx) => boolean; queueNotify?: (ctx: Ctx, e: DomainEvent, payload: Record<string, unknown>) => void } =
+  { wantsEvent: () => false };
 
 /** Separate jobs so a retry of one never re-runs the others. A job is queued only when it could do something. */
 export function enqueueEventJobs(ctx: Ctx, event: DomainEvent): void {
@@ -196,7 +198,10 @@ export function enqueueEventJobs(ctx: Ctx, event: DomainEvent): void {
     enqueue(ctx, "run_automations", payload, { rowId: event.row_id });
   }
   if (webhooksWant(ctx, event)) enqueue(ctx, "fan_out_webhooks", payload);
-  if (hooks.wantsEvent(event, ctx)) enqueue(ctx, "notify", payload);
+  if (hooks.wantsEvent(event, ctx)) {
+    if (hooks.queueNotify) hooks.queueNotify(ctx, event, payload);
+    else enqueue(ctx, "notify", payload);
+  }
 }
 
 /** Event types the board's enabled automations listen for, with those of its item board's automations whose triggers

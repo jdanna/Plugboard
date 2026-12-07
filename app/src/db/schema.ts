@@ -429,6 +429,21 @@ UPDATE instance_setting SET value = json_remove(value, '$.orphaned_files')
   WHERE key = 'retention' AND json_valid(value) AND json_extract(value, '$.orphaned_files.days') = 30;
 `,
   },
+  {
+    // Indexes that cost a billed row write on every insert and that no query needs. Indexes only: no data change.
+    // - ix_row_activity_board_id: no statement reads row history by board.
+    // - ix_row_board_parent: ix_row_board_parent_position starts with the same two columns.
+    // - ix_row_created_by, ix_row_updated_by: only the deletion of a user reads them (services/accounts.ts), and that
+    //   already scans the table for `deleted_by`.
+    version: 7,
+    name: "drop_unused_indexes",
+    sql: `
+DROP INDEX IF EXISTS ix_row_activity_board_id;
+DROP INDEX IF EXISTS ix_row_board_parent;
+DROP INDEX IF EXISTS ix_row_created_by;
+DROP INDEX IF EXISTS ix_row_updated_by;
+`,
+  },
 ];
 
 /** Columns that hold JSON text, per table: `decode` parses them and `encode` serializes them. */

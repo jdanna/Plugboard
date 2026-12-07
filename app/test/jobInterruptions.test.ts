@@ -63,7 +63,7 @@ describe("a single-attempt job whose alarm died", () => {
 
     await runDue(runner);
     expect(ran).toBe(1);
-    expect(job("t_safe")).toMatchObject({ status: "done", attempts: 1 });
+    expect(job("t_safe")).toBeUndefined(); // a job that is done leaves no row
   });
 
   it("gets one restart only: a second interruption fails it, so a job that kills its alarm cannot loop", () => {
@@ -82,11 +82,16 @@ describe("a single-attempt job whose alarm died", () => {
   });
 
   it("keeps the count of interruptions when the handler saves its progress", async () => {
-    registerJob("t_safe", (c, _p, j) => keepPayload(c, j, { step: 2 }), { restartable: true });
+    // Read in the handler: a job that is done leaves no row.
+    let kept: unknown;
+    registerJob("t_safe", (c, _p, j) => {
+      keepPayload(c, j, { step: 2 });
+      kept = job("t_safe").payload;
+    }, { restartable: true });
     enqueue(ctx(), "t_safe", { step: 1 }, { maxAttempts: 1 });
     dieWhileRunning("t_safe");
     await runDue(runner);
-    expect(job("t_safe").payload).toEqual({ step: 2, [INTERRUPTED_KEY]: 1 });
+    expect(kept).toEqual({ step: 2, [INTERRUPTED_KEY]: 1 });
   });
 
   it("a failed attempt of a restartable job still counts: an error is not an interruption", async () => {
