@@ -189,7 +189,16 @@ describes the code and its rules. [CONTRIBUTING.md](CONTRIBUTING.md) describes h
 Plugboard is free software under the [GNU Affero General Public License v3.0](LICENSE). You may use, change and
 share it, also commercially. If you run a changed copy for other people over a network, you must offer them its source.
 
+## Security
+
+Report a security problem in private: [SECURITY.md](SECURITY.md). To hear of security fixes, select **Watch**,
+**Custom**, then **Releases** and **Security alerts** on this repository.
+
 ## Trademarks
+
+The name Plugboard and the Plugboard logo are not part of the license of the code. You may run this software under its
+name. If you publish a changed copy, or run one as a service for other people, give it another name and logo. You may
+say that it is based on Plugboard.
 
 Plugboard is an independent project, not affiliated with, endorsed by or sponsored by monday.com Ltd., Notion Labs, Inc.,
 Cloudflare, Inc., Intuit, Paddle, Scope, Slack Technologies, Dropbox, Inc. or Google LLC. monday.com, Notion, Cloudflare,

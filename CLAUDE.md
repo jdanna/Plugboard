@@ -7,6 +7,9 @@ the database, auth, API, jobs and live feed. A self-hosted server runs it in `wr
 This repository is generated from a private repository that also holds the hosted service. Accepted pull requests are
 applied there by hand and come back with the next export (`CONTRIBUTING.md`).
 
+A security problem is reported in private (`SECURITY.md`), never in a public issue, pull request or commit message.
+Do not describe how to use a security bug in a public commit message: say what the fix does.
+
 ## Layout
 
 | Path | Content |

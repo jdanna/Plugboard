@@ -119,6 +119,10 @@ docker compose up -d --build
 
 Database changes apply on their own when the server starts using the new version.
 
+Update when a release fixes a security problem. Its notes start with **Security**. To get an email for each one, open
+the repository on GitHub and select **Watch**, **Custom**, then **Releases** and **Security alerts**. Only the latest
+release gets security fixes (`SECURITY.md`).
+
 The app container runs as the user `node`, not as root. A data volume that an older version made belongs to root.
 If the app stops at start and names this command, run it one time, then start the server again:
 
