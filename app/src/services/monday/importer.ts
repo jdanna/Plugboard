@@ -56,6 +56,7 @@ import { MAX_BOARD_ROWS } from "../limits";
 import * as nav from "../nav";
 import { RowService } from "../rows";
 import { freeName } from "../validation";
+import * as audit from "../audit";
 import { type Fetcher, MondayClient, MondayError, PAGE } from "./client";
 import {
   FILES, FORMULA, GROUP_COLORS, LINK, MIRROR, PRIMARY, SKIP, colorOf, fileAssets, formulaRefs, hasTime, kindOf, linkKey, pairTwoWay, settingsOf,
@@ -294,6 +295,7 @@ export async function startImport(ctx: Ctx, actor: Actor, workspaceId: string, a
     saveRun(ctx, r);
     setWorkPart(ctx, r.id, "main", work);
     enqueue(ctx, IMPORT_JOB, { run: r.id });
+    audit.record(ctx, actor, "import.started", { kind: "import", id: r.id, label: "monday.com", workspace_id: workspaceId }, { boards: wanted.length });
     return r;
   });
   // What an import that nothing removed left in storage.

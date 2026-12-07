@@ -1,6 +1,7 @@
 /** "Download everything": a full export of the installation (src/backups/export.ts) as one tar file, for its owners.
  *  A run (src/backups/runs.ts) whose file a job writes to R2, streamed back by `/downloads/:run_id/file`, deleted after
  *  a day. Both editions mount these routes on their `/instance/backups` router (`downloadRoutes`). */
+import * as audit from "../services/audit";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type { HonoEnv } from "../api/app";
@@ -90,6 +91,7 @@ export function downloadRoutes(router: Hono<HonoEnv>, superadmin: (c: Context<Ho
       if (list.some((r) => r.kind === "download" && (r.status === "pending" || r.status === "running"))) throw new Conflict("A download is already being prepared");
       const r = addRun(ctx, { kind: "download", params: { include_files: b.include_files }, by: me });
       enqueue(ctx, EXPORT_JOB, { run_id: r.id }, { maxAttempts: 1 });
+      audit.record(ctx, audit.byUser(me), "export.started", { kind: "export", id: String(r.id), label: "Download everything" }, { include_files: b.include_files });
       return r;
     });
     return c.json(runOut(run), 201);

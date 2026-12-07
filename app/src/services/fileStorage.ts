@@ -114,6 +114,7 @@ export function target(ctx: Ctx, workspaceId: string, field: Field | null | unde
     throw new Invalid(`“${field.name}” keeps its files in ${label}, but no connection to that account works now: reconnect it in ` +
       "Settings → Integrations, or keep the column's files in Plugboard");
   }
+  connections.requirePlan(ctx, conn.provider); // no upload to a paused connection; its files still open (`serveRemote`)
   const entity = String(storage.entity || fileEntity(provider) || "");
   connections.checkWritable(conn, `“${field.name}”`, entity);
   return { conn, entity, folder: String(storage.folder ?? ""), fieldId: field.id };

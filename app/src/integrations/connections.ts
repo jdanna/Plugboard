@@ -24,6 +24,8 @@ import { edition } from "../edition";
 import { typesWith } from "../fields/base";
 import type { Field, IntegrationConnection } from "../models";
 import { requireWorkspace } from "../services/access";
+import * as audit from "../services/audit";
+import { checkFeature, integrationOn } from "../services/entitlements";
 import { type Actor, trusted } from "../services/actor";
 import { Conflict, Forbidden, Invalid, NotFound } from "../services/errors";
 import { FIELD_UPDATED, domainEvent, publish } from "../services/events";
@@ -107,6 +109,22 @@ function settingsOf(provider: Provider, values: Record<string, any>, current: Re
   return out;
 }
 
+/** Whether the plan includes this provider: integrations at all (`integrations`) and this one
+ *  (`integration_<key>`). True without an entitlements record, and for a provider the record does not name.
+ *
+ *  A connection of a provider that the plan does not include is paused (after a change to a smaller plan). It makes no
+ *  sync, no import and no upload, and nobody signs in to it again. What it brought stays: the cached records, the cell
+ *  values, and the files that live in the service still open. Nothing is deleted. */
+export const planAllows = integrationOn;
+
+/** Refuse (402) something new with a provider that the plan does not include. */
+export function requirePlan(ctx: Pick<Ctx, "db">, providerKey: string): void {
+  checkFeature(ctx, "integrations", "Integrations");
+  checkFeature(ctx, `integration_${providerKey}`, `The ${getProvider(providerKey).label} integration`);
+}
+
+const connTarget = (conn: IntegrationConnection) => ({ kind: "connection", id: conn.id, label: conn.name, workspace_id: conn.workspace_id });
+
 function plainKeys(provider: Provider): Set<string> {
   return new Set(provider.credentialFields.filter((f) => !f.secret).map((f) => f.key));
 }
@@ -120,6 +138,8 @@ export async function serialize(ctx: Ctx, conn: IntegrationConnection, opts: { a
     id: conn.id, workspace_id: conn.workspace_id, provider: conn.provider, name: conn.name, status: conn.status,
     account_name: conn.account_name, usable: opts.usable ?? true, usable_by: settings.usable_by ?? "admins", read_only: readOnly(conn),
     writable: w === null ? null : [...w].sort(), platform_app: usesPlatformApp(conn),
+    // "plan": the plan does not include this provider, so the connection is paused (`planAllows`).
+    paused: planAllows(ctx, conn.provider) ? null : "plan",
   };
   // `limited`: it reads only the files Plugboard made and the files chosen in the service's picker. `picker`: that
   // picker can open now (integrations/picker.ts gives its token only for a limited connection).
@@ -239,6 +259,7 @@ function checkFree(ctx: Ctx, workspaceId: string, provider: Provider): void {
 export async function create(ctx: Ctx, workspaceId: string, providerKey: string, name: string, creds: Record<string, any>,
   settings: Record<string, any>, actor: Actor): Promise<IntegrationConnection> {
   const provider = getProvider(providerKey);
+  requirePlan(ctx, provider.key);
   ctx.db.tx(() => checkFree(ctx, workspaceId, provider));
   // Whose OAuth app: the admin's own (a client id was entered), else the Worker's variables, else the server's app.
   const supplied = provider.envCredentials(ctx.env);
@@ -260,6 +281,7 @@ export async function create(ctx: Ctx, workspaceId: string, providerKey: string,
     checkFree(ctx, workspaceId, provider); // two admins connecting at once take turns
     ctx.db.insert("integration_connection", conn);
     if (conn.account_id) adopt(ctx, conn, actor);
+    audit.record(ctx, actor, "connection.created", connTarget(conn), { provider: provider.key, own_app: !app });
   });
   return conn;
 }
@@ -334,6 +356,7 @@ function encode(data: Record<string, unknown>): string {
 export async function authorizeUrl(ctx: Ctx, conn: IntegrationConnection, actor: Actor): Promise<string | null> {
   const provider = getProvider(conn.provider);
   if (!provider.oauth) return null;
+  requirePlan(ctx, provider.key);
   const nonce = tokenUrlsafe(16);
   const payload = encode({ c: conn.id, u: actor.user_id, n: nonce, e: Math.floor(Date.now() / 1000) + STATE_TTL });
   const signed = `${payload}.${await crypto.mac(ctx, payload)}`;
@@ -390,6 +413,7 @@ export async function complete(ctx: Ctx, state: string, code: string, params: Re
   if (!code) throw new Invalid("The sign-in was canceled");
   const provider = getProvider(conn.provider);
   if (!provider.oauth) throw new Invalid(`${provider.label} connects with its credentials, not a sign-in`);
+  requirePlan(ctx, provider.key);
   // The nonce is spent now: two requests with the same state can't both spend the code.
   ctx.db.run("UPDATE integration_connection SET oauth_nonce = NULL WHERE id = ? AND oauth_nonce = ?", conn.id, conn.oauth_nonce);
   conn.oauth_nonce = null;
@@ -410,6 +434,7 @@ export async function complete(ctx: Ctx, state: string, code: string, params: Re
     });
     Object.assign(conn, ctx.db.get<IntegrationConnection>("integration_connection", conn.id));
     if (conn.account_id) adopt(ctx, conn, actor);
+    audit.record(ctx, actor, "connection.signed_in", connTarget(conn), { provider: provider.key, account: conn.account_name });
   });
   // The server learns which account this connection has (its webhooks name the account). Every sign-in says it again.
   if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, conn, true);
@@ -532,6 +557,7 @@ export async function disconnect(ctx: Ctx, conn: IntegrationConnection, actor: A
     ctx.db.run("DELETE FROM external_record WHERE connection_id = ?", conn.id);
     ctx.db.run("DELETE FROM integration_connection WHERE id = ?", conn.id);
     columnsChanged(ctx, conn, cols, actor);
+    audit.record(ctx, actor, "connection.disconnected", connTarget(conn), { provider: provider.key, account: conn.account_name });
   });
   if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, conn, false);
 }

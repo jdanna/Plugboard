@@ -15,6 +15,7 @@ import { MIGRATIONS } from "../../db/schema";
 import { registerJob } from "../../jobs";
 import { r2Key } from "../../storage";
 import { seal, unseal } from "../../integrations/crypto";
+import * as audit from "../../services/audit";
 import { destination, destinationSources, destinations, patchDestination } from "./destinations";
 import { takeSnapshot } from "./runner";
 
@@ -118,6 +119,8 @@ registerJob(RESTORE_SERVER_JOB, async (ctx, payload) => {
     }
     const rows = applyDump(ctx, dump);
     ctx.owner.resetAuth();
+    // Written after the dump is in: the restored database holds the audit log of the snapshot.
+    audit.record(ctx, audit.SYSTEM_ACTOR, "data.server_restored", { kind: "installation", label: archive.manifest.created_at }, { snapshot_time: archive.manifest.created_at });
     for (const [destId, secrets] of opened) patchDestination(ctx, destId, { secrets: await seal(ctx, secrets) });
     // The run list is kept, so this run is still there. Every session is gone: each page asks its user to sign in at its next request.
     patchRun(ctx, id, { progress: "Putting files back" });

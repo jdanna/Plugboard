@@ -9,6 +9,7 @@ import { TRIGGERS } from "../../automations/triggers";
 import type { Ctx } from "../../ctx";
 import { nowIso, uuid } from "../../db/sql";
 import type { Automation, AutomationRun, Board, Group, Notebook, Row } from "../../models";
+import * as audit from "../../services/audit";
 import { boardScope, isRestricted, notebookScope, requireBoard, requireNotebook, requireRow, visibleViews } from "../../services/access";
 import { type Actor, trusted } from "../../services/actor";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
@@ -120,6 +121,7 @@ router.post("/boards/:board_id/automations", async (c) => {
     };
     a.next_run_at = schedule.nextFor(a);
     ctx.db.insert("automation", a);
+    audit.record(ctx, act, "automation.created", { kind: "automation", id: a.id, label: a.name, workspace_id: board.workspace_id }, { board: board.name, enabled: a.enabled });
     return a;
   });
   return c.json(shown(ctx, a), 201);
@@ -194,6 +196,7 @@ router.patch("/automations/:automation_id", async (c) => {
   const data = await body(c, AutomationPatch);
   const a = ctx.db.tx(() => {
     const a = get(ctx, id, act);
+    const wasOn = a.enabled;
     // Only the keys the caller sent change (pydantic's exclude_unset).
     if ("name" in data) a.name = (data.name || "").trim() || defaultName((data.actions as Step[] | null | undefined) || a.actions);
     if ("enabled" in data && data.enabled !== null && data.enabled !== undefined) a.enabled = data.enabled;
@@ -212,6 +215,10 @@ router.patch("/automations/:automation_id", async (c) => {
     }, "id = ?", a.id);
     // `update` skips nothing here on purpose: a schedule that was switched off loses its next time.
     ctx.db.run("UPDATE automation SET next_run_at = ? WHERE id = ?", a.next_run_at, a.id);
+    const defined = "trigger" in data || "conditions" in data || "actions" in data || "name" in data;
+    const what = { kind: "automation", id: a.id, label: a.name, workspace_id: audit.boardWorkspace(ctx, a.board_id) };
+    if (wasOn !== a.enabled) audit.record(ctx, act, a.enabled ? "automation.turned_on" : "automation.turned_off", what);
+    if (defined) audit.record(ctx, act, "automation.changed", what);
     return a;
   });
   return c.json(shown(ctx, a));
@@ -221,8 +228,10 @@ router.delete("/automations/:automation_id", (c) => {
   const ctx = c.get("ctx");
   const id = uuidParam(c, "automation_id");
   ctx.db.tx(() => {
-    const a = get(ctx, id, actorOf(c));
+    const act = actorOf(c);
+    const a = get(ctx, id, act);
     ctx.db.run("DELETE FROM automation WHERE id = ?", a.id);
+    audit.record(ctx, act, "automation.deleted", { kind: "automation", id: a.id, label: a.name, workspace_id: audit.boardWorkspace(ctx, a.board_id) });
   });
   return c.json({ ok: true });
 });

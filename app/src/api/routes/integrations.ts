@@ -1,5 +1,6 @@
 /** api/routes/integrations.py, mounted at /api/v1: API keys, event types, outgoing webhooks, inbound hooks; and the public
  *  `POST /api/hooks/:token` that inbound hooks receive on. */
+import * as audit from "../../services/audit";
 import { checkFeature } from "../../services/entitlements";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
@@ -94,6 +95,7 @@ router.post("/api-keys", async (c) => {
       read_only: b.read_only, workspace_id: workspaceId, created_at: nowIso(), last_used_at: null, revoked_at: null,
     };
     ctx.db.insert("api_key", k);
+    audit.record(ctx, act, "api_key.created", { kind: "api_key", id: k.id, label: k.name, workspace_id: workspaceId }, { read_only: k.read_only });
     return [k, ws] as const;
   });
   return c.json({ ...keyOut(k, ws ? ws.name : null), token }, 201);
@@ -104,7 +106,10 @@ router.delete("/api-keys/:key_id", (c) => {
   const { user } = accountUser(c);
   const k = ctx.db.get<ApiKey>("api_key", uuidParam(c, "key_id"));
   if (!k || k.user_id !== user.id) throw new NotFound("Key not found");
-  ctx.db.update("api_key", { revoked_at: nowIso() }, "id = ?", k.id);
+  ctx.db.tx(() => {
+    ctx.db.update("api_key", { revoked_at: nowIso() }, "id = ?", k.id);
+    audit.record(ctx, audit.byUser(user), "api_key.revoked", { kind: "api_key", id: k.id, label: k.name, workspace_id: k.workspace_id });
+  });
   return c.json({ ok: true });
 });
 
@@ -191,6 +196,7 @@ router.post("/workspaces/:workspace_id/webhooks", async (c) => {
       secret: newSecret(), enabled: b.enabled, created_by: act.user_id, created_at: now, updated_at: now,
     };
     ctx.db.insert("webhook_subscription", w);
+    audit.record(ctx, act, "webhook.created", { kind: "webhook", id: w.id, label: w.name, workspace_id: wsId });
     return w;
   });
   return c.json(wh(w, true), 201);
@@ -229,8 +235,12 @@ router.patch("/webhooks/:webhook_id", async (c) => {
 
 router.delete("/webhooks/:webhook_id", (c) => {
   const ctx = c.get("ctx");
-  const w = getWh(ctx, uuidParam(c, "webhook_id"), actorOf(c));
-  ctx.db.run("DELETE FROM webhook_subscription WHERE id = ?", w.id);
+  const act = actorOf(c);
+  const w = getWh(ctx, uuidParam(c, "webhook_id"), act);
+  ctx.db.tx(() => {
+    ctx.db.run("DELETE FROM webhook_subscription WHERE id = ?", w.id);
+    audit.record(ctx, act, "webhook.deleted", { kind: "webhook", id: w.id, label: w.name, workspace_id: w.workspace_id });
+  });
   return c.json({ ok: true });
 });
 

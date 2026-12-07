@@ -14,6 +14,7 @@ import { nowIso } from "../../db/sql";
 import { edition } from "../../edition";
 import { registerJob } from "../../jobs";
 import { type Board, type User, type WorkspaceMember, PRIVATE } from "../../models";
+import * as audit from "../../services/audit";
 import { canSeeBoard, requireWorkspace } from "../../services/access";
 import { actor as makeActor } from "../../services/actor";
 import { verifyPassword } from "../../services/authAdmin";
@@ -137,6 +138,8 @@ router.post("/workspaces/:workspace_id/snapshots/:snapshot_id/restore", async (c
     const r = addRun(ctx, { kind: RESTORE_BOARD_JOB, by: who.user, params: { workspace_id: wsId, snapshot_id: snapshotId, snapshot_time: archive.manifest.created_at,
       board_id: b.board_id, board_name: listed.name, mode: b.mode, name: b.name || null } });
     enqueue(ctx, RESTORE_BOARD_JOB, { run_id: r.id }, { maxAttempts: 1 });
+    audit.record(ctx, audit.byUser(who.user), "board.restore_started", { kind: "board", id: b.board_id, label: listed.name, workspace_id: wsId },
+      { mode: b.mode, snapshot_time: archive.manifest.created_at });
     return r;
   });
   return c.json(runOut(run), 201);

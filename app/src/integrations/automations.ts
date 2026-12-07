@@ -129,6 +129,7 @@ export class RemoteAction extends Action {
     const cfg = f.config ?? {};
     const conn = connections.getConnection(a.ctx, cfg.connection_id);
     if (!conn) throw new Invalid(`“${f.name}”: its connection was removed`);
+    connections.requirePlan(a.ctx, conn.provider); // a paused connection runs no step
     const provider = getProvider(conn.provider);
     const spec = provider.entity(String(cfg.entity));
     if (this.cls.writes) connections.checkWritable(conn, `“${f.name}”`, spec.key); // its credentials may have changed since the step was saved
@@ -142,6 +143,7 @@ export class RemoteAction extends Action {
     } catch {
       throw new Invalid("The connection was removed");
     }
+    connections.requirePlan(a.ctx, conn.provider); // a paused connection runs no step
     if (this.cls.writes) {
       const setting = this.cls.settings.find((s) => s.key === key) ?? {};
       connections.checkWritable(conn, `“${conn.name}”`, setting.writes_to ?? null);

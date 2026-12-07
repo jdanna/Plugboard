@@ -1,5 +1,6 @@
 /** Better Auth inside each TenantDO, on its own SQLite (the original's auth/server.mjs). One instance per Durable Object:
  *  its base URL is the customer's address, its secret the customer's own (made when the TenantDO is set up). */
+import * as audit from "../services/audit";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import type { Db } from "../db/sql";
@@ -82,6 +83,11 @@ export function makeAuth({ db, env, origin, secret }: AuthDeps) {
         create: {
           before: async (session) => {
             if (deactivated(session.userId)) throw new APIError("FORBIDDEN", { message: "This account has been deactivated. Ask an administrator." });
+          },
+          // Every way in makes a session: a password, a social sign-in, a sign-in link.
+          after: async (session) => {
+            const u = db.raw<{ name: string | null; email: string | null }>('SELECT name, email FROM "user" WHERE id = ?', session.userId)[0];
+            audit.record({ db }, audit.byUser({ id: session.userId, ...u }), "user.signed_in", audit.userTarget({ db }, session.userId));
           },
         },
       },

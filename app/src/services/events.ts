@@ -6,6 +6,7 @@
  *     SQLite database), each only when it has something to do. The TenantDO's alarm runs them. */
 import type { Ctx } from "../ctx";
 import { nowIso, uuid } from "../db/sql";
+import { featureOn } from "./entitlements";
 import { type Actor, SYSTEM, actorDict, actorFrom } from "./actor";
 
 export interface EventType {
@@ -222,6 +223,7 @@ function automationEvents(ctx: Ctx, boardId: string): Set<string> {
 
 /** Whether an enabled subscription in the workspace could take the event. */
 function webhooksWant(ctx: Ctx, event: DomainEvent): boolean {
+  if (!featureOn(ctx, "webhooks")) return false; // the plan has no webhooks (after a change to a smaller plan): they pause
   const subs = ctx.memo(`webhook_subscriptions:${event.workspace_id}`, () =>
     ctx.db.raw<{ board_id: string | null; events: string }>(
       "SELECT board_id, events FROM webhook_subscription WHERE workspace_id = ? AND enabled = 1", event.workspace_id,

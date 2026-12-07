@@ -90,7 +90,7 @@ describe("no sign-ups: accounts come from administrators", () => {
     for (const mode of ["saas", "selfhost", "dev"]) {
       const ctx = ctxIn(mode);
       ctx.db.run("INSERT INTO instance_setting (key, value, updated_at) VALUES ('signup_enabled', 'true', '2026-01-01T00:00:00Z')");
-      expect(Object.keys(getSettingsDict(ctx))).toEqual(["retention"]);
+      expect(Object.keys(getSettingsDict(ctx))).toEqual(["retention", "retention_plan"]);
       for (const change of [{ signup_enabled: true }, { new_user_workspace: "none" }, { new_user_role: "viewer" }]) {
         expect(() => updateSettings(ctx, change)).toThrow(Invalid);
       }

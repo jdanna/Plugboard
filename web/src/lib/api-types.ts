@@ -3325,6 +3325,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/instance/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Audit Log */
+        get: operations["audit_log_api_v1_instance_audit_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/instance/audit.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Audit Log Csv */
+        get: operations["audit_log_csv_api_v1_instance_audit_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4302,6 +4336,11 @@ export interface components {
             workspace_id: string;
             /** Writable */
             writable: string[] | null;
+            /**
+             * Paused
+             * @description "plan": the plan does not include the provider, so the connection makes no sync, import or upload. Null: not paused.
+             */
+            paused?: string | null;
         };
         /**
          * ConnectionCreated
@@ -14569,6 +14608,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    audit_log_api_v1_instance_audit_get: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+                actor_id?: string | null;
+                action?: string | null;
+                q?: string | null;
+                before?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    audit_log_csv_api_v1_instance_audit_csv_get: {
+        parameters: {
+            query?: {
+                workspace_id?: string | null;
+                actor_id?: string | null;
+                action?: string | null;
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

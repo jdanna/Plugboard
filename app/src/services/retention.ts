@@ -32,6 +32,7 @@ export const TARGETS: Record<string, [string, string, string | null, string, str
     t.status <> 'pending' AND NOT EXISTS (
       SELECT 1 FROM job j WHERE j.kind = 'deliver_webhook' AND j.ref = CAST(t.id AS TEXT)
       AND j.ref IS NOT NULL AND j.status IN ('pending', 'running'))`],
+  audit_events: ["audit_event", "at", null, "1", "1"],
   failed_jobs: ["job", "finished_at", null, "t.status = 'failed'", "1"],
   finished_jobs: ["job", "finished_at", null, "t.status = 'done'", "1"],
 };

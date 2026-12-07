@@ -47,6 +47,7 @@ export interface Edition {
     seats: (seats: number) => string;
     storage: (gb: string) => string;
     feature: (label: string) => string;
+    workspaces: (n: number) => string;
   };
 }
 
@@ -57,5 +58,6 @@ export const edition: Edition = {
     seats: (n) => `This server allows ${n} member${n === 1 ? "" : "s"}, and all are in use.`,
     storage: (gb) => `This server holds ${gb} GB of files, and this upload doesn't fit. Delete files first.`,
     feature: (label) => `${label} isn't turned on for this server.`,
+    workspaces: (n) => `This server allows ${n} workspace${n === 1 ? "" : "s"}.`,
   },
 };

@@ -404,6 +404,31 @@ CREATE INDEX ix_row_live_board_cv ON "row"(board_id, computed_cv) WHERE deleted_
 CREATE INDEX ix_row_board_parent_position ON "row"(board_id, parent_row_id, position);
 `,
   },
+  {
+    // - audit_event: what people and the system did to accounts, workspaces, pages, integrations and settings
+    //   (services/audit.ts). Item edits are in row_activity. No foreign key: a deleted workspace or user keeps its
+    //   history, and a channel move loads the table as it is.
+    // - The stored retention limits held every limit, also those nobody set (the settings were stored merged with the
+    //   defaults). The trash and the unattached files now follow the plan while they have no limit of their own
+    //   (services/instance.ts `effectiveRetention`), so their old default, 30 days, is taken out of the stored limits.
+    version: 6,
+    name: "audit_and_plan_retention",
+    sql: `
+CREATE TABLE audit_event (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL,
+  actor_type TEXT NOT NULL, actor_id TEXT, actor_label TEXT,
+  workspace_id TEXT, action TEXT NOT NULL,
+  target_kind TEXT, target_id TEXT, target_label TEXT,
+  detail TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX ix_audit_event_at ON audit_event(at);
+CREATE INDEX ix_audit_event_workspace ON audit_event(workspace_id, id);
+UPDATE instance_setting SET value = json_remove(value, '$.trash')
+  WHERE key = 'retention' AND json_valid(value) AND json_extract(value, '$.trash.days') = 30;
+UPDATE instance_setting SET value = json_remove(value, '$.orphaned_files')
+  WHERE key = 'retention' AND json_valid(value) AND json_extract(value, '$.orphaned_files.days') = 30;
+`,
+  },
 ];
 
 /** Columns that hold JSON text, per table: `decode` parses them and `encode` serializes them. */
@@ -418,6 +443,7 @@ export const JSON_COLUMNS: Record<string, readonly string[]> = {
   board_preset: ["values", "subitems"],
   row: ["data", "computed"],
   row_activity: ["old_value", "new_value", "meta"],
+  audit_event: ["detail"],
   notebook: ["file_ids"],
   pane: ["widgets", "tabs"],
   public_link: ["form"],

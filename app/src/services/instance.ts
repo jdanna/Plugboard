@@ -2,6 +2,7 @@
  *  customer; its superadmins are the customer's owners. */
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
+import { retentionMaxDays } from "./entitlements";
 import { Forbidden, Invalid } from "./errors";
 
 export const ROLES = ["admin", "member", "viewer"] as const;
@@ -19,6 +20,7 @@ export const RETENTION_DEFAULTS: Record<string, Limits> = {
   // As long as Durable Object point-in-time recovery reaches back (30 days): a restore finds its files still there.
   orphaned_files: { days: 30 },
   trash: { days: 30 },
+  audit_events: { days: 365 },
 };
 export const RETENTION_MAX: Record<string, number> = { days: 36500, count: 1_000_000 };
 
@@ -60,48 +62,102 @@ export function setSuperadmin(ctx: Ctx, userId: string, on: boolean): void {
   ctx.db.run("UPDATE user_setting SET superadmin = ?, updated_at = ? WHERE user_id = ?", on, nowIso(), userId);
 }
 
+/** The retention limits a superadmin set, and only those: a limit that is not here follows the default, and for the
+ *  kinds in PLAN_CAPPED the plan. */
+function storedRetention(ctx: Pick<Ctx, "db">): Record<string, Limits> {
+  const v = ctx.db.one<{ value: unknown }>("instance_setting", "SELECT value FROM instance_setting WHERE key = 'retention'")?.value;
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, Limits>) : {};
+}
+
+/** The kinds whose days the plan limits (`Entitlements.retention_days`): what is deleted for good, and costs storage
+ *  while it waits. */
+export const PLAN_CAPPED = ["trash", "orphaned_files"] as const;
+
+/** The limits the retention pass uses. Defaults, then the stored limits. Then, where a plan sets a maximum
+ *  (`retention_days`; never on a self-hosted server), the days of the trash and of unattached files: the maximum when
+ *  nothing is stored (they follow the plan, so an upgrade raises them), else the stored days or "no limit" cut to it. */
+export function effectiveRetention(ctx: Pick<Ctx, "db">, stored = storedRetention(ctx)): Record<string, Limits> {
+  const out = mergeRetention(stored);
+  const max = retentionMaxDays(ctx.db);
+  if (max === null) return out;
+  for (const kind of PLAN_CAPPED) {
+    const own = stored[kind] && "days" in stored[kind] ? stored[kind].days : undefined;
+    out[kind] = { ...out[kind], days: own === undefined || own === null ? max : Math.min(own, max) };
+  }
+  return out;
+}
+
 export function getSettingsDict(ctx: Ctx): Record<string, unknown> {
   const out: Record<string, unknown> = { ...defaults(ctx) };
   for (const s of ctx.db.all<{ key: string; value: unknown }>("instance_setting", "SELECT key, value FROM instance_setting")) {
     if (s.key in out) out[s.key] = s.value;
   }
-  out.retention = mergeRetention(out.retention && typeof out.retention === "object" ? (out.retention as Record<string, Limits>) : {});
+  const stored = storedRetention(ctx);
+  out.retention = effectiveRetention(ctx, stored);
+  // What the plan says about the capped kinds: the most days, and which kinds follow it (no limit of their own).
+  out.retention_plan = {
+    max_days: retentionMaxDays(ctx.db),
+    follows: Object.fromEntries(PLAN_CAPPED.map((kind) => [kind, !(stored[kind] && "days" in stored[kind])])),
+  };
   return out;
 }
 
 export function retention(ctx: Ctx): Record<string, Limits> {
-  return getSettingsDict(ctx).retention as Record<string, Limits>;
+  return effectiveRetention(ctx);
 }
 
-/** Defaults, overlaid with the stored limits, then with `changes` (validated). */
-export function mergeRetention(stored: Record<string, Limits>, changes?: unknown): Record<string, Limits> {
-  const out: Record<string, Limits> = {};
-  for (const [kind, limits] of Object.entries(RETENTION_DEFAULTS)) {
-    out[kind] = {};
-    for (const [k, v] of Object.entries(limits)) {
-      const s = (stored[kind] ?? {}) as Record<string, number | null>;
-      (out[kind] as Record<string, number | null | undefined>)[k] = k in s ? s[k] : v;
-    }
-  }
+/** Check one change of the retention limits. A limit is a whole number, null ("no limit"), or "plan" (take the limit
+ *  away, so that it follows the default and the plan again). */
+function checkRetentionChanges(changes: unknown): Record<string, Record<string, number | null | "plan">> {
   if (changes !== undefined && changes !== null && (typeof changes !== "object" || Array.isArray(changes))) throw new Invalid("Retention must be an object");
   for (const [kind, limits] of Object.entries((changes ?? {}) as Record<string, unknown>)) {
     if (!(kind in RETENTION_DEFAULTS) || !limits || typeof limits !== "object") throw new Invalid(`Unknown retention setting '${kind}'`);
     for (const [k, v] of Object.entries(limits as Record<string, unknown>)) {
       if (!(k in RETENTION_DEFAULTS[kind])) throw new Invalid(`'${kind}' has no '${k}' limit`);
-      if (v !== null && (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > RETENTION_MAX[k])) {
+      if (v !== null && v !== "plan" && (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > RETENTION_MAX[k])) {
         throw new Invalid(`Retention ${k} must be a whole number from 1 to ${RETENTION_MAX[k].toLocaleString("en-US")}, or empty for no limit`);
       }
-      (out[kind] as Record<string, unknown>)[k] = v;
+    }
+  }
+  return (changes ?? {}) as Record<string, Record<string, number | null | "plan">>;
+}
+
+/** Defaults, overlaid with the stored limits, then with `changes` (validated). */
+export function mergeRetention(stored: Record<string, Limits>, changes?: unknown): Record<string, Limits> {
+  const kept = withRetentionChanges(stored, changes);
+  const out: Record<string, Limits> = {};
+  for (const [kind, limits] of Object.entries(RETENTION_DEFAULTS)) {
+    out[kind] = {};
+    for (const [k, v] of Object.entries(limits)) {
+      const s = (kept[kind] ?? {}) as Record<string, number | null>;
+      (out[kind] as Record<string, number | null | undefined>)[k] = k in s ? s[k] : v;
     }
   }
   return out;
+}
+
+/** The stored limits with `changes` (validated): what `updateSettings` stores. Only limits that were set are in it. */
+export function withRetentionChanges(stored: Record<string, Limits>, changes?: unknown): Record<string, Limits> {
+  const out: Record<string, Record<string, number | null>> = {};
+  for (const [kind, limits] of Object.entries(stored)) {
+    if (kind in RETENTION_DEFAULTS && limits && typeof limits === "object") out[kind] = { ...(limits as Record<string, number | null>) };
+  }
+  for (const [kind, limits] of Object.entries(checkRetentionChanges(changes))) {
+    out[kind] ??= {};
+    for (const [k, v] of Object.entries(limits)) {
+      if (v === "plan") delete out[kind][k];
+      else out[kind][k] = v;
+    }
+    if (!Object.keys(out[kind]).length) delete out[kind];
+  }
+  return out as Record<string, Limits>;
 }
 
 export function updateSettings(ctx: Ctx, changes: Record<string, unknown>): Record<string, unknown> {
   const known = defaults(ctx);
   for (let [key, value] of Object.entries(changes)) {
     if (!(key in known)) throw new Invalid(`Unknown setting '${key}'`);
-    if (key === "retention") value = mergeRetention(getSettingsDict(ctx).retention as Record<string, Limits>, value);
+    if (key === "retention") value = withRetentionChanges(storedRetention(ctx), value);
     ctx.db.run(
       "INSERT INTO instance_setting (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
       key, JSON.stringify(value), nowIso(),

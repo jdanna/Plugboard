@@ -1,0 +1,41 @@
+/** What the plan of a hosted workspace leaves out and limits, from `/me` `subscription` (the hosted service's fields).
+ *  A self-hosted server sends no such fields: nothing is locked and nothing is limited. */
+import type { Me } from "./types";
+
+export interface Used { used: number; limit: number | null }
+
+/** The plan's limits with what is used. Owners only. */
+export interface PlanLimits {
+  members: Used;
+  workspaces: Used;
+  storage_bytes: Used;
+  automation_runs: Used;
+  api_requests_per_minute: number | null;
+  /** The longest time the trash and deleted files are kept. Null: no maximum. */
+  retention_days: number | null;
+  snapshot_days: number;
+}
+
+interface PlanFields { plan?: string | null; locked?: string[]; limits?: PlanLimits | null }
+
+const fields = (me: Me | null | undefined): PlanFields => ((me as { subscription?: PlanFields } | null | undefined)?.subscription ?? {});
+
+/** Whether the plan leaves this feature out (`integration_dropbox`, `webhooks`, `audit_log`, …). */
+export function planLocks(me: Me | null | undefined, feature: string): boolean {
+  return fields(me).locked?.includes(feature) ?? false;
+}
+
+/** Whether the plan leaves this integration provider out: all integrations, or this one. */
+export function integrationLocked(me: Me | null | undefined, provider: string): boolean {
+  return planLocks(me, "integrations") || planLocks(me, `integration_${provider}`);
+}
+
+export const planLimits = (me: Me | null | undefined): PlanLimits | null => fields(me).limits ?? null;
+
+/** Whether one more fits. True without a limit. */
+export const hasRoom = (u: Used | null | undefined): boolean => !u || u.limit === null || u.used < u.limit;
+
+/** The words after "This is not in your plan.": who can change the plan. */
+export function upgradeHint(me: Me | null | undefined): string {
+  return me?.superadmin ? "Change the plan on the Billing page." : "An owner can change the plan on the Billing page.";
+}

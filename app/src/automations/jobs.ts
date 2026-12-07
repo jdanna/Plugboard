@@ -5,7 +5,7 @@ import { edition } from "../edition";
 import { Defer, type JobRow, keepPayload, othersWaiting, registerJob, registerPass } from "../jobs";
 import type { Automation, Board } from "../models";
 import { actor } from "../services/actor";
-import { automationRunAllowed } from "../services/entitlements";
+import { automationRunAllowed, featureOn } from "../services/entitlements";
 import { AUTOMATION_SCHEDULED, type DomainEvent, eventFromDict } from "../services/events";
 import { deliver, fanOut } from "../services/webhooks";
 import { RUN_LIMIT_TEXT, TOO_MANY_RUNS, cascadeTurn, matchingAutomations, recordSkip, runAutomation } from "./engine";
@@ -106,6 +106,7 @@ async function work(ctx: Ctx, job: JobRow, payload: Record<string, any>): Promis
 }
 
 export function handleFanOutWebhooks(ctx: Ctx, payload: Record<string, any>): void {
+  if (!featureOn(ctx, "webhooks")) return; // queued before the plan lost its webhooks
   const event = eventFromDict(payload.event);
   const n = ctx.db.tx(() => fanOut(ctx, event));
   if (n) console.log(`queued ${n} webhook deliveries for ${event.type}`);

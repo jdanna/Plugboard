@@ -6,6 +6,9 @@ import { api } from "../../lib/api";
 export interface RetentionLimits { days: number | null; count?: number | null }
 export interface InstanceSettings {
   retention: Record<string, RetentionLimits>;
+  /** The plan's part (hosted): the most days for the kinds in `follows`, and which of them have no limit of their own
+   *  (they follow the plan). `max_days` null: no plan sets a maximum. */
+  retention_plan?: { max_days: number | null; follows: Record<string, boolean> };
 }
 export interface EmailStatus {
   configured: boolean; host: string | null; port: number; from: string | null; security: string;

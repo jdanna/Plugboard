@@ -17,6 +17,7 @@ import { canonical, redirectUri } from "../../integrations/connections";
 // NEEDS(integrations): the provider modules register themselves when `integrations/providers.ts` is imported (by the
 // module that mounts the integrations); /meta lists the providers registered by then.
 import { PROVIDERS } from "../../integrations/registry";
+import * as audit from "../../services/audit";
 import { canSeeBoard, getBoard, requireBoard, requireRow, requireWorkspace, rowGate, visibleViews } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import { describeTemplates } from "../../services/boardDefaults";
@@ -110,6 +111,7 @@ router.post("/workspaces/:workspace_id/boards", async (c) => {
     }
     return svc.create(wsId, b.name, { description: b.description, color: b.color, icon: b.icon, template: b.template, visibility: b.visibility, folderId: b.folder_id });
   });
+  audit.record(ctx, act, "board.created", { kind: "board", id: board.id, label: board.name, workspace_id: board.workspace_id });
   return c.json(boardDetail(ctx, board, null, null, act), 201);
 });
 
@@ -160,6 +162,7 @@ router.delete("/boards/:board_id", (c) => {
     const board = requireBoard(ctx, boardId, act, { write: true });
     if (board.kind !== "board") throw new Invalid("Subitem boards are removed with their parent board");
     new BoardService(ctx, act).delete(board);
+    audit.record(ctx, act, "board.trashed", { kind: "board", id: board.id, label: board.name, workspace_id: board.workspace_id });
   });
   return c.json({ ok: true });
 });
@@ -173,6 +176,7 @@ router.post("/boards/:board_id/restore", (c) => {
     const board = requireBoard(ctx, boardId, act, { write: true, includeDeleted: true });
     if (board.kind !== "board") throw new Invalid("Subitem boards come back with their parent board");
     new BoardService(ctx, act).restore(board);
+    audit.record(ctx, act, "board.restored", { kind: "board", id: board.id, label: board.name, workspace_id: board.workspace_id });
   });
   return c.json(boardSummary(getBoard(ctx, boardId)!));
 });

@@ -239,6 +239,7 @@ function integrationImport(ctx: Ctx, workspaceId: string, connectionId: string, 
   rateLimit(ctx, `iimport:${act.user_id}`, INTEGRATION_IMPORTS_PER_MINUTE);
   const conn = connections.forWorkspace(ctx, workspaceId, connectionId);
   connections.checkUsable(ctx, conn, act);
+  connections.requirePlan(ctx, conn.provider);
   const provider = getProvider(conn.provider);
   const choice = integrationImports.choose(provider, (b.import ?? b.kind)!, {
     statuses: b.statuses, since: b.since, active: b.active, fields: b.fields, groupBy: b.group_by, child: b.child,

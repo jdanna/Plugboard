@@ -2,6 +2,7 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { Pane } from "../../models";
+import * as audit from "../../services/audit";
 import { Visibility, requirePane, requireWorkspace } from "../../services/access";
 import { LayoutPatch, Uuid, WidgetsIn } from "../../services/layouts";
 import * as nav from "../../services/nav";
@@ -48,6 +49,7 @@ router.post("/workspaces/:workspace_id/panes", async (c) => {
   return c.json(ctx.db.tx(() => {
     requireWorkspace(ctx, wsId, act, "member");
     const p = new PaneService(ctx, act).create(wsId, b.name, { color: b.color, folderId: b.folder_id, visibility: b.visibility });
+    audit.record(ctx, act, "pane.created", { kind: "pane", id: p.id, label: p.name, workspace_id: p.workspace_id });
     return paneDetail(ctx, p, act);
   }), 201);
 });
@@ -91,7 +93,11 @@ router.delete("/panes/:pane_id", (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);
   const id = uuidParam(c, "pane_id");
-  ctx.db.tx(() => new PaneService(ctx, act).delete(requirePane(ctx, id, act, { write: true })));
+  ctx.db.tx(() => {
+    const p = requirePane(ctx, id, act, { write: true });
+    new PaneService(ctx, act).delete(p);
+    audit.record(ctx, act, "pane.trashed", { kind: "pane", id: p.id, label: p.name, workspace_id: p.workspace_id });
+  });
   return c.json({ ok: true });
 });
 
@@ -102,6 +108,7 @@ router.post("/panes/:pane_id/restore", (c) => {
   return c.json(ctx.db.tx(() => {
     const p = requirePane(ctx, id, act, { write: true, includeDeleted: true });
     new PaneService(ctx, act).restore(p);
+    audit.record(ctx, act, "pane.restored", { kind: "pane", id: p.id, label: p.name, workspace_id: p.workspace_id });
     return paneSummary(p);
   }));
 });

@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { ids } from "../../db/sql";
 import type { Notebook, StoredFile } from "../../models";
+import * as audit from "../../services/audit";
 import { Visibility, requireNotebook, requireWorkspace } from "../../services/access";
 import { canReadFile } from "../../services/files";
 import { Uuid } from "../../services/layouts";
@@ -57,6 +58,7 @@ router.post("/workspaces/:workspace_id/notebooks", async (c) => {
   return c.json(ctx.db.tx(() => {
     requireWorkspace(ctx, wsId, act, "member");
     const nb = new NotebookService(ctx, act).create(wsId, b.name, { color: b.color, folderId: b.folder_id, visibility: b.visibility, body: b.body });
+    audit.record(ctx, act, "notebook.created", { kind: "notebook", id: nb.id, label: nb.name, workspace_id: nb.workspace_id });
     return notebookDetail(ctx, nb, act);
   }), 201);
 });
@@ -112,7 +114,11 @@ router.delete("/notebooks/:notebook_id", (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);
   const id = uuidParam(c, "notebook_id");
-  ctx.db.tx(() => new NotebookService(ctx, act).delete(requireNotebook(ctx, id, act, { write: true })));
+  ctx.db.tx(() => {
+    const nb = requireNotebook(ctx, id, act, { write: true });
+    new NotebookService(ctx, act).delete(nb);
+    audit.record(ctx, act, "notebook.trashed", { kind: "notebook", id: nb.id, label: nb.name, workspace_id: nb.workspace_id });
+  });
   return c.json({ ok: true });
 });
 
@@ -123,6 +129,7 @@ router.post("/notebooks/:notebook_id/restore", (c) => {
   return c.json(ctx.db.tx(() => {
     const nb = requireNotebook(ctx, id, act, { write: true, includeDeleted: true });
     new NotebookService(ctx, act).restore(nb);
+    audit.record(ctx, act, "notebook.restored", { kind: "notebook", id: nb.id, label: nb.name, workspace_id: nb.workspace_id });
     return notebookSummary(nb);
   }));
 });

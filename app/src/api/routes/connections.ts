@@ -85,8 +85,8 @@ router.post("/workspaces/:workspace_id/connections", async (c) => {
   browserOnly(act);
   const workspaceId = uuidParam(c, "workspace_id");
   const b = await body(c, ConnectionIn);
-  checkFeature(ctx, "integrations", "Integrations");
   requireWorkspace(ctx, workspaceId, act, "admin");
+  connections.requirePlan(ctx, b.provider);
   const conn = await connections.create(ctx, workspaceId, b.provider, b.name, b.credentials, b.settings, act);
   const url = await connections.authorizeUrl(ctx, conn, act);
   return c.json({ connection: await connections.serialize(ctx, conn, { admin: true }), authorize_url: url }, 201);
@@ -172,6 +172,7 @@ function recordColumn(c: C, act: Actor): { conn: IntegrationConnection; provider
     if (!(e instanceof NotFound)) throw e;
     throw new Invalid("This column's connection was removed");
   }
+  connections.requirePlan(ctx, conn.provider); // a search or a pick reads the service: not on a paused connection
   const provider = getProvider(conn.provider);
   const entity = provider.entity(String(cfg.entity));
   ratelimit.check(ctx, `records:${act.user_id}`, 120);
@@ -224,6 +225,7 @@ router.post("/connections/:connection_id/picker", async (c) => {
   browserOnly(act);
   const conn = getConn(ctx, uuidParam(c, "connection_id"));
   connections.checkUsable(ctx, conn, act);
+  connections.requirePlan(ctx, conn.provider);
   ratelimit.check(ctx, `picker:${act.user_id}`, PICKERS_PER_MINUTE);
   c.header("Cache-Control", "no-store");
   return c.json(await picker.pickerGrant(ctx, conn, act));

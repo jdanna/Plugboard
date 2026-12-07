@@ -34,6 +34,13 @@ export interface Entitlements {
   storage_bytes: number;
   automation_runs_per_month: number;
   api_requests_per_minute: number;
+  /** The most workspaces. Absent or 0: no limit. */
+  workspaces?: number;
+  /** The longest time, in days, that the trash and deleted files are kept (services/instance.ts
+   *  `effectiveRetention`). Absent or 0: no maximum. */
+  retention_days?: number;
+  /** Days a nightly snapshot is kept. Absent or 0: 30. */
+  snapshot_days?: number;
   features: Record<string, boolean>;
   flags: Record<string, unknown>;
   /** The platform's OAuth apps this customer may use, by provider key. Absent or empty: none. */
@@ -70,11 +77,21 @@ export function featureOn(ctx: Pick<Ctx, "db">, feature: string): boolean {
   return !e || e.features?.[feature] !== false;
 }
 
+/** Whether the plan includes an integration provider: integrations at all (`integrations`) and this one
+ *  (`integration_<key>`). True without a record, and for a provider the record does not name. */
+export function integrationOn(ctx: Pick<Ctx, "db">, providerKey: string): boolean {
+  return featureOn(ctx, "integrations") && featureOn(ctx, `integration_${providerKey}`);
+}
+
 // ── counts ──
 /** Active members: people in at least one workspace whose account is not deactivated. */
 export function seatCount(db: Db): number {
   return Number(db.value(`SELECT count(DISTINCT m.user_id) FROM workspace_member m LEFT JOIN user_setting us ON us.user_id = m.user_id
     WHERE us.deactivated_at IS NULL`) ?? 0);
+}
+
+export function workspaceCount(db: Db): number {
+  return Number(db.value("SELECT count(*) FROM workspace") ?? 0);
 }
 
 export function storageBytes(db: Db): number {
@@ -105,6 +122,25 @@ export function checkStorage(ctx: Pick<Ctx, "db">, addBytes: number): void {
     const gb = (e.storage_bytes / 1024 ** 3).toFixed(e.storage_bytes >= 10 * 1024 ** 3 ? 0 : 1);
     throw new LimitReached(edition.limitText.storage(gb), "storage");
   }
+}
+
+/** Refuse one more workspace when the plan's number is reached. Only a person's "New workspace" asks: the first
+ *  workspace, an import and a restore make theirs without this check. */
+export function checkWorkspaces(ctx: Pick<Ctx, "db">): void {
+  const e = entitlements(ctx.db);
+  if (!e || !e.workspaces) return;
+  if (workspaceCount(ctx.db) + 1 > e.workspaces) throw new LimitReached(edition.limitText.workspaces(e.workspaces), "workspaces");
+}
+
+/** The plan's maximum, in days, for the trash and for deleted files. Null: no maximum (no record, or the plan sets none). */
+export function retentionMaxDays(db: Db): number | null {
+  return entitlements(db)?.retention_days || null;
+}
+
+/** Days a nightly snapshot is kept. */
+export const SNAPSHOT_DAYS = 30;
+export function snapshotDays(db: Db): number {
+  return entitlements(db)?.snapshot_days || SNAPSHOT_DAYS;
 }
 
 // ── automation runs ──
@@ -149,8 +185,8 @@ export function automationRunAllowed(ctx: Pick<Ctx, "db">): boolean {
   return automationRunsUsed(ctx.db) < e.automation_runs_per_month;
 }
 
-/** Refuse to set up something the plan doesn't include (`integrations`, `webhooks`, `gantt`, `files_view`, `gallery_view`,
- *  `public_links`). */
+/** Refuse to set up something the plan doesn't include (`integrations`, `integration_<provider>`, `webhooks`,
+ *  `audit_log`, `gantt`, `files_view`, `gallery_view`, `public_links`). */
 export function checkFeature(ctx: Pick<Ctx, "db">, feature: string, label: string): void {
   if (!featureOn(ctx, feature)) throw new LimitReached(edition.limitText.feature(label), "feature");
 }

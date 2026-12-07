@@ -12,6 +12,7 @@ import type { Ctx } from "../../ctx";
 import { ids, nowIso, uuid } from "../../db/sql";
 import { registeredTypes } from "../../fields/base";
 import { type Board, type Field, type Notebook, type PublicLink, type Row, type StoredFile, type User, type View, type Workspace } from "../../models";
+import * as audit from "../../services/audit";
 import { RowGate, requireBoard, requireNotebook, requirePane, rowGate, visibleViews } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
@@ -163,6 +164,8 @@ router.post("/public-links", async (c) => {
   ctx.db.tx(() => {
     if (link.kind === "form") link.form = cleanForm(ctx, link.board_id!, b.form);
     ctx.db.insert("public_link", link);
+    audit.record(ctx, act, "public_link.created", { kind: "public_link", id: link.id, label: link.label ?? link.kind, workspace_id: link.workspace_id },
+      { kind: link.kind, password: !!link.password_hash });
   });
   return c.json(pl.linkDict(link), 201);
 });
@@ -204,6 +207,7 @@ router.delete("/public-links/:link_id", (c) => {
   ctx.db.tx(() => {
     const link = managed(ctx, id, act);
     ctx.db.run("DELETE FROM public_link WHERE id = ?", link.id);
+    audit.record(ctx, act, "public_link.revoked", { kind: "public_link", id: link.id, label: link.label ?? link.kind, workspace_id: link.workspace_id }, { kind: link.kind });
   });
   return c.json({ ok: true });
 });

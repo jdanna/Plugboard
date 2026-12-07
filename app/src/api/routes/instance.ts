@@ -4,7 +4,7 @@
  *  SaaS differences: email is sent by the platform (Cloudflare Email Service), so `/instance/email` reports only whether
  *  it works and the From address (the SMTP fields are null and can't be set); storage, the address and restarts belong to
  *  the platform and have no endpoints here. */
-import { checkSeat } from "../../services/entitlements";
+import { checkFeature, checkSeat } from "../../services/entitlements";
 import { Hono, type Context } from "hono";
 import { r2Key } from "../../storage";
 import { z } from "zod";
@@ -12,6 +12,7 @@ import type { Ctx } from "../../ctx";
 import { ids, nowIso } from "../../db/sql";
 import type { Invite, User, Workspace, WorkspaceMember } from "../../models";
 import * as accounts from "../../services/accounts";
+import * as audit from "../../services/audit";
 import * as authAdmin from "../../services/authAdmin";
 import { Invalid, NotFound } from "../../services/errors";
 import { ROLES, cleanDisplayName, getSettingsDict, requireSuperadmin, setSuperadmin, superadminIds, updateSettings } from "../../services/instance";
@@ -21,7 +22,7 @@ import * as passwordResets from "../../services/passwordResets";
 import { EMAIL_RE } from "../../services/validation";
 import type { HonoEnv } from "../app";
 import { accountUser } from "../deps";
-import { body, uuidParam } from "../validate";
+import { body, query, uuidParam } from "../validate";
 import { inviteOut, sendInvite } from "./invites";
 import { AVATAR, WORKSPACE_ICON, dropObject } from "./workspaces";
 
@@ -32,7 +33,7 @@ const Uuid = z.string().uuid().transform((s) => s.toLowerCase());
 
 const InstanceSettingsPatch = z.object({
   /** Per kind: `days` and `count` (null = no limit); partial updates merge. */
-  retention: z.record(z.string(), z.record(z.string(), z.number().int().nullable())).nullable().optional(),
+  retention: z.record(z.string(), z.record(z.string(), z.union([z.number().int(), z.literal("plan")]).nullable())).nullable().optional(),
 });
 const TestEmailIn = z.object({ to: z.string().nullable().optional() });
 const InstanceInviteIn = z.object({ email: z.string().max(320), workspace_id: Uuid, role: Role.default("member"), no_access: z.boolean().default(false) });
@@ -63,11 +64,15 @@ router.get("/instance/settings", (c) => {
 
 router.patch("/instance/settings", async (c) => {
   const ctx = c.get("ctx");
-  superadmin(c);
+  const me = superadmin(c);
   const b = await body(c, InstanceSettingsPatch);
-  // Null means "not given", except inside `retention`, where a null limit means "no limit".
+  // Null means "not given", except inside `retention`, where a null limit means "no limit" and "plan" takes a limit away.
   const changes = Object.fromEntries(Object.entries(b).filter(([, v]) => v !== null && v !== undefined));
-  return c.json(ctx.db.tx(() => updateSettings(ctx, changes)));
+  return c.json(ctx.db.tx(() => {
+    const out = updateSettings(ctx, changes);
+    audit.record(ctx, audit.byUser(me), "settings.changed", { kind: "settings", label: Object.keys(changes).join(", ") }, { changes });
+    return out;
+  }));
 });
 
 /** The original's SMTP settings. Here the platform sends email: only `configured` and `from` say anything. */
@@ -99,6 +104,31 @@ router.post("/instance/email/test", async (c) => {
   return c.json({ ok: true, to });
 });
 
+const AuditQuery = z.object({
+  workspace_id: Uuid.optional(), actor_id: z.string().max(100).optional(), action: z.string().max(100).optional(),
+  q: z.string().max(200).optional(), before: z.coerce.number().int().positive().optional(),
+});
+
+/** The audit log of the whole installation, newest first, a page at a time (`next` is the `before` of the next page).
+ *  Owners only. The plan must include it (`audit_log`); events are written on every plan. */
+router.get("/instance/audit", (c) => {
+  const ctx = c.get("ctx");
+  superadmin(c);
+  checkFeature(ctx, "audit_log", "The audit log");
+  return c.json({ ...audit.list(ctx, query(c, AuditQuery)), actions: audit.actions(ctx) });
+});
+
+/** The same events as a CSV file (the filters apply, not the page). */
+router.get("/instance/audit.csv", (c) => {
+  const ctx = c.get("ctx");
+  superadmin(c);
+  checkFeature(ctx, "audit_log", "The audit log");
+  const { before: _before, ...filters } = query(c, AuditQuery);
+  return new Response(audit.csv(ctx, filters), {
+    headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="audit-log-${nowIso().slice(0, 10)}.csv"`, "Cache-Control": "no-store" },
+  });
+});
+
 /** Pending invites across every workspace. */
 router.get("/instance/invites", (c) => {
   const ctx = c.get("ctx");
@@ -120,7 +150,10 @@ router.post("/instance/invites", async (c) => {
   const user = ctx.db.one<User>("user", 'SELECT * FROM "user" WHERE lower(email) = ?', email);
   if (user) {
     if (getMembership(ctx, ws.id, user.id)) throw new Invalid(`${user.name || email} is already in “${ws.name}”`);
-    ctx.db.tx(() => addMembership(ctx, ws, user.id, b.role, b.no_access, { notifyBy: me }));
+    ctx.db.tx(() => {
+      addMembership(ctx, ws, user.id, b.role, b.no_access, { notifyBy: me });
+      audit.record(ctx, audit.byUser(me), "member.added", audit.userTarget(ctx, user.id, ws.id), { role: b.role });
+    });
     return c.json({ added: true, email }, 201);
   }
   await sendInvite(ctx, ws, email, b.role, me, { noAccess: b.no_access });
@@ -130,13 +163,18 @@ router.post("/instance/invites", async (c) => {
 /** Create an account with a password, optionally adding it to a workspace. */
 router.post("/instance/users", async (c) => {
   const ctx = c.get("ctx");
-  superadmin(c);
+  const me = superadmin(c);
   const b = await body(c, NewUserIn);
   const ws = b.workspace_id ? ctx.db.get<Workspace>("workspace", b.workspace_id) : undefined;
   if (b.workspace_id && !ws) throw new NotFound("Workspace not found");
   if (ws) checkSeat(ctx, "\u0000new"); // before the account exists, so a full plan leaves none behind
   const created = await authAdmin.createUser(ctx, cleanDisplayName(b.name), b.email, b.password);
-  if (ws) ctx.db.tx(() => addMembership(ctx, ws, created.id, b.role, b.no_access));
+  ctx.db.tx(() => {
+    audit.record(ctx, audit.byUser(me), "user.created", audit.userTarget(ctx, created.id));
+    if (!ws) return;
+    addMembership(ctx, ws, created.id, b.role, b.no_access);
+    audit.record(ctx, audit.byUser(me), "member.added", audit.userTarget(ctx, created.id, ws.id), { role: b.role });
+  });
   return c.json({ id: created.id, email: created.email, name: created.name }, 201);
 });
 
@@ -148,13 +186,14 @@ router.post("/instance/users/:user_id/password", async (c) => {
   getUser(ctx, userId);
   await authAdmin.setUserPassword(ctx, userId, b.password, { by: me.id });
   passwordResets.forget(ctx, userId);
+  audit.record(ctx, audit.byUser(me), "user.password_set", audit.userTarget(ctx, userId));
   return c.json({ ok: true });
 });
 
 /** Email the account a link to choose a new password (Settings → Users), as if they'd asked for it. */
 router.post("/instance/users/:user_id/reset-link", async (c) => {
   const ctx = c.get("ctx");
-  superadmin(c);
+  const me = superadmin(c);
   const userId = c.req.param("user_id");
   const user = getUser(ctx, userId);
   if (passwordResets.deactivated(ctx, userId)) throw new Invalid(`${user.name || user.email} is deactivated. Reactivate the account first.`);
@@ -162,6 +201,7 @@ router.post("/instance/users/:user_id/reset-link", async (c) => {
     throw new Invalid(`${user.name || user.email} signs in with GitHub or Google and has no password. Use Set password… to give them one.`);
   }
   await passwordResets.sendLink(ctx, user);
+  audit.record(ctx, audit.byUser(me), "user.reset_link_sent", audit.userTarget(ctx, userId));
   return c.json({ ok: true, email: user.email });
 });
 
@@ -174,7 +214,7 @@ function previewKeys(storageKey: string): string[] {
 /** Permanently delete a workspace with all its boards, rows, files and members. */
 router.delete("/instance/workspaces/:workspace_id", async (c) => {
   const ctx = c.get("ctx");
-  superadmin(c);
+  const me = superadmin(c);
   const ws = ctx.db.get<Workspace>("workspace", uuidParam(c, "workspace_id"));
   if (!ws) throw new NotFound("Workspace not found");
   const keys = ctx.db.raw<{ storage_key: string }>("SELECT storage_key FROM stored_file WHERE workspace_id = ?", ws.id).map((r) => r.storage_key);
@@ -184,6 +224,7 @@ router.delete("/instance/workspaces/:workspace_id", async (c) => {
   ctx.db.tx(() => {
     ctx.db.run("DELETE FROM nav_position WHERE workspace_id = ?", ws.id);
     ctx.db.run("DELETE FROM workspace WHERE id = ?", ws.id); // boards, rows, pages, members… cascade
+    audit.record(ctx, audit.byUser(me), "workspace.deleted", { kind: "workspace", id: ws.id, label: ws.name, workspace_id: ws.id }, { files: keys.length });
   });
   ctx.info.clear();
   // Best effort; the rows are already gone.
@@ -234,7 +275,11 @@ router.put("/instance/users/:user_id/deactivated", async (c) => {
   const me = superadmin(c);
   const userId = c.req.param("user_id");
   const b = await body(c, z.object({ deactivated: z.boolean() }));
-  const at = ctx.db.tx(() => accounts.setDeactivated(ctx, userId, b.deactivated, { by: me.id }));
+  const at = ctx.db.tx(() => {
+    const done = accounts.setDeactivated(ctx, userId, b.deactivated, { by: me.id });
+    audit.record(ctx, audit.byUser(me), b.deactivated ? "user.deactivated" : "user.reactivated", audit.userTarget(ctx, userId));
+    return done;
+  });
   return c.json({ ok: true, deactivated_at: at });
 });
 
@@ -252,7 +297,12 @@ router.delete("/instance/users/:user_id", async (c) => {
   const me = superadmin(c);
   const userId = c.req.param("user_id");
   const avatar = AVATAR.key(getUser(ctx, userId));
-  const plan = ctx.db.tx(() => accounts.deleteUser(ctx, userId, me));
+  const plan = ctx.db.tx(() => {
+    const gone = audit.userTarget(ctx, userId);
+    const done = accounts.deleteUser(ctx, userId, me);
+    audit.record(ctx, audit.byUser(me), "user.deleted", gone);
+    return done;
+  });
   await dropObject(ctx, avatar);
   return c.json({ ok: true, workspaces: plan });
 });
@@ -272,10 +322,13 @@ router.put("/instance/users/:user_id/workspaces/:workspace_id", async (c) => {
   const b = await body(c, MembershipIn);
   ctx.db.tx(() => {
     const [ws, m] = membership(ctx, userId, wsId);
-    if (!m) addMembership(ctx, ws, userId, b.role, b.no_access, { notifyBy: me });
-    else {
+    if (!m) {
+      addMembership(ctx, ws, userId, b.role, b.no_access, { notifyBy: me });
+      audit.record(ctx, audit.byUser(me), "member.added", audit.userTarget(ctx, userId, ws.id), { role: b.role });
+    } else {
       ctx.db.run("UPDATE workspace_member SET role = ? WHERE id = ?", b.role, m.id);
       forgetMemberships(ctx);
+      if (m.role !== b.role) audit.record(ctx, audit.byUser(me), "member.role_changed", audit.userTarget(ctx, userId, ws.id), { from: m.role, to: b.role });
     }
   });
   return c.json({ ok: true });
@@ -284,20 +337,26 @@ router.put("/instance/users/:user_id/workspaces/:workspace_id", async (c) => {
 /** Grant or revoke superadmin. The installation always keeps at least one. */
 router.put("/instance/users/:user_id/superadmin", async (c) => {
   const ctx = c.get("ctx");
-  superadmin(c);
+  const me = superadmin(c);
   const userId = c.req.param("user_id");
   const b = await body(c, z.object({ superadmin: z.boolean() }));
   getUser(ctx, userId);
-  ctx.db.tx(() => setSuperadmin(ctx, userId, b.superadmin));
+  ctx.db.tx(() => {
+    setSuperadmin(ctx, userId, b.superadmin);
+    audit.record(ctx, audit.byUser(me), b.superadmin ? "user.owner_granted" : "user.owner_removed", audit.userTarget(ctx, userId));
+  });
   return c.json({ ok: true, superadmin: b.superadmin });
 });
 
 router.delete("/instance/users/:user_id/workspaces/:workspace_id", (c) => {
   const ctx = c.get("ctx");
-  superadmin(c);
-  const [, m] = membership(ctx, c.req.param("user_id"), uuidParam(c, "workspace_id"));
+  const me = superadmin(c);
+  const [ws, m] = membership(ctx, c.req.param("user_id"), uuidParam(c, "workspace_id"));
   if (!m) throw new NotFound("Not a member");
-  ctx.db.run("DELETE FROM workspace_member WHERE id = ?", m.id);
+  ctx.db.tx(() => {
+    ctx.db.run("DELETE FROM workspace_member WHERE id = ?", m.id);
+    audit.record(ctx, audit.byUser(me), "member.removed", audit.userTarget(ctx, m.user_id, ws.id));
+  });
   forgetMemberships(ctx);
   return c.json({ ok: true });
 });

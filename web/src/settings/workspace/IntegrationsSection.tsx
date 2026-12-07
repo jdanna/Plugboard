@@ -11,7 +11,9 @@ import { useToast } from "../../components/ui/toast";
 import { ProviderIcon } from "../../fields/icons";
 import { useWorkspace } from "../../layout/workspace";
 import { api, errorMessage } from "../../lib/api";
-import { useApiAction, useConnections, useMeta } from "../../lib/hooks";
+import { PlanNote } from "../../components/PlanNote";
+import { useApiAction, useConnections, useMe, useMeta } from "../../lib/hooks";
+import { integrationLocked } from "../../lib/plan";
 import {
   availableProviders, connectFields, holdsRecords, missingCredential, platformApp, providerOf, providerToConnect, serverApp,
   settingsFields, shownValues, writableLabels,
@@ -64,6 +66,7 @@ function WriteAccess({ provider, connection }: { provider?: ProviderMeta; connec
 export function IntegrationsSection() {
   const ws = useWorkspace()!;
   const meta = useMeta();
+  const me = useMe().data;
   const connections = useConnections(ws.id);
   const run = useApiAction();
   const confirm = useConfirm();
@@ -93,7 +96,9 @@ export function IntegrationsSection() {
         {connections.isLoading && <Spinner />}
         {(connections.data ?? []).map((c) => {
           const p = providerOf(meta.data, c.provider);
-          const status = STATUS[c.status];
+          // The plan does not include the provider (after a change to a smaller plan): no sync, import or sign-in.
+          const paused = c.paused === "plan";
+          const status = paused ? { label: "Paused: not in your plan", color: "orange" as const } : STATUS[c.status];
           const summary = [p?.label ?? c.provider, c.account_name, holdsRecords(p) && c.last_sync_at && `synced ${timeAgo(c.last_sync_at)}`,
             c.usable_by === "members" ? "usable by members" : "usable by admins", c.read_only && "read-only", c.webhook_registered === false && "no webhook", writeSummary(p, c)].filter(Boolean).join(" · ");
           return (
@@ -105,19 +110,20 @@ export function IntegrationsSection() {
                   <Pill color={status.color}>{status.label}</Pill>
                 </div>
                 <div className="hint">{summary}</div>
-                {c.last_error && <div className="error-text" style={{ overflowWrap: "anywhere" }}>{c.last_error}</div>}
+                {paused && <div className="hint">It makes no sync and no import now. Its cell values and files stay readable.</div>}
+                {!paused && c.last_error && <div className="error-text" style={{ overflowWrap: "anywhere" }}>{c.last_error}</div>}
               </div>
               <div className="list-row-end">
-                {c.status === "connected" && !!p?.imports.length && (
+                {!paused && c.status === "connected" && !!p?.imports.length && (
                   <Link className="btn ghost sm" to={`/import?from=integration:${c.id}`}><DownloadIcon /> Import</Link>
                 )}
-                {c.status === "connected" && holdsRecords(p) && (
+                {!paused && c.status === "connected" && holdsRecords(p) && (
                   <button className="btn ghost sm" onClick={() => run(() => api.post(`/connections/${c.id}/sync`), { failed: "Couldn't sync", ok: "Sync queued", invalidate })}>
                     <ReloadIcon /> Sync now
                   </button>
                 )}
                 {/* Without OAuth the credentials are the sign-in: entering working ones in Settings reconnects. */}
-                {c.status !== "connected" && (p?.oauth === false
+                {!paused && c.status !== "connected" && (p?.oauth === false
                   ? <button className="btn sm primary" onClick={() => setEditing(c)}>Update credentials</button>
                   : <button className="btn sm primary" onClick={() => signIn(c)}>{c.status === "pending" ? "Sign in" : "Reconnect"}</button>)}
                 <button className="btn ghost sm" onClick={() => setEditing(c)}>Settings</button>
@@ -134,18 +140,25 @@ export function IntegrationsSection() {
         {connections.data && !connections.data.length && <div className="hint">Nothing connected yet.</div>}
       </SettingsCard>
       {connections.data && providers.length > 0 && <SettingsCard title="Available">
-        {providers.map((p) => (
-          <div key={p.key} className="list-row integration-row">
-            <span className="integration-icon"><ProviderIcon provider={p} size={20} /></span>
-            <div className="grow">
-              <div className="strong">{p.label}</div>
-              <div className="hint">{p.description}</div>
+        {providers.some((p) => integrationLocked(me, p.key)) && <PlanNote>Your plan does not include every integration.</PlanNote>}
+        {providers.map((p) => {
+          const locked = integrationLocked(me, p.key);
+          return (
+            <div key={p.key} className="list-row integration-row">
+              <span className="integration-icon"><ProviderIcon provider={p} size={20} /></span>
+              <div className="grow">
+                <div className="row" style={{ gap: 8 }}>
+                  <span className="strong">{p.label}</span>
+                  {locked && <span className="plan-badge">Not in your plan</span>}
+                </div>
+                <div className="hint">{p.description}</div>
+              </div>
+              <button className="btn sm" disabled={locked} title={locked ? "Your plan does not include this integration" : undefined} onClick={() => setConnecting(p)}>
+                {connections.data.some((c) => c.provider === p.key) ? "Connect another" : "Connect"}
+              </button>
             </div>
-            <button className="btn sm" onClick={() => setConnecting(p)}>
-              {connections.data.some((c) => c.provider === p.key) ? "Connect another" : "Connect"}
-            </button>
-          </div>
-        ))}
+          );
+        })}
       </SettingsCard>}
       <ConnectDialog workspaceId={ws.id} provider={connecting} onClose={() => setConnecting(null)} />
       <ConnectionSettings connection={editing} provider={providerOf(meta.data, editing?.provider)} onClose={() => setEditing(null)} />

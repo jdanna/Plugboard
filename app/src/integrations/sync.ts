@@ -13,6 +13,7 @@ import type { Ctx } from "../ctx";
 import { ids, nowIso } from "../db/sql";
 import { typesWith } from "../fields/base";
 import type { Automation, Board, ExternalRecord, Field, IntegrationConnection, Row } from "../models";
+import { integrationOn } from "../services/entitlements";
 import { type Actor, actor as makeActor } from "../services/actor";
 import { ServiceError } from "../services/errors";
 import { RECORD_CHANGED, ROWS_BULK, type DomainEvent, domainEvent, enqueue, publish } from "../services/events";
@@ -79,6 +80,7 @@ function path(fieldId: string): string {
 
 /** Queue a sync unless one is waiting already (a running one may have read before the latest change, so it doesn't count). */
 export function requestSync(ctx: Ctx, conn: IntegrationConnection): boolean {
+  if (!integrationOn(ctx, conn.provider)) return false; // the plan does not include the provider: the connection is paused
   const waiting = ctx.db.value("SELECT id FROM job WHERE kind = 'integration_sync' AND ref = ? AND status = 'pending' LIMIT 1", conn.id);
   if (waiting !== undefined) return false;
   enqueue(ctx, "integration_sync", { connection_id: conn.id }, { maxAttempts: 2 });
@@ -86,14 +88,14 @@ export function requestSync(ctx: Ctx, conn: IntegrationConnection): boolean {
 }
 
 /** The providers that keep records, so have something to sync. */
-function syncing(): string[] {
-  return [...PROVIDERS].filter(([, p]) => Object.keys(p.entities).length).map(([name]) => name);
+function syncing(ctx: Ctx): string[] {
+  return [...PROVIDERS].filter(([name, p]) => Object.keys(p.entities).length && integrationOn(ctx, name)).map(([name]) => name);
 }
 
 /** When the integrations pass next has work (ms since the epoch), or null: the earliest `next_sync_at` of a connected
  *  connection whose provider keeps records; now for one without a time yet (new, or reconnected). */
 export function nextDue(ctx: Ctx): number | null {
-  const providers = ids(syncing());
+  const providers = ids(syncing(ctx));
   if (ctx.db.value(`SELECT 1 FROM integration_connection WHERE status = 'connected' AND next_sync_at IS NULL
       AND provider IN (SELECT value FROM json_each(?)) LIMIT 1`, providers) !== undefined) return Date.now();
   const at = ctx.db.value<string | null>(`SELECT MIN(next_sync_at) FROM integration_connection WHERE status = 'connected'

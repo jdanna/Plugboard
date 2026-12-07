@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { type Ctx, clientId } from "../ctx";
 import { edition } from "../edition";
 import { API_KEY_HASH, type Auth, parseCookies, userFromCookie } from "./deps";
+import * as audit from "../services/audit";
 import { sha256Hex } from "../services/validation";
 import { mountRoutes } from "./routes";
 import { AVATAR } from "./routes/workspaces";
@@ -24,6 +25,34 @@ const AUTH_BODY_BYTES = 64 * 1024;
  *     which would tell that site who opens a page that shows the picture.
  *   - `change-password` always signs the other devices out (`revokeOtherSessions`).
  *  Every other request goes through as it is. */
+/** The audit events of an auth request that Better Auth's own hooks do not show (services/audit.ts): a refused
+ *  password sign-in, and a changed password. Returns what to call with the response. A sign-in that works is written
+ *  where its session is made (auth/auth.ts). */
+async function authAudit(ctx: Ctx, req: Request): Promise<((res: Response) => void) | null> {
+  if (req.method.toUpperCase() !== "POST") return null;
+  const path = new URL(req.url).pathname.toLowerCase().replace(/\/+$/, "");
+  if (path.endsWith("/change-password")) {
+    const user = userFromCookie(ctx, parseCookies(req.headers.get("cookie")));
+    return (res) => {
+      if (res.ok && user) audit.record(ctx, audit.byUser(user), "user.password_changed", audit.userTarget(ctx, user.id));
+    };
+  }
+  if (!path.endsWith("/sign-in/email")) return null;
+  // The address that was tried, from a copy of a small body. A large body is not read here.
+  let email = "";
+  if (Number(req.headers.get("content-length") ?? 0) <= 2000) {
+    try {
+      const sent = JSON.parse(await req.clone().text()) as { email?: unknown };
+      if (typeof sent?.email === "string") email = sent.email.trim().toLowerCase().slice(0, 200);
+    } catch {
+      // not JSON: Better Auth refuses it
+    }
+  }
+  return (res) => {
+    if (res.status === 401 || res.status === 403) audit.record(ctx, { type: "user", user_id: null, label: email }, "user.sign_in_failed", { kind: "user", label: email });
+  };
+}
+
 export async function authRequest(ctx: Ctx, req: Request): Promise<[Request, (() => void) | null]> {
   if (req.method.toUpperCase() !== "POST") return [req, null];
   let path = new URL(req.url).pathname;
@@ -117,9 +146,11 @@ function build(): Hono<HonoEnv> {
 
   api.all("/api/auth/*", async (c) => {
     const ctx = c.get("ctx");
+    const note = await authAudit(ctx, c.req.raw);
     const [request, after] = await authRequest(ctx, c.req.raw);
     const res = await c.env.tenant.auth(ctx.tenant.origin).handler(request);
     if (after && res.ok) after();
+    note?.(res);
     return res;
   });
 

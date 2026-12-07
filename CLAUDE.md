@@ -128,6 +128,16 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 - Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
 - Do not put secrets in the repository. `.env` is git-ignored.
 
+### Audit log
+
+- `services/audit.ts` `record(ctx, by, action, target?, detail?)` writes one row of `audit_event`. Call it in the
+  transaction of the change. It never throws. An event holds no secret, token, password or cell value.
+- It covers accounts, members, workspaces, pages, public links, automations, webhooks, API keys, connections, exports,
+  imports, restores and instance settings. Item edits stay in `row_activity`. A new action that changes access or
+  settings must call `record`.
+- Owners read it in Settings (`GET /instance/audit`, `/instance/audit.csv`). The retention kind `audit_events`
+  (365 days) trims the table.
+
 ### Live feed
 
 Call `publish` to push a message to `ctx.live`. The `TenantDO` broadcasts after the request. The frontend's

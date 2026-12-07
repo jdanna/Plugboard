@@ -7,6 +7,8 @@ import { NewWorkspaceDialog } from "../../layout/NewWorkspaceDialog";
 import { useSetWorkspace } from "../../layout/workspace";
 import { api } from "../../lib/api";
 import { useApiAction, useMe } from "../../lib/hooks";
+import { hasRoom, planLimits } from "../../lib/plan";
+import { PlanNote } from "../../components/PlanNote";
 import { ADD_ROLE_OPTIONS, addRole } from "../../lib/types";
 import { formatDate } from "../../lib/util";
 import { useToast } from "../../components/ui/toast";
@@ -20,9 +22,17 @@ export function WorkspacesSection() {
   const toast = useToast();
   const [open, setOpen] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  // The plan's number of workspaces (hosted). The count is the list's own, so it is right after a create or a delete.
+  const limit = planLimits(useMe().data)?.workspaces.limit ?? null;
+  const count = workspaces.data?.length ?? 0;
+  const room = hasRoom(limit === null ? null : { used: count, limit });
   return (
     <SettingsSection title="Workspaces" description="Every workspace in your organization, its members, and the only place a workspace can be deleted."
-      actions={<button className="btn sm primary" onClick={() => setCreating(true)}><PlusIcon /> New workspace</button>}>
+      actions={<button className="btn sm primary" disabled={!room} title={room ? undefined : "Your plan has no room for another workspace"}
+        onClick={() => setCreating(true)}><PlusIcon /> New workspace</button>}>
+      {limit !== null && workspaces.data && (room
+        ? <p className="hint">{count} of {limit} workspace{limit === 1 ? "" : "s"} in your plan.</p>
+        : <PlanNote>Your plan allows {limit} workspace{limit === 1 ? "" : "s"}, and {limit === 1 ? "it is" : "all are"} in use.</PlanNote>)}
       <SettingsCard>
         {workspaces.isLoading && <Spinner />}
         {workspaces.data?.map((w) => (

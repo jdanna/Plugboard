@@ -10,6 +10,7 @@ import type { Ctx } from "../../ctx";
 import { nowIso, uuid } from "../../db/sql";
 import type { Invite, User, Workspace } from "../../models";
 import { requireWorkspace } from "../../services/access";
+import * as audit from "../../services/audit";
 import * as authAdmin from "../../services/authAdmin";
 import { Invalid, NotFound } from "../../services/errors";
 import { INVITE_RATE_PER_MINUTE, INVITE_TTL_DAYS, MAX_DISPLAY_NAME, MAX_PENDING_INVITES, MAX_WORKSPACE_NAME, cleanDisplayName, isSuperadmin } from "../../services/instance";
@@ -94,6 +95,7 @@ export async function sendInvite(ctx: Ctx, workspace: Workspace, email: string, 
       eyebrow: "Invitation",
     });
     mail.queue(ctx, email, heading, text, page);
+    audit.record(ctx, audit.byUser(inviter), "invite.sent", { kind: "invite", id: invite.id, label: email, workspace_id: workspace.id }, { role });
     return invite;
   });
 }
@@ -123,8 +125,12 @@ router.post("/invites/:invite_id/resend", async (c) => {
 
 router.delete("/invites/:invite_id", (c) => {
   const ctx = c.get("ctx");
-  const invite = adminInvite(ctx, uuidParam(c, "invite_id"), currentUser(c));
-  ctx.db.run("DELETE FROM invite WHERE id = ?", invite.id);
+  const auth = currentUser(c);
+  const invite = adminInvite(ctx, uuidParam(c, "invite_id"), auth);
+  ctx.db.tx(() => {
+    ctx.db.run("DELETE FROM invite WHERE id = ?", invite.id);
+    audit.record(ctx, auth.actor, "invite.revoked", { kind: "invite", id: invite.id, label: invite.email, workspace_id: invite.workspace_id });
+  });
   return c.json({ ok: true });
 });
 
@@ -179,6 +185,8 @@ router.post("/invites/accept/:token", async (c) => {
     const ws = ctx.db.get<Workspace>("workspace", invite.workspace_id);
     if (ws && !getMembership(ctx, ws.id, userId)) addMembership(ctx, ws, userId, invite.role, invite.no_access);
     ctx.db.update("invite", { accepted_at: nowIso(), updated_at: nowIso() }, "id = ?", invite.id);
+    audit.record(ctx, { type: "user", user_id: userId, label: invite.email }, "invite.accepted",
+      { kind: "invite", id: invite.id, label: invite.email, workspace_id: invite.workspace_id }, { new_account: !existing });
   });
   return c.json({ ok: true, email: invite.email, existing_account: existing, workspace_id: invite.workspace_id });
 });

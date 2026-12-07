@@ -8,10 +8,12 @@ import type { Ctx } from "../../ctx";
 import { ids, nowIso } from "../../db/sql";
 import { type Board, type Folder, type User, type View, type Workspace, type WorkspaceMember, isPrivate } from "../../models";
 import * as appearance from "../../services/appearance";
+import * as audit from "../../services/audit";
 import { Visibility, memberAccess, normalizeAccess, requireWorkspace, scopeOf, setAccess } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import * as authAdmin from "../../services/authAdmin";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
+import { checkWorkspaces } from "../../services/entitlements";
 import { DataGraph } from "../../services/graph";
 import { MAX_WORKSPACE_NAME, ROLES, cleanDisplayName, isSuperadmin } from "../../services/instance";
 import * as mail from "../../services/mail";
@@ -306,7 +308,12 @@ router.post("/workspaces", async (c) => {
   const { user } = accountUser(c);
   const b = await body(c, WorkspaceIn);
   if (!isSuperadmin(ctx, user.id)) throw new Forbidden("Only superadmins can create workspaces");
-  const ws = ctx.db.tx(() => createWorkspace(ctx, user.id, b.name ?? ""));
+  checkWorkspaces(ctx);
+  const ws = ctx.db.tx(() => {
+    const made = createWorkspace(ctx, user.id, b.name ?? "");
+    audit.record(ctx, audit.byUser(user), "workspace.created", { kind: "workspace", id: made.id, label: made.name, workspace_id: made.id });
+    return made;
+  });
   return c.json({ id: ws.id, name: ws.name, role: "admin" }, 201);
 });
 
@@ -318,12 +325,16 @@ router.patch("/workspaces/:workspace_id", async (c) => {
   const b = await body(c, WorkspaceIn);
   requireWorkspace(ctx, wsId, act, "admin");
   const ws = ctx.db.get<Workspace>("workspace", wsId)!;
+  const was = ws.name;
   if (b.name !== null && b.name !== undefined) {
     if (!b.name.trim()) throw new Invalid("Name is required");
     ws.name = b.name.trim();
   }
   if (b.link_previews !== null && b.link_previews !== undefined) ws.link_previews = b.link_previews;
-  ctx.db.update("workspace", { name: ws.name, link_previews: ws.link_previews, updated_at: nowIso() }, "id = ?", ws.id);
+  ctx.db.tx(() => {
+    ctx.db.update("workspace", { name: ws.name, link_previews: ws.link_previews, updated_at: nowIso() }, "id = ?", ws.id);
+    if (ws.name !== was) audit.record(ctx, act, "workspace.renamed", { kind: "workspace", id: ws.id, label: ws.name, workspace_id: ws.id }, { from: was });
+  });
   return c.json(workspaceOut(ws));
 });
 
@@ -365,7 +376,11 @@ router.post("/workspaces/:workspace_id/members", async (c) => {
     const invite = await sendInvite(ctx, ws, b.email, b.role, me, { noAccess: b.no_access });
     return c.json({ invited: true, email: invite.email, role: invite.role }, 201);
   }
-  const m = ctx.db.tx(() => addMember(ctx, ws, b.email, b.role, { noAccess: b.no_access, notifyBy: me }));
+  const m = ctx.db.tx(() => {
+    const added = addMember(ctx, ws, b.email, b.role, { noAccess: b.no_access, notifyBy: me });
+    audit.record(ctx, act, "member.added", audit.userTarget(ctx, added.user_id, ws.id), { role: added.role });
+    return added;
+  });
   return c.json(userDict(getUser(ctx, m.user_id)!, m.role), 201);
 });
 
@@ -405,6 +420,7 @@ router.post("/workspaces/:workspace_id/members/:user_id/password", async (c) => 
   if (act.type !== "user" || !isSuperadmin(ctx, me.id)) throw new Forbidden("Only superadmins can set someone's password");
   requireMember(ctx, wsId, userId);
   await authAdmin.setUserPassword(ctx, userId, b.password, { by: me.id });
+  audit.record(ctx, act, "user.password_set", audit.userTarget(ctx, userId, wsId));
   return c.json({ ok: true });
 });
 
@@ -419,7 +435,10 @@ router.patch("/workspaces/:workspace_id/members/:user_id", async (c) => {
   const m = requireMember(ctx, wsId, c.req.param("user_id"));
   checkRole(b.role);
   if (b.role !== "admin") keepAnAdmin(ctx, m, me.id);
-  ctx.db.run("UPDATE workspace_member SET role = ? WHERE id = ?", b.role, m.id);
+  ctx.db.tx(() => {
+    ctx.db.run("UPDATE workspace_member SET role = ? WHERE id = ?", b.role, m.id);
+    if (m.role !== b.role) audit.record(ctx, act, "member.role_changed", audit.userTarget(ctx, m.user_id, wsId), { from: m.role, to: b.role });
+  });
   forgetMemberships(ctx);
   return c.json({ ok: true });
 });
@@ -502,7 +521,10 @@ router.put("/workspaces/:workspace_id/members/:user_id/access", async (c) => {
     new Map(boards.map((bd) => [bd.id, new Set(views.get(bd.id)!.map((v) => v.id))])),
     new Set(grantablePages(ctx, wsId, "notebook").map((n) => n.id)),
     new Set(grantablePages(ctx, wsId, "pane").map((p) => p.id)));
-  ctx.db.tx(() => setAccess(ctx, m, access));
+  ctx.db.tx(() => {
+    setAccess(ctx, m, access);
+    audit.record(ctx, act, "member.access_changed", audit.userTarget(ctx, m.user_id, wsId));
+  });
   return c.json({ role: m.role, access: memberAccess(m) });
 });
 
@@ -514,7 +536,10 @@ router.delete("/workspaces/:workspace_id/members/:user_id", (c) => {
   requireWorkspace(ctx, wsId, act, userId === me.id ? "viewer" : "admin");
   const m = requireMember(ctx, wsId, userId);
   keepAnAdmin(ctx, m, me.id);
-  ctx.db.run("DELETE FROM workspace_member WHERE id = ?", m.id);
+  ctx.db.tx(() => {
+    ctx.db.run("DELETE FROM workspace_member WHERE id = ?", m.id);
+    audit.record(ctx, act, userId === me.id ? "member.left" : "member.removed", audit.userTarget(ctx, userId, wsId));
+  });
   forgetMemberships(ctx);
   return c.json({ ok: true });
 });
