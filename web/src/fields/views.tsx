@@ -12,6 +12,7 @@ import { dateVariants, isPast } from "./dates";
 import { formatClock, formatDuration, timerOf, totalSeconds, useNow } from "./durations";
 import { textWidth } from "./measure";
 import { isEmptyValue as isEmpty, isMultiValued, numberFormatFor, referenceElement } from "./types";
+import { htmlPreview, isHtmlColumn } from "./htmlText";
 import { markdownPreview, memberNames } from "./markdownText";
 
 /** `rowId`: the row holding the value, where the caller knows it (files open quicker with it, and on public links only so). */
@@ -21,11 +22,11 @@ export function TextView({ value }: ViewProps) {
   return isEmpty(value) ? null : <>{String(value)}</>;
 }
 
-/** Long text (Markdown) as plain text on one line: the first, then " …" when there's more. */
-export function LongTextView({ value }: ViewProps) {
+/** Long text (Markdown, or HTML when the column says so) as plain text on one line: the first, then " …" when there's more. */
+export function LongTextView({ field, value }: ViewProps) {
   const names = memberNames(useContext(BoardContext)?.members);
   if (isEmpty(value)) return null;
-  const lines = markdownPreview(String(value), names).split("\n");
+  const lines = (isHtmlColumn(field) ? htmlPreview(String(value)) : markdownPreview(String(value), names)).split("\n");
   return <>{lines[0] + (lines.length > 1 ? " …" : "")}</>;
 }
 

@@ -33,12 +33,21 @@ export class TextField extends FieldType {
 register(TextField);
 
 /** Markdown, written as notebooks are: it may hold references and images and files. A cell holding a file lets whoever
- *  sees the row read it, and keeps it from the orphan sweep. */
+ *  sees the row read it, and keeps it from the orphan sweep.
+ *  `config.html` says that the content is HTML. The server stores the text as it comes; only the browser reads the
+ *  option, and it shows the HTML in a sandboxed frame. */
 export class LongTextField extends TextField {
   static override key = "long_text";
   static override markdown = true;
   static override label = "Long text";
   static override description = "Formatted text: headings, lists, links, images and references";
+
+  static override prepareConfig(config: Record<string, unknown> | null | undefined) {
+    const cfg: Record<string, any> = { ...this.defaultConfig, ...(config ?? {}) };
+    if (cfg.html === true) cfg.html = true;
+    else delete cfg.html;
+    return cfg;
+  }
 
   override coerce(raw: unknown): unknown {
     return typeof raw !== "string" ? toText(raw) : raw.replaceAll("\r\n", "\n");

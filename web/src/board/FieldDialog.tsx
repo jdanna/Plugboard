@@ -200,6 +200,9 @@ function ConfigEditor({ board, type, config, setConfig, field, sampleRowId, sugg
           <Select value={String(config.max ?? 5)} onChange={(v) => set({ max: Number(v) })} options={[3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({ value: String(n), label: `${n} stars` }))} style={{ width: 160 }} />
         </FormField>
       );
+    case "long_text":
+      return <SwitchRow label="Content is HTML" hint="The item panel and the large view show the HTML as a page. The large view switches between the page and its text. Text that is already in the column does not change."
+        checked={config.html === true} onChange={(v) => set({ html: v })} />;
     case "date":
       return <SwitchRow label="Include time" checked={!!config.include_time} onChange={(v) => set({ include_time: v })} />;
     case "people":

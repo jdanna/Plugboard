@@ -29,6 +29,7 @@ import { isEmptyValue, isMultiValued, referenceElement, remoteFiles } from "./ty
 import { useRemoteUploadFields, useUpload } from "./upload";
 import { pickRecords, useFilePicker, usePickerFields } from "../integrations/GooglePicker";
 import { optionOf, viewFor } from "./views";
+import { htmlPreview, isHtmlColumn } from "./htmlText";
 import { markdownPreview, memberNames } from "./markdownText";
 import { MdiIcon } from "./icons";
 import { lazyNamed, useOpenedOnce } from "../lib/lazy";
@@ -302,7 +303,9 @@ function PlainTextEditor({ field, value, onChange, mode, inputMode, numeric = fa
 /** Long text is Markdown (notebooks' syntax and references, notebooks/LongText.tsx). Tables show its first line as plain
  *  text: clicking it opens a quick editor of the Markdown itself, its references as `@Name` (RefTextarea), the expand button
  *  (or the quick editor's) the large one.
- *  The item panel shows it rendered in a box that opens the large editor when clicked. */
+ *  The item panel shows it rendered in a box that opens the large editor when clicked.
+ *  A column whose content is HTML (`config.html`, fields/HtmlText.tsx) shows the text without its tags in tables, the HTML
+ *  itself in the quick editor, and the rendered HTML in the box and in the large view. */
 export function LongTextEditor({ field, value, row, onChange, mode }: EditorProps) {
   const [open, setOpen] = useState(false);
   const text = value ? String(value) : "";
@@ -319,12 +322,14 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
     unsaved.current = quick && draft !== start ? () => void onChange(draft || null).catch(() => undefined) : null;
   });
   const openLarge = (start: string | null = null) => { setFrom(start); setOpen(true); };
+  const html = isHtmlColumn(field);
   const dialog = <LongTextDialogMount open={open} onOpenChange={setOpen} field={field} row={row} value={from ?? text} canEdit onSave={(v) => onChange(v)} />;
-  if (mode === "panel") return <>{text ? <LongTextPanel value={text} canEdit onOpen={() => openLarge()} /> : (
+  if (mode === "panel") return <>{text ? <LongTextPanel value={text} html={html} canEdit onOpen={() => openLarge()} /> : (
     <div className="cell-content wrap long-text-empty" role="button" tabIndex={0} aria-label={`Edit ${field.name}`} onClick={() => openLarge()}
       onKeyDown={popoverTriggerKeys}><Placeholder>Empty</Placeholder></div>
   )}{dialog}</>;
-  const lines = markdownPreview(text, memberNames(ctx.members)).split("\n");
+  const lines = (html ? htmlPreview(text) : markdownPreview(text, memberNames(ctx.members))).split("\n");
+  const quickKeys = (e: React.KeyboardEvent<HTMLTextAreaElement>) => { textareaTabKeys(e); if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) closeQuick(); };
   const openQuick = () => {
     setDraft(text);
     setStart(text);
@@ -348,12 +353,17 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
         }
         content={
           <>
-            <RefTextarea className="textarea long-text-quick" autoFocus rows={8} value={text} onChange={setDraft} workspaceId={ctx.rootBoard.workspace_id}
-              members={ctx.members} {...nativeContextMenu}
-              aria-label={field.name} spellCheck onFocus={(e) => { const t = e.currentTarget; t.setSelectionRange(t.value.length, t.value.length); t.scrollTop = t.scrollHeight; }}
-              onKeyDown={(e) => { textareaTabKeys(e); if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) closeQuick(); }} />
+            {html ? (
+              <textarea className="textarea long-text-quick" autoFocus rows={8} defaultValue={text} onChange={(e) => setDraft(e.target.value)}
+                {...nativeContextMenu} aria-label={field.name} spellCheck={false} onKeyDown={quickKeys} />
+            ) : (
+              <RefTextarea className="textarea long-text-quick" autoFocus rows={8} value={text} onChange={setDraft} workspaceId={ctx.rootBoard.workspace_id}
+                members={ctx.members} {...nativeContextMenu}
+                aria-label={field.name} spellCheck onFocus={(e) => { const t = e.currentTarget; t.setSelectionRange(t.value.length, t.value.length); t.scrollTop = t.scrollHeight; }}
+                onKeyDown={quickKeys} />
+            )}
             <div className="long-text-quick-foot">
-              <span className="hint" title="Saves when closed, or with ⌘/Ctrl + Enter">Markdown, @ to mention or link · saves when closed</span>
+              <span className="hint" title="Saves when closed, or with ⌘/Ctrl + Enter">{html ? "HTML as text · saves when closed" : "Markdown, @ to mention or link · saves when closed"}</span>
               <button type="button" className="btn ghost sm" onClick={() => { const d = draft; closeQuick(); openLarge(d); }}>
                 <MdiIcon name="arrow-expand" size={14} /> Full editor
               </button>
@@ -369,6 +379,8 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
 
 const LongTextDialog = lazyNamed(() => import("../notebooks/LongText"), "LongTextDialog");
 const LongTextBox = lazyNamed(() => import("../notebooks/LongText"), "LongTextBox");
+const HtmlTextDialog = lazyNamed(() => import("./HtmlText"), "HtmlTextDialog");
+const HtmlTextBox = lazyNamed(() => import("./HtmlText"), "HtmlTextBox");
 
 /** The editor's chunk loads the first time it opens; it stays mounted after, so closing animates. */
 function LongTextDialogMount({ open, onOpenChange, field, row, value, canEdit, onSave }: {
@@ -378,18 +390,21 @@ function LongTextDialogMount({ open, onOpenChange, field, row, value, canEdit, o
   if (!useOpenedOnce(open)) return null;
   return (
     <Suspense fallback={null}>
-      <LongTextDialog open={open} onOpenChange={onOpenChange} title={field.name} subtitle={row.title} value={value} workspaceId={workspaceId}
-        canEdit={canEdit} onSave={onSave} />
+      {isHtmlColumn(field) ? (
+        <HtmlTextDialog open={open} onOpenChange={onOpenChange} title={field.name} subtitle={row.title} value={value} canEdit={canEdit} onSave={onSave} />
+      ) : <LongTextDialog open={open} onOpenChange={onOpenChange} title={field.name} subtitle={row.title} value={value} workspaceId={workspaceId}
+        canEdit={canEdit} onSave={onSave} />}
     </Suspense>
   );
 }
 
 /** The rendered box (its chunk shows the plain text until it loads). */
-function LongTextPanel({ value, canEdit, onOpen }: { value: string; canEdit: boolean; onOpen: () => void }) {
+function LongTextPanel({ value, html, canEdit, onOpen }: { value: string; html: boolean; canEdit: boolean; onOpen: () => void }) {
   const { rootBoard: { workspace_id: workspaceId }, members } = useBoardCtx();
+  const plain = html ? htmlPreview(value) : markdownPreview(value, memberNames(members));
   return (
-    <Suspense fallback={<div className="long-text-box loading" onClick={onOpen}><div className="long-text-box-scroll">{markdownPreview(value, memberNames(members))}</div></div>}>
-      <LongTextBox value={value} workspaceId={workspaceId} canEdit={canEdit} onOpen={onOpen} />
+    <Suspense fallback={<div className="long-text-box loading" onClick={onOpen}><div className="long-text-box-scroll">{plain}</div></div>}>
+      {html ? <HtmlTextBox value={value} canEdit={canEdit} onOpen={onOpen} /> : <LongTextBox value={value} workspaceId={workspaceId} canEdit={canEdit} onOpen={onOpen} />}
     </Suspense>
   );
 }
@@ -401,7 +416,7 @@ function LongTextReader({ field, row, value }: { field: Field; row: Row; value: 
   if (!text) return <Content wrap><Placeholder>Empty</Placeholder></Content>;
   return (
     <>
-      <LongTextPanel value={text} canEdit={false} onOpen={() => setOpen(true)} />
+      <LongTextPanel value={text} html={isHtmlColumn(field)} canEdit={false} onOpen={() => setOpen(true)} />
       <LongTextDialogMount open={open} onOpenChange={setOpen} field={field} row={row} value={text} canEdit={false} onSave={() => {}} />
     </>
   );

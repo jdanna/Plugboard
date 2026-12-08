@@ -68,7 +68,11 @@ src/notebooks/         markdown.ts (schema + Markdown tokens), Editor.tsx (TipTa
                        fields/markdownText.ts `markdownPreview`, plain text (people by name, other references as labels), without the chunk; a table cell's text opens a quick
                        popover of the Markdown itself (board/RefTextarea.tsx: references as `@Name` labels, lib/refLabels.ts, so
                        nothing else in the text changes; never the rich editor there, which escapes and drops plain text's
-                       characters on save), its expand button the large editor)
+                       characters on save), its expand button the large editor. A long text column may say its content is
+                       HTML (`config.html`, the column dialog): fields/htmlText.ts gives the plain text for cells (`htmlPreview`) and
+                       fields/HtmlText.tsx (lazy) shows the HTML in a sandboxed frame without scripts, in the item panel's box and in the
+                       large view, which switches between the page ("HTML") and its text ("Text", where it is edited). Never put that
+                       HTML into the app's own page)
 src/layout/            MaintenanceScreen (over everything during a full restore: lib/maintenance.ts, fed by api.ts's 503s and the
                        restore's status token in sessionStorage), AppShell (sidebar; on a fresh load of `/` it opens the workspace's start page, startPage.tsx: "Make home"
                        in every page menu; dragging reorders the person's own sidebar, `PUT /sidebar/…`, viewers too, and only
