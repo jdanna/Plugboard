@@ -166,8 +166,10 @@ export class Dropbox extends Provider {
   }
 
   // ── signing in ──
+  /** `force_reapprove`: Dropbox shows its approval page every time. Without it, a person who approved the app before is
+   *  sent straight back, so a new connection or a reconnect looks as if no sign-in happened. */
   authorizeParams(api: Api, redirectUri: string, state: string): Record<string, string> {
-    return { ...super.authorizeParams(api, redirectUri, state), token_access_type: "offline" };
+    return { ...super.authorizeParams(api, redirectUri, state), token_access_type: "offline", force_reapprove: "true" };
   }
 
   async revoke(api: Api): Promise<void> {
