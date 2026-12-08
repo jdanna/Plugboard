@@ -104,6 +104,9 @@ const CombineView = z.object({
   table: CombineTable.nullable().default(null),
   heights: z.record(CombineKey, z.number().int().min(1).max(500)).nullable().default(null)
     .refine((v) => v === null || Object.keys(v).length <= 50, "At most 50 heights"),
+  /** The widget's own column widths, by its column keys. The source boards' columns keep theirs. */
+  widths: z.record(CombineKey, z.number().int().min(70).max(800)).nullable().default(null)
+    .refine((v) => v === null || Object.keys(v).length <= 200, "At most 200 widths"),
 });
 
 const randomId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12);

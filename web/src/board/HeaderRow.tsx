@@ -35,9 +35,17 @@ export function HeaderRow({ board, allRows, groupRows, fields, width, setWidths,
   const patchField = (f: Field, body: Record<string, unknown>) =>
     run(() => api.patch(`/fields/${f.id}`, body), { failed: "Couldn't update column", invalidate: [["board"], ["subitems"]] });
   // Widths are each person's own (viewers' too): resizing and fitting change the column for the caller alone. A combine
-  // widget's columns stand for several boards' and aren't anyone's to size; public pages have nobody to size them for.
-  const resizable = !ctx.writeAs && !isPublic();
-  const setWidth = (f: Field, body: { width?: number; fit_width?: boolean }) => setOwnWidths(run, [[f.id, body]]);
+  // widget's columns stand for several boards' columns: their widths are the widget's (`ctx.setWidth`), never the
+  // boards'. Public pages have nobody to size them for.
+  const ownWidth = ctx.setWidth;
+  const resizable = !isPublic() && (!ctx.writeAs || !!ownWidth);
+  const setWidth = (f: Field, body: { width?: number; fit_width?: boolean }) => {
+    if (ownWidth) {
+      if (body.width !== undefined) ownWidth(f.id, body.width);
+      return;
+    }
+    return setOwnWidths(run, [[f.id, body]]);
+  };
 
   const reorder = async (fromId: string, toId: string) => {
     const allIds = [...board.fields].sort((a, b) => a.position - b.position).map((f) => f.id);
@@ -90,7 +98,7 @@ export function HeaderRow({ board, allRows, groupRows, fields, width, setWidths,
     sortable && onSort && { label: sorted?.field_id === f.id && sorted.dir === "desc" ? "Sorted descending" : "Sort descending", icon: <span style={{ width: 15, textAlign: "center" }}>↓</span>, onSelect: () => onSort(f.id, "desc") },
     sortable && onClearSort && { label: sorted?.field_id === f.id ? "Clear sort" : "Clear subitem sort", icon: <span style={{ width: 15, textAlign: "center" }}>↕</span>, onSelect: onClearSort },
     (canEdit || resizable) && { kind: "separator" },
-    resizable && { kind: "check", label: "Fit width to content", checked: !!f.fit_width, onChange: (v) => { setWidths((s) => { const n = { ...s }; delete n[f.id]; return n; }); setWidth(f, { fit_width: v }); } },
+    resizable && !ownWidth && { kind: "check", label: "Fit width to content", checked: !!f.fit_width, onChange: (v) => { setWidths((s) => { const n = { ...s }; delete n[f.id]; return n; }); setWidth(f, { fit_width: v }); } },
     resizable && !f.fit_width && { label: "Fit width now", icon: <WidthIcon />, onSelect: () => fitOnce(f) },
     canEdit && {
       kind: "sub", label: "Header", icon: <TextIcon />,

@@ -3,7 +3,7 @@
  *  widget's, saved with it. */
 import { CaretSortIcon, Cross2Icon, EyeNoneIcon, MixerHorizontalIcon, MixerVerticalIcon, PlusIcon } from "@radix-ui/react-icons";
 import { useQueries } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { BoardContext, findField, useRowParam, type BoardCtx } from "../board/context";
 import { BoardGrid } from "../board/Grid";
 import { activeFilters, FilterEditor, SortEditor } from "../board/Toolbar";
@@ -40,8 +40,15 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
   const byGroups = table.group_by === BY_GROUPS;
   // Filters on "Board" are on the boards whichever way the table groups.
   const byBoard = useMemo(() => (boards.length ? combinedBoard(id, boards, columns) : undefined), [id, boards, columns]);
-  const board = useMemo(() => (byGroups && boards.length ? combinedBoard(id, boards, columns, true) : byBoard), [byGroups, byBoard, id, boards, columns]);
+  const grouped = useMemo(() => (byGroups && boards.length ? combinedBoard(id, boards, columns, true) : byBoard), [byGroups, byBoard, id, boards, columns]);
+  // The widget's own widths stand in for the columns' (the first board's, else the type's default).
+  const board = useMemo(() => (grouped && view.widths ? { ...grouped, fields: grouped.fields.map((f) => {
+    const w = view.widths?.[f.id];
+    return w ? { ...f, width: w, fit_width: false } : f;
+  }) } : grouped), [grouped, view.widths]);
   const canEdit = canEditRole(ws?.role);
+  // The latest save, for the context's `setWidth` (kept stable, so the grid doesn't re-render on every save).
+  const setWidthRef = useRef<(fieldId: string, width: number) => void>(() => {});
   const ctx = useMemo((): BoardCtx | null => {
     if (!board || !ws) return null;
     const at = new Map(boards.map((b, i) => [b.id, i]));
@@ -54,8 +61,10 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
       },
       // Subitems (open under their items) are on boards of their own, and edit as they do there.
       own: { board: (row) => boards[at.get(row.board_id) ?? -1], canEdit },
+      // A width is saved with the widget by those who can change it; for others it lasts while the table is shown.
+      setWidth: (fieldId, width) => { if (editable) setWidthRef.current(fieldId, width); },
     };
-  }, [board, boards, columns, ws, members.data, openRow, canEdit]);
+  }, [board, boards, columns, ws, members.data, openRow, canEdit, editable]);
   const cache = useMemo(() => new WeakMap<Row, Row>(), [columns, byGroups]);
   const rows = useMemo(() => (ctx ? sortRows(combinedRows(data, columns, cache, byGroups), view.sort, ctx.board, ctx.members, (fid) => findField(ctx, fid)) : []),
     [ctx, data, columns, cache, byGroups, view.sort]);
@@ -67,6 +76,7 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
   const all = data.length === widget.sources.length;
   const save = (patch: Partial<CombineWidget>) => onChange(all ? withSources({ ...widget, ...patch }, boards) : patch, true);
   const setView = (patch: Partial<CombineView>) => save({ view: { ...view, ...patch } });
+  setWidthRef.current = (fieldId, width) => setView({ widths: { ...view.widths, [fieldId]: Math.round(width) } });
   const filters = activeFilters(view.filters).length, sorts = view.sort?.length ?? 0;
   const groupable = board ? valueGroupFields(board) : [];
   const groupBy = byGroups || groupable.some((f) => f.id === table.group_by) ? table.group_by! : BOARDS;

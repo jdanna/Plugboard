@@ -87,7 +87,8 @@ src/widgets/           layouts of widgets: WidgetGrid (12-column grid, drag to r
                        (chartData.ts, calendarLayout.ts, correlate.ts, combine.ts; widgets.test.ts; ganttLayout.ts: gantt.test.ts). Combine stands one board in for several
                        (`combinedBoard`: a field per matched column, a group per board, or per group name with `group_by: "$groups"`) and
                        renders BoardGrid with it, read-only but for cells, whose edits go to each item's own column through BoardCtx `writeAs`;
-                       items' subitem tables are their own boards' (BoardCtx `own`) and work as on a board.
+                       items' subitem tables are their own boards' (BoardCtx `own`) and work as on a board. Its column widths are the
+                       widget's (`view.widths`, saved by editors through BoardCtx `setWidth`), never the source boards'.
                        Widgets' New item fills in a draft first (draft.tsx: the field editors over a draft, NewItemDialog), created only on
                        confirm, from the preset picked beside its title (Modal `aside`) when the board has some. A pane's header search fills every widget's own
                        search (`PageSearchContext`, read by `useWidgetSearch`). Panes and home share their layout settings and header pieces

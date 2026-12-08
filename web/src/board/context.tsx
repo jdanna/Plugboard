@@ -22,6 +22,9 @@ export interface BoardCtx {
   /** With `writeAs`: each item's own board, and whether those can be edited. Items' subitem tables are on their boards'
    *  subitems boards, and work as they do there (SubitemsSection). */
   own?: { board: (row: Row) => Board | undefined; canEdit: boolean };
+  /** With `writeAs`: where a column's new width goes (a combine widget keeps its own). Unset there, its columns don't
+   *  resize; unset elsewhere, a width is the person's own for the board's column. */
+  setWidth?: (fieldId: string, width: number) => void;
 }
 
 /** A cell's edits go to `field`, as `value(v)`. */

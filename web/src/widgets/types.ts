@@ -72,7 +72,8 @@ export interface CorrelateWidget extends WidgetBase { type: "correlate"; sources
 /** A combine widget's column matched by hand: a column of some of its boards (at most one each), shown as one. */
 export interface CombineColumn { key: string; name: string; fields: string[] }
 /** A combine widget's table, as a view's config but on its own columns (keys: combine.ts). */
-export type CombineView = Pick<ViewConfig, "filters" | "sort" | "hidden" | "table" | "heights">;
+/** `widths`: the widget's own column widths (its column keys → px), saved by editors; the source boards keep theirs. */
+export type CombineView = Pick<ViewConfig, "filters" | "sort" | "hidden" | "table" | "heights"> & { widths?: Record<string, number> | null };
 /** Several boards in one table, a group each: the items' names, then the columns of the same name and type on any of them
  *  (`match` "name", the default) or `columns` (by hand), each shown as one. Each source's `filters` are `view.filters`
  *  as its board's own (combine.ts `withSources`, whenever it's saved), which its row query applies. */
