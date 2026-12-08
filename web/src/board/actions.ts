@@ -11,13 +11,14 @@ import { usePrompt } from "../components/ui/prompt";
 import { useToast } from "../components/ui/toast";
 import { api } from "../lib/api";
 import { foldersQuery, insertRow, refetchOrderedLists, refreshRow, removeRow, subitemsOf, useApiAction, useMe, useUpdateRow } from "../lib/hooks";
-import type { Board, BoardSummary, Folder, Preset, Row } from "../lib/types";
+import type { Board, BoardSummary, Folder, Preset, Row, ViewConfig } from "../lib/types";
 import { copy } from "../lib/util";
 import { openPublicLinks } from "../layout/publicLinks";
 import { exportPdf } from "../pdf/request";
 import { BOARD_FULL_HINT } from "./context";
 import { openRestoreBoard } from "../backups/restoreRequest";
 import { openMergeToBoard } from "./mergeRequest";
+import { openExcelExport } from "./excelRequest";
 
 const icon = (I: React.ComponentType) => createElement(I);
 
@@ -143,15 +144,17 @@ export function useBoardActions(workspaceId: string | undefined) {
       }, { failed: "Couldn't delete board", invalidate: [["boards", workspaceId]] });
     },
   };
-  /** `viewId`: the view open on the board's page, which "Export PDF" exports (else the board's default view); `extra`: that
-   *  page's own entries for the open view, after Export PDF. */
-  const menu = (b: BoardSummary, canEdit: boolean, viewId?: string, extra: MenuEntry[] = []): MenuEntry[] => [
+  /** `open`: the board page's open view, which "Export PDF" exports (else the board's default view), with its config and
+   *  search text, which are what "Export Excel…" calls visible; `extra`: that page's own entries for the open view, after
+   *  the exports. */
+  const menu = (b: BoardSummary, canEdit: boolean, open?: { viewId?: string; config?: ViewConfig; search?: string }, extra: MenuEntry[] = []): MenuEntry[] => [
     { label: "Open", icon: icon(EnterFullScreenIcon), onSelect: () => navigate(`/boards/${b.id}`) },
     { label: "Copy link", icon: icon(Link2Icon), onSelect: () => copy(`${location.origin}/boards/${b.id}`).then(() => toast.info("Link copied"), (e) => toast.error("Couldn't copy", e)) },
     { label: "Export PDF", icon: icon(DownloadIcon), onSelect: () => {
-      const view = viewId ?? b.default_view_id;
+      const view = open?.viewId ?? b.default_view_id;
       exportPdf({ kind: "board", id: b.id, name: b.name, selection: view ? { view_id: view } : {} });
     } },
+    { label: "Export Excel…", icon: icon(DownloadIcon), onSelect: () => openExcelExport({ boardId: b.id, name: b.name, viewId: open?.viewId ?? b.default_view_id ?? undefined, config: open?.config, search: open?.search }) },
     ...extra,
     canEdit && { kind: "separator" },
     canEdit && { label: "Rename", icon: icon(Pencil1Icon), onSelect: () => actions.rename(b) },

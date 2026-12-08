@@ -3402,7 +3402,7 @@
     "type": "object"
    },
    "ExportIn": {
-    "description": "Which rows and columns: a view's (`view_id`: its filters, sort and shown columns), or `columns` (ids in order, `$group`\nfor the group) with `filters` and `sort`; with neither, every column and row. `table` returns the text as JSON.",
+    "description": "Which rows and columns: a view's (`view_id`: its filters, sort and shown columns), or `columns` (ids in order, `$group`\nfor the group) with `filters`, `sort` and `q`; with neither, every column and row. `table` returns the text as JSON.",
     "properties": {
      "columns": {
       "anyOf": [
@@ -3437,6 +3437,19 @@
       ],
       "title": "Format",
       "type": "string"
+     },
+     "q": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Search text, as in row queries: only the items it matches",
+      "title": "Q"
      },
      "sort": {
       "description": "As in row queries",

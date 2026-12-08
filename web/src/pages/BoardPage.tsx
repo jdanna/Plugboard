@@ -222,7 +222,7 @@ export function BoardPage() {
         {/* Phones show the items only: no Automations or API & webhooks sections. */}
         <Tabs.Root value={phone ? "table" : tab} onValueChange={setTab} className="board-tabs-root">
         <div className="board-head">
-          <WithContextMenu items={() => boardActions.menu(b, ctx.canEdit, view?.id, columnItems)}>
+          <WithContextMenu items={() => boardActions.menu(b, ctx.canEdit, { viewId: view?.id, config, search }, columnItems)}>
           <div className="board-title-row">
             <PageTitle value={b.name} canEdit={ctx.canEdit} onSave={(name) => patchBoard.mutate({ name })} />
             {b.visibility === "private" && <span className="private-badge" title="Only you can see this board"><LockClosedIcon /> Private</span>}
@@ -246,7 +246,7 @@ export function BoardPage() {
               <Tabs.Trigger value="automations" className="board-tab"><LightningBoltIcon /> Automations {b.automation_count > 0 && <span className="count-badge">{b.automation_count}</span>}</Tabs.Trigger>
               <Tabs.Trigger value="integrations" className="board-tab"><Share2Icon /> API &amp; webhooks</Tabs.Trigger>
             </Tabs.List>}
-            <ActionMenu items={boardActions.menu(b, ctx.canEdit, view?.id, columnItems)} align="end">
+            <ActionMenu items={boardActions.menu(b, ctx.canEdit, { viewId: view?.id, config, search }, columnItems)} align="end">
               <button className="btn ghost icon" aria-label="Board options"><DotsHorizontalIcon /></button>
             </ActionMenu>
           </div>

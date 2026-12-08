@@ -84,6 +84,8 @@ const ExportIn = z.object({
   columns: z.array(z.string()).max(500).nullable().optional(),
   filters: dicts.default([]),
   sort: dicts.default([]),
+  /** The board page's search text: with it, the export holds only the items that the page shows. */
+  q: z.string().max(500).nullable().optional(),
   tz: tzField,
 });
 
@@ -322,7 +324,7 @@ router.post("/boards/:board_id/export", async (c) => {
   } else columns = [...valued, ...(grouped ? [GROUP_TOKEN] : [])];
   if (!columns.length) throw new Invalid("Choose at least one column");
 
-  const [rows, g] = queryRows(ctx, board, { filters, sort, limit: MAX_ROWS_PAGE, tz: b.tz }, rowGate(ctx, board, act));
+  const [rows, g] = queryRows(ctx, board, { filters, sort, q: b.q || null, limit: MAX_ROWS_PAGE, tz: b.tz }, rowGate(ctx, board, act));
   const groups = grouped ? ctx.db.all<Group>("board_group", "SELECT * FROM board_group WHERE board_id = ? ORDER BY position", board.id) : [];
   const groupNames = new Map(groups.map((gr) => [gr.id, gr.name]));
   const headers = columns.map((col) => (typeof col === "string" ? "Group" : col.name));

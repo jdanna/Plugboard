@@ -28,7 +28,10 @@ src/board/             table view: Grid.tsx (BoardGrid, SubitemsSection) → Gro
                        items go, for Move and Import); MergeDialog (a board's ⋯ "Merge to board": copy its filtered items and
                        subitems into another board, the server's plan from `/boards/{id}/merge` `preview`, whose `choices` are all
                        "Map columns" offers; opened from any board
-                       menu through the light mergeRequest.ts store, mounted lazily by AppShell). Also RowPanel,
+                       menu through the light mergeRequest.ts store, mounted lazily by AppShell); ExcelDialog (a board's ⋯
+                       "Export Excel…": visible or all columns, visible or all items, an .xlsx from `/boards/{id}/export`;
+                       "visible" is the board page's open view with its unsaved config and search, else the default view;
+                       opened the same way through excelRequest.ts). Also RowPanel,
                        Toolbar (filters/sort), FieldDialog, summary row
 src/fields/            registry (FIELD_UI: editors, alignment, panel/card behavior), views (read-only renderers), measure (fit
                        width), icons, types (type facts from /meta: isMultiValued, hasValue, isClickable, filterInput,

@@ -4566,7 +4566,7 @@ export interface components {
         /**
          * ExportIn
          * @description Which rows and columns: a view's (`view_id`: its filters, sort and shown columns), or `columns` (ids in order, `$group`
-         *     for the group) with `filters` and `sort`; with neither, every column and row. `table` returns the text as JSON.
+         *     for the group) with `filters`, `sort` and `q`; with neither, every column and row. `table` returns the text as JSON.
          */
         ExportIn: {
             /** Columns */
@@ -4584,6 +4584,11 @@ export interface components {
              * @enum {string}
              */
             format: "csv" | "xlsx" | "table";
+            /**
+             * Q
+             * @description Search text, as in row queries: only the items it matches
+             */
+            q?: string | null;
             /**
              * Sort
              * @description As in row queries
