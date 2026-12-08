@@ -70,7 +70,7 @@ src/notebooks/         markdown.ts (schema + Markdown tokens), Editor.tsx (TipTa
                        nothing else in the text changes; never the rich editor there, which escapes and drops plain text's
                        characters on save), its expand button the large editor. A long text column may say its content is
                        HTML (`config.html`, the column dialog): fields/htmlText.ts gives the plain text for cells (`htmlPreview`) and
-                       fields/HtmlText.tsx (lazy) shows the HTML in a sandboxed frame without scripts, in the item panel's box and in the
+                       fields/HtmlText.tsx (lazy) shows the HTML in a sandboxed frame without scripts, its page light or dark as the scheme is, in the item panel's box and in the
                        large view, which switches between the page ("HTML") and its text ("Text", where it is edited). Never put that
                        HTML into the app's own page)
 src/layout/            MaintenanceScreen (over everything during a full restore: lib/maintenance.ts, fed by api.ts's 503s and the

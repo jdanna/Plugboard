@@ -42,6 +42,16 @@ describe("htmlDocument", () => {
     expect(doc).toContain('<base target="_blank">');
   });
 
+  it("takes the colors of the scheme, and only plain colors", () => {
+    const dark = htmlDocument("<p>hi</p>", { dark: true, surface: "#0f0f1a", text: "#e2e8f0", link: "#65b3a1", border: "rgba(255, 255, 255, 0.14)" });
+    expect(dark).toContain("color-scheme:dark");
+    expect(dark).toContain("background:#0f0f1a;color:#e2e8f0");
+    expect(htmlDocument("<p>hi</p>")).toContain("color-scheme:light");
+    const bad = htmlDocument("x", { dark: false, surface: "red}</style><script>", text: "", link: "#000", border: "#000" });
+    expect(bad).not.toContain("<script>");
+    expect(bad).toContain("background:#ffffff;color:#12131c");
+  });
+
   it("drops meta tags that act on the page", () => {
     expect(htmlDocument('<meta http-equiv="refresh" content="0;url=https://example.com"><p>hi</p>')).not.toContain("refresh");
   });

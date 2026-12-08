@@ -1,22 +1,46 @@
 /** Long text cells whose content is HTML (`config.html`): the item panel's rendered box (`HtmlTextBox`) and the large
  *  view (`HtmlTextDialog`), which switches between the rendered HTML and its text.
- *  The HTML is never put into the app's own page. A sandboxed frame shows it: no scripts, no forms, and links open in a new tab. */
+ *  The HTML is never put into the app's own page. A sandboxed frame shows it: no scripts, no forms, and links open in a new tab.
+ *  Its page is light or dark as the app is. */
 import { Dialog } from "radix-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import { textareaTabKeys } from "../lib/indent";
 import { cx } from "../lib/util";
-import { htmlDocument } from "./htmlText";
+import { htmlDocument, LIGHT_FRAME, type FrameTheme } from "./htmlText";
 import { MdiIcon } from "./icons";
 
 /** `allow-same-origin` without `allow-scripts`: the frame still runs nothing, and this page can read the content's height. */
 const SANDBOX = "allow-same-origin allow-popups allow-popups-to-escape-sandbox";
 
-/** The rendered HTML. `fit` makes the frame as tall as its content (the box scrolls); without it the frame fills its parent
+/** The app's scheme as the frame's colors, read from the tokens on `<html>` (theme/engine.ts). */
+function readTheme(): FrameTheme {
+  if (typeof document === "undefined") return LIGHT_FRAME;
+  const root = document.documentElement;
+  const css = getComputedStyle(root);
+  const token = (name: string) => css.getPropertyValue(name);
+  return { dark: root.dataset.theme !== "light", surface: token("--surface"), text: token("--text"), link: token("--accent"), border: token("--border-strong") };
+}
+const sameTheme = (a: FrameTheme, b: FrameTheme) => a.dark === b.dark && a.surface === b.surface && a.text === b.text && a.link === b.link && a.border === b.border;
+
+/** The frame's colors now, and again after the person changes the scheme (or the system changes between light and dark). */
+function useFrameTheme(): FrameTheme {
+  const [theme, setTheme] = useState(readTheme);
+  useEffect(() => {
+    const update = () => setTheme((old) => { const next = readTheme(); return sameTheme(old, next) ? old : next; });
+    const mo = new MutationObserver(update);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "data-theme"] });
+    return () => mo.disconnect();
+  }, []);
+  return theme;
+}
+
+/** The rendered HTML, on a page with the colors of the app's scheme. `fit` makes the frame as tall as its content (the box scrolls); without it the frame fills its parent
  *  and scrolls itself. */
 export function HtmlFrame({ html, fit, title }: { html: string; fit?: boolean; title: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(72);
-  const doc = useMemo(() => htmlDocument(html), [html]);
+  const theme = useFrameTheme();
+  const doc = useMemo(() => htmlDocument(html, theme), [html, theme]);
   const measure = useCallback(() => {
     const h = frame.current?.contentDocument?.documentElement?.scrollHeight;
     if (h) setHeight(Math.min(h, 4000));

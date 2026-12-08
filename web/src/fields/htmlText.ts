@@ -28,14 +28,22 @@ export function htmlPreview(html: string | null | undefined): string {
 /** The frame's own rules. Scripts never run there (the sandbox has no `allow-scripts`); this also stops forms, plugins and
  *  loads of anything but pictures, media and fonts. */
 const FRAME_CSP = "default-src 'none'; img-src https: data:; media-src https:; font-src https: data:; style-src 'unsafe-inline'; form-action 'none'";
-const FRAME_STYLE = "html{color-scheme:light}body{margin:0;padding:12px 14px;background:#fff;color:#1f2328;" +
-  "font:14px/1.55 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;overflow-wrap:anywhere}" +
-  "img,video,table,pre{max-width:100%}img,video{height:auto}pre{white-space:pre-wrap}a{color:#0b62d6}";
+/** The colors of the frame's page: the app's scheme of the person who looks at it. */
+export interface FrameTheme { dark: boolean; surface: string; text: string; link: string; border: string }
+export const LIGHT_FRAME: FrameTheme = { dark: false, surface: "#ffffff", text: "#12131c", link: "#347969", border: "rgba(15,15,40,0.18)" };
 
-/** The document a frame shows for this HTML: links open in a new tab, and the content sits on a light page, as HTML
- *  written elsewhere expects. */
-export function htmlDocument(html: string): string {
+/** A token's value, if it is a plain color (it goes into the frame's style sheet). */
+const color = (v: string, fallback: string): string => (/^[#a-z0-9(),.%\s/-]+$/i.test(v.trim()) && v.trim() ? v.trim() : fallback);
+const frameStyle = (t: FrameTheme): string => `html{color-scheme:${t.dark ? "dark" : "light"}}body{margin:0;padding:12px 14px;` +
+  `background:${color(t.surface, LIGHT_FRAME.surface)};color:${color(t.text, LIGHT_FRAME.text)};` +
+  "font:14px/1.55 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;overflow-wrap:anywhere}" +
+  `img,video,table,pre{max-width:100%}img,video{height:auto}pre{white-space:pre-wrap}a{color:${color(t.link, LIGHT_FRAME.link)}}` +
+  `hr{border:0;border-top:1px solid ${color(t.border, LIGHT_FRAME.border)}}`;
+
+/** The document a frame shows for this HTML: links open in a new tab, and the page has the colors of the app's scheme
+ *  (light or dark) until the content sets its own. */
+export function htmlDocument(html: string, theme: FrameTheme = LIGHT_FRAME): string {
   const body = html.replace(/<meta\b[^>]*http-equiv[^>]*>/gi, "");
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">` +
-    `<base target="_blank"><style>${FRAME_STYLE}</style></head><body>${body}</body></html>`;
+    `<base target="_blank"><style>${frameStyle(theme)}</style></head><body>${body}</body></html>`;
 }
