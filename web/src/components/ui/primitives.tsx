@@ -15,6 +15,14 @@ function focusPastAside(e: Event) {
   first.focus();
 }
 
+/** A press outside a dialog closes it only on the dialog's own overlay. Radix counts a press on any node outside the
+ *  React tree as outside: a browser extension's menu or a layer that it left on the page (seen in Firefox after a long
+ *  session) closed the New item dialog when a dropdown in it was clicked. Escape and the overlay still close it. */
+function overlayOnly(e: { detail: { originalEvent: PointerEvent }; preventDefault: () => void }) {
+  const target = e.detail.originalEvent.target;
+  if (!(target instanceof Element && target.classList.contains("overlay"))) e.preventDefault();
+}
+
 export function Modal({
   open, onOpenChange, title, aside, description, children, wide, footer, className,
 }: {
@@ -31,7 +39,7 @@ export function Modal({
             element's context menu (the sidebar's, a page's or a widget's). */}
         <Dialog.Overlay className="overlay" onContextMenu={stop} />
         <Dialog.Content className={cx("dialog", wide && "wide", className)} aria-describedby={undefined} onContextMenu={stop}
-          onOpenAutoFocus={aside ? focusPastAside : undefined}>
+          onOpenAutoFocus={aside ? focusPastAside : undefined} onPointerDownOutside={overlayOnly}>
           {aside ? <div className="dialog-head">{heading}<div className="dialog-aside">{aside}</div></div> : heading}
           {description ? <Dialog.Description className="dialog-desc">{description}</Dialog.Description> : <div style={{ height: 14 }} />}
           {children}
