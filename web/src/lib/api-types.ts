@@ -4495,7 +4495,7 @@ export interface components {
         };
         /**
          * DbSizeReport
-         * @description The last finished scan. `boards` largest first. sum(boards.total) + sum(categories.bytes) + remainder_bytes = size_bytes; `remainder_bytes` is "Indexes and free space".
+         * @description The last finished scan. `boards` largest first. sum(boards.total) + sum(categories.bytes) + remainder_bytes = size_bytes; `remainder_bytes` is "Indexes and reusable space".
          */
         DbSizeReport: {
             /** Boards */

@@ -192,7 +192,7 @@ describe("the report", () => {
     expect(r.limit_bytes).toBe(DB_LIMIT_BYTES);
     expect(sum(r)).toBe(r.size_bytes);
     expect(r.remainder_bytes).toBeGreaterThan(0);
-    expect(r.remainder_label).toBe("Indexes and free space");
+    expect(r.remainder_label).toBe("Indexes and reusable space");
     expect(category(r, "notifications")).toBeGreaterThan(500);
     expect(category(r, "audit_log")).toBeGreaterThan(200);
     expect(category(r, "notebooks")).toBeGreaterThan(1000);
@@ -419,6 +419,7 @@ describe("the routes", () => {
 // ── milestones ──
 
 describe("milestone emails", () => {
+  const subject = (percent: number) => `Your organization uses ${percent}% of its database space`;
   const emails = () => db.all<{ payload: { to: string; subject: string; text: string; html: string } }>("job", "SELECT payload FROM job WHERE kind = 'send_email' ORDER BY id")
     .map((j) => j.payload);
   const at = (fraction: number) => Math.round(fraction * DB_LIMIT_BYTES);
@@ -439,24 +440,28 @@ describe("milestone emails", () => {
     expect(checkMilestones(ctx(), at(0.51))).toBe(0.5);
     const sent = emails();
     expect(sent.map((m) => m.to)).toEqual(["ana@acme.example"]); // not the deactivated owner, not the member
-    expect(sent[0].subject).toBe("Your organization's database is 50% full");
+    expect(sent[0].subject).toBe(subject(50));
     expect(sent[0].text).toContain("DATABASE SIZE");
-    expect(sent[0].text).toContain("5.1 GB of its 10.0 GB limit");
-    expect(sent[0].text).toContain("new items and edits fail");
+    expect(sent[0].text).toContain("uses 5.1 GB of 10.0 GB. 4.9 GB is still available.");
+    expect(sent[0].text).toContain("You do not need to do anything now.");
+    expect(sent[0].text).not.toContain("cannot save");
     expect(sent[0].text).toContain("empty the trash");
     expect(sent[0].text).toContain("Settings → Organization → Retention");
-    expect(sent[0].text).toContain("not in the database");
+    expect(sent[0].text).toContain("do not use this space");
     expect(sent[0].text).toContain("https://acme.example/settings/server/database");
     expect(sent[0].text).toContain("You get this email because you're an owner of this organization.");
-    expect(sent[0].html).toContain("Your organization&#x27;s database is 50% full");
+    expect(sent[0].html).toContain("Your organization uses 50% of its database space");
     expect(notifiedMilestone(ctx())).toBe(0.5);
   });
 
-  it("sends only the highest milestone when the size jumps from 40 % to 92 %", () => {
+  it("sends only the highest milestone when the size jumps from 40 % to 92 %, and says what happens when it is full", () => {
     seed();
     checkMilestones(ctx(), at(0.4));
     expect(checkMilestones(ctx(), at(0.92))).toBe(0.9);
-    expect(emails().map((m) => m.subject)).toEqual(["Your organization's database is 90% full"]);
+    const sent = emails();
+    expect(sent.map((m) => m.subject)).toEqual([subject(90)]);
+    expect(sent[0].text).toContain("When the database is full, Plugboard cannot save new items or edits. Make room soon:");
+    expect(sent[0].text).not.toContain("You do not need to do anything now.");
   });
 
   it("does not repeat at the same level, and warns again at the next milestone", () => {
@@ -466,7 +471,7 @@ describe("milestone emails", () => {
     expect(checkMilestones(ctx(), at(0.8))).toBeNull();
     expect(checkMilestones(ctx(), at(0.96))).toBe(0.95);
     expect(checkMilestones(ctx(), at(0.99))).toBeNull();
-    expect(emails().map((m) => m.subject)).toEqual(["Your organization's database is 75% full", "Your organization's database is 95% full"]);
+    expect(emails().map((m) => m.subject)).toEqual([subject(75), subject(95)]);
   });
 
   it("arms again after a drop of 5 points under the milestone, and not after a smaller drop", () => {
@@ -485,7 +490,7 @@ describe("milestone emails", () => {
     expect(notifiedMilestone(ctx())).toBe(0);
     expect(checkMilestones(ctx(), at(0.55))).toBe(0.5);
     expect(emails().map((m) => m.subject)).toEqual([
-      "Your organization's database is 90% full", "Your organization's database is 90% full", "Your organization's database is 50% full"]);
+      subject(90), subject(90), subject(50)]);
   });
 
   it("sends nothing and keeps no mark without email, then sends one email once email works", () => {
@@ -497,7 +502,7 @@ describe("milestone emails", () => {
     expect(db.meta(NOTIFIED_KEY)).toBeUndefined();
     env = mailOn();
     expect(checkMilestones(ctx(), at(0.8))).toBe(0.75);
-    expect(emails().map((m) => m.subject)).toEqual(["Your organization's database is 75% full"]);
+    expect(emails().map((m) => m.subject)).toEqual([subject(75)]);
   });
 
   it("sends nothing and keeps no mark without an active owner", () => {
@@ -512,7 +517,7 @@ describe("milestone emails", () => {
     seed();
     fakeSize = at(0.77);
     await retentionPass(ctx());
-    expect(emails().map((m) => m.subject)).toEqual(["Your organization's database is 75% full"]);
+    expect(emails().map((m) => m.subject)).toEqual([subject(75)]);
     expect([...PASSES.keys()].filter((k) => k.includes("db_size"))).toEqual([]);
   });
 });

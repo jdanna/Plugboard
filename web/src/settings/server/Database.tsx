@@ -25,12 +25,12 @@ export function DatabaseSection() {
   const s = status.data;
   const blocked = s ? refreshBlocked(s) : null;
   const refresh = () => run(async () => qc.setQueryData(STATUS_KEY, await api.post<DbSizeStatus>("/instance/database/scan")),
-    { failed: "Couldn't measure the database", invalidate: [STATUS_KEY] });
+    { failed: "Couldn't refresh the measurement", invalidate: [STATUS_KEY] });
   return (
     <SettingsSection title="Database size"
-      description="All boards, items, history, comments and settings of your organization are in one database. Its limit is 10 GB. At the limit, new items and edits fail. Files that people upload are not in the database and do not count toward the limit."
+      description="Your boards, items, history, comments and settings are kept in your organization's database, which has room for 10 GB. Files that people upload are kept separately and do not use this space."
       actions={s && (
-        <button className="btn sm" onClick={refresh} disabled={!!blocked} title={blocked ?? "Measure the database again"}>
+        <button className="btn sm" onClick={refresh} disabled={!!blocked} title={blocked ?? "Measure again"}>
           {s.scanning ? <Spinner /> : <ReloadIcon />} Refresh
         </button>
       )}>
@@ -50,33 +50,36 @@ function DatabaseBody({ s, blocked }: { s: DbSizeStatus; blocked: string | null 
         <div className="db-usage">
           <div className="db-usage-numbers">
             <span className="db-usage-big num">{formatPercent(s.used_fraction)}</span>
-            <span className="muted num">{formatSize(s.size_bytes)} used · {formatSize(s.free_bytes)} free · {formatSize(s.limit_bytes)} limit</span>
+            <span className="muted num">{formatSize(s.size_bytes)} of {formatSize(s.limit_bytes)} used · {formatSize(s.free_bytes)} available</span>
           </div>
           <div className="db-bar-wrap">
-            <div className={`usage-bar db-bar ${bar.state}`} role="meter" aria-label="Database space used" aria-valuemin={0}
+            <div className={`usage-bar db-bar ${bar.state}`} role="meter" aria-label="Database space in use" aria-valuemin={0}
               aria-valuemax={s.limit_bytes} aria-valuenow={Math.min(s.size_bytes, s.limit_bytes)}>
               <span style={{ width: `${bar.used}%` }} />
             </div>
             {milestoneMarks(s.milestones).map((m) => (
-              <div key={m.label} className="db-mark" style={{ left: `${m.at}%` }} title={`An email goes to the owners at ${m.label}`}>
+              <div key={m.label} className="db-mark" style={{ left: `${m.at}%` }} title={`Owners get a heads-up email at ${m.label}`}>
                 <span className="db-mark-label hint">{m.label}</span>
               </div>
             ))}
           </div>
           <p className="hint db-usage-note">
-            The marks show when the owners get an email. To free space, empty the trash, delete boards that you no longer
-            need, or lower how long the trash keeps items under <Link to="/settings/server/retention">Retention</Link>.
+            {bar.state === "full"
+              ? <>Space is running low. When the database is full, Plugboard cannot save new items or edits. Make room soon: </>
+              : <>Owners get a heads-up email as use passes each mark. To make room at any time, </>}
+            empty the trash, delete boards that you no longer need, or keep trashed items for a shorter time
+            under <Link to="/settings/server/retention">Retention</Link>.
           </p>
         </div>
       </SettingsCard>
 
       <SettingsCard title="What uses the space"
-        description={r ? `Estimates from the last measurement, ${timeAgo(r.computed_at)}, when the database was ${formatSize(r.size_bytes)}.`
-          : "The database has not been measured yet."}
+        description={r ? `Approximate sizes, measured ${timeAgo(r.computed_at)} (${formatSize(r.size_bytes)} in all).`
+          : "Not measured yet."}
         actions={s.scanning ? <span className="hint row"><Spinner /> {progressText(s.progress)}</span>
           : blocked ? <span className="hint">{blocked}</span> : null}>
         {!r ? (
-          <div className="empty">{s.scanning ? "Measuring the database. This can take a few minutes for a large organization." : "Select Refresh to measure the database."}</div>
+          <div className="empty">{s.scanning ? "Measuring now. For a large organization, this can take a few minutes." : "Select Refresh to see what uses the space."}</div>
         ) : <Breakdown report={r} />}
       </SettingsCard>
     </>
@@ -91,10 +94,10 @@ function Breakdown({ report: r }: { report: NonNullable<DbSizeStatus["report"]> 
     <div className="db-list">
       <h4 className="tag db-list-head">Boards</h4>
       {boards.length ? boards.map((b) => <BoardLine key={b.id} b={b} whole={whole} />) : <p className="hint">No boards.</p>}
-      <h4 className="tag db-list-head">The rest of the organization</h4>
+      <h4 className="tag db-list-head">Everything else</h4>
       {categories.map((c) => <Line key={c.key} name={c.label} bytes={c.bytes} whole={whole} />)}
       <Line name={r.remainder_label} bytes={r.remainder_bytes} whole={whole}
-        detail="Indexes that make searches fast, the structure of the database, and pages that deleted data left free for new data." />
+        detail="Indexes that keep searches fast, the database's own structure, and room that deleted data left behind. New data uses that room first." />
     </div>
   );
 }

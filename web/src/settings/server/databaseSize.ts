@@ -74,16 +74,16 @@ export function itemsText(b: Pick<DbSizeBoard, "rows" | "subitems">): string {
 
 /** Why Refresh is off, or null when it works: a scan runs, or the last one started less than 10 minutes ago. */
 export function refreshBlocked(s: Pick<DbSizeStatus, "scanning" | "next_scan_at">, now = Date.now()): string | null {
-  if (s.scanning) return "The database is being measured now.";
+  if (s.scanning) return "Measuring now.";
   if (!s.next_scan_at) return null;
   const ms = Date.parse(s.next_scan_at) - now;
   if (!(ms > 0)) return null;
   const minutes = Math.max(1, Math.ceil(ms / 60_000));
-  return `You can measure again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
+  return `You can refresh again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
 }
 
-/** "Measuring: 12 of 48 tables, 30,000 rows read." */
+/** "Measuring… 25%": the share of the tables that the scan has read. */
 export function progressText(p: DbSizeStatus["progress"]): string {
-  if (!p) return "Measuring…";
-  return `Measuring: ${p.tables_done} of ${p.tables_total} tables, ${p.rows_scanned.toLocaleString("en-US")} rows read.`;
+  if (!p || !(p.tables_total > 0)) return "Measuring…";
+  return `Measuring… ${Math.min(99, Math.floor((p.tables_done / p.tables_total) * 100))}%`;
 }

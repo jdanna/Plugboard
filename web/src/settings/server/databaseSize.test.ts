@@ -41,7 +41,9 @@ describe("database size words and numbers", () => {
 
   it("describes the progress of a scan", () => {
     expect(progressText(null)).toBe("Measuring…");
-    expect(progressText({ started_at: "", tables_done: 12, tables_total: 48, rows_scanned: 30_000 })).toBe("Measuring: 12 of 48 tables, 30,000 rows read.");
+    expect(progressText({ started_at: "", tables_done: 12, tables_total: 48, rows_scanned: 30_000 })).toBe("Measuring… 25%");
+    expect(progressText({ started_at: "", tables_done: 48, tables_total: 48, rows_scanned: 30_000 })).toBe("Measuring… 99%");
+    expect(progressText({ started_at: "", tables_done: 0, tables_total: 0, rows_scanned: 0 })).toBe("Measuring…");
   });
 });
 
@@ -81,7 +83,7 @@ describe("the list", () => {
     const r: DbSizeReport = {
       started_at: "", computed_at: "", size_bytes: 1_000, limit_bytes: 10_000_000_000, rows_scanned: 10,
       boards: [board("a", 300), board("b", 200)], categories: [{ key: "other", label: "Other", bytes: 100 }],
-      remainder_bytes: 400, remainder_label: "Indexes and free space",
+      remainder_bytes: 400, remainder_label: "Indexes and reusable space",
     };
     expect(reportTotal(r)).toBe(r.size_bytes);
   });
@@ -90,9 +92,9 @@ describe("the list", () => {
 describe("Refresh", () => {
   const now = Date.parse("2026-06-01T12:00:00Z");
   it("is off during a scan and within 10 minutes of the last one, and says why", () => {
-    expect(refreshBlocked({ scanning: true, next_scan_at: null }, now)).toBe("The database is being measured now.");
-    expect(refreshBlocked({ scanning: false, next_scan_at: "2026-06-01T12:07:30Z" }, now)).toBe("You can measure again in 8 minutes.");
-    expect(refreshBlocked({ scanning: false, next_scan_at: "2026-06-01T12:00:20Z" }, now)).toBe("You can measure again in 1 minute.");
+    expect(refreshBlocked({ scanning: true, next_scan_at: null }, now)).toBe("Measuring now.");
+    expect(refreshBlocked({ scanning: false, next_scan_at: "2026-06-01T12:07:30Z" }, now)).toBe("You can refresh again in 8 minutes.");
+    expect(refreshBlocked({ scanning: false, next_scan_at: "2026-06-01T12:00:20Z" }, now)).toBe("You can refresh again in 1 minute.");
   });
 
   it("works when no time is given or the time has passed", () => {

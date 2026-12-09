@@ -12,7 +12,7 @@
  *    REFRESH_GAP_MS. No pass scans by itself: a scan costs billed row reads.
  *  - The estimate of a row is the sum of `length(CAST(column AS BLOB))` over its columns: the bytes of a text or a blob,
  *    the digits of a number. The rest of the real size (indexes, the record headers, free pages) is the part
- *    "Indexes and free space". When the estimate is over the real size, every part is scaled down, so the parts always
+ *    "Indexes and reusable space". When the estimate is over the real size, every part is scaled down, so the parts always
  *    add up to the real size.
  *  - Milestones: the hourly retention pass (`registerPrune`, no alarm of its own) checks the size. At each upward
  *    crossing of a milestone it emails every active owner, once, for the highest milestone reached
@@ -35,6 +35,9 @@ import { registerPrune } from "./retention";
 export const DB_LIMIT_BYTES = 10_000_000_000;
 /** The fractions of DB_LIMIT_BYTES that send an email to the owners. */
 export const MILESTONES = [0.5, 0.75, 0.9, 0.95] as const;
+/** From this milestone on, the email says what happens when the database is full (the page's bar turns red at the same
+ *  point: `usageBar` in web/src/settings/server/databaseSize.ts). */
+export const URGENT_MILESTONE = 0.9;
 /** A notified milestone arms again when the size falls this far below it (5 percentage points). */
 export const REARM_POINTS = 0.05;
 /** A report older than this is stale: opening the page starts a new scan. */
@@ -82,7 +85,7 @@ export const CATEGORIES = {
   automation_runs: "Automation runs",
   webhooks: "Webhooks and their deliveries",
   integrations: "Record cache of integrations",
-  files: "File details (the files are not in the database)",
+  files: "File details (the files themselves are kept separately)",
   notifications: "Notifications",
   audit_log: "Audit log",
   accounts: "Sign-in sessions and accounts",
@@ -91,7 +94,7 @@ export const CATEGORIES = {
 } as const;
 export type Category = keyof typeof CATEGORIES;
 /** The last part of the report: the real size less every estimate. */
-export const REMAINDER_LABEL = "Indexes and free space";
+export const REMAINDER_LABEL = "Indexes and reusable space";
 
 /** How the scan reads a table. `board`: an SQL expression (on `t`, and on what `join` adds) that gives the id of the
  *  board a row belongs to, or NULL; such a row goes to `part` of that board, and a NULL to `category`. A table with no
@@ -223,7 +226,7 @@ export interface DbSizeReport {
   rows_scanned: number;
   boards: BoardSize[];
   categories: { key: Category; label: string; bytes: number }[];
-  /** "Indexes and free space": the real size less every estimate, never below 0. */
+  /** "Indexes and reusable space": the real size less every estimate, never below 0. */
   remainder_bytes: number;
   remainder_label: string;
 }
@@ -484,16 +487,19 @@ export function checkMilestones(ctx: Ctx, size = databaseSize(ctx)): number | nu
   if (!mail.configured(ctx)) return null;
   const owners = ctx.db.whereIn<User>("user", "id", superadminIds(ctx, { active: true }));
   if (!owners.length) return null;
-  const heading = `Your organization's database is ${percent(reached)} full`;
+  const heading = `Your organization uses ${percent(reached)} of its database space`;
   const url = `${ctx.tenant.origin.replace(/\/+$/, "")}/settings/server/database`;
+  const room = "empty the trash, delete boards that you no longer need, or keep trashed items for a shorter time under Settings → Organization → Retention.";
   const [text, page] = mail.render(ctx, {
     eyebrow: "Database size",
     heading,
     lines: [
-      `Your organization's database holds ${gb(size)} of its ${gb(DB_LIMIT_BYTES)} limit. ${gb(Math.max(0, DB_LIMIT_BYTES - size))} is free.`,
-      "All boards, items, history, comments and settings of your organization are in this one database. At the limit, new items and edits fail.",
-      "To free space: empty the trash, delete boards that you no longer need, or lower how long the trash keeps items under Settings → Organization → Retention.",
-      "Files that people upload are not in the database. They do not count toward this limit.",
+      `Your organization uses ${gb(size)} of ${gb(DB_LIMIT_BYTES)}. ${gb(Math.max(0, DB_LIMIT_BYTES - size))} is still available.`,
+      "The database holds your boards, items, history, comments and settings. Files that people upload are kept separately and do not use this space.",
+      // The warning of what happens when it is full waits until it is near: earlier, the email is only a note.
+      reached >= URGENT_MILESTONE
+        ? `When the database is full, Plugboard cannot save new items or edits. Make room soon: ${room}`
+        : `You do not need to do anything now. To make room at any time, ${room}`,
     ],
     button: ["See what uses the space", url],
     footer: "You get this email because you're an owner of this organization.",
