@@ -32,6 +32,7 @@ import type { HonoEnv } from "../app";
 import { actorOf } from "../deps";
 import { boardDetail, commentCounts, subitemCounts } from "../serializers";
 import { RequestInvalid, body, query, uuidParam } from "../validate";
+import { wholeBoardRows } from "../../boardCache/lines";
 import { uploadForm } from "./files";
 
 export const router = new Hono<HonoEnv>();
@@ -304,8 +305,20 @@ export function rowsPayload(ctx: Ctx, board: Board, rows: Row[], fmt = "values",
   return { rows: out, total, limit, offset };
 }
 
+/** Whether the query asks for every live row of the board, as values: what the board page loads. The time zone does not
+ *  matter: it changes only how filters read days. */
+export function isWholeBoardQuery(q: z.infer<typeof RowQuery>): boolean {
+  return !q.q && !q.filters.length && !q.sort.length && !q.group_id && !q.parent_row_id && q.offset === 0
+    && q.limit >= MAX_ROWS_PAGE && q.format === "values";
+}
+
 function queryPayload(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: Actor): Record<string, unknown> {
-  const [rows, g, total] = queryRows(ctx, board, q, rowGate(ctx, board, act));
+  const gate = rowGate(ctx, board, act);
+  // A whole board for a member with full access: from stored and kept values, without computing a value
+  // (boardCache/lines.ts). Null when the board needs every value computed.
+  const whole = gate === null && isWholeBoardQuery(q) ? wholeBoardRows(ctx, board) : null;
+  if (whole && whole.total <= MAX_ROWS_PAGE) return { rows: whole.rows, total: whole.total, limit: MAX_ROWS_PAGE, offset: 0 };
+  const [rows, g, total] = queryRows(ctx, board, q, gate);
   return rowsPayload(ctx, board, rows, q.format, g, [total, Math.min(q.limit, MAX_ROWS_PAGE), q.offset]);
 }
 

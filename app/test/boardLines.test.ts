@@ -1,0 +1,99 @@
+/** The whole-board fast path (src/boardCache/lines.ts) gives what `rowsPayload` gives, for every column type. */
+import { describe, expect, it } from "vitest";
+import { rowQuery, rowsPayload } from "../src/api/routes/rows";
+import { boardLines, someBoardRows, wholeBoardRows } from "../src/boardCache/lines";
+import type { Board } from "../src/models";
+import { backfill, settle } from "../src/services/computed";
+import { T0, addRow, board, ctx, db, field, seed, uid } from "./rowQueryWorld";
+
+function reference(b: Board): Record<string, unknown>[] {
+  const [rows, , g, total] = rowQuery(ctx, b, {});
+  return rowsPayload(ctx, b, rows, "values", g, [total, total, 0]).rows as Record<string, unknown>[];
+}
+
+function fresh(b: Board): Board {
+  return db.get<Board>("board", b.id)!;
+}
+
+describe("whole-board fast path", () => {
+  it("equals rowsPayload for every column type, as values and as JSON text", () => {
+    const w = seed(220);
+    const ref = reference(w.main);
+    const fast = wholeBoardRows(ctx, w.main);
+    expect(fast).not.toBeNull();
+    expect(fast!.total).toBe(ref.length);
+    expect(fast!.rows).toEqual(ref);
+    // The same text: key order and every value. A cached line must be what the slow path sends.
+    expect(fast!.rows.map((r) => JSON.stringify(r))).toEqual(ref.map((r) => JSON.stringify(r)));
+    const lines = boardLines(ctx, w.main)!;
+    expect(lines.lines.every((l, i) => l.startsWith(`{"id":"${ref[i].id}"`))).toBe(true);
+  });
+
+  it("gives the same rows for the clients board and the subitems board", () => {
+    const w = seed(80);
+    for (const b of [w.clients, w.sub]) expect(wholeBoardRows(ctx, fresh(b))!.rows).toEqual(reference(fresh(b)));
+  });
+
+  it("counts comments and subitems as rowsPayload does", () => {
+    const w = seed(60);
+    for (const [i, id] of w.rows.slice(0, 10).entries()) {
+      for (let k = 0; k <= i % 3; k++) {
+        db.insert("row_comment", { id: uid(), row_id: id, author_id: w.users[0], body: "hi", deleted_at: k === 2 ? T0 : null, created_at: T0, updated_at: T0 });
+      }
+    }
+    const fast = wholeBoardRows(ctx, w.main)!.rows;
+    expect(fast).toEqual(reference(w.main));
+    expect(fast.some((r) => (r.comment_count as number) > 0)).toBe(true);
+    expect(fast.some((r) => (r.subitem_count as number) > 0)).toBe(true);
+  });
+
+  it("keeps to the reference after edits, links and trashed rows, once values settle", () => {
+    const w = seed(120);
+    const row = db.get<{ data: Record<string, unknown> }>("row", w.rows[3])!;
+    db.update("row", { data: { ...row.data, [w.f.value]: 777, [w.f.name]: "Changed" } }, "id = ?", w.rows[3]);
+    db.run("UPDATE \"row\" SET deleted_at = ? WHERE id = ?", T0, w.rows[4]);
+    db.insert("row_link", { id: uid(), field_id: w.f.client, source_row_id: w.rows[5], target_row_id: w.clientRows[0], position: 9, created_at: T0 });
+    settle(ctx);
+    expect(wholeBoardRows(ctx, w.main)!.rows).toEqual(reference(w.main));
+  });
+
+  it("refuses a board whose kept values are not current, and serves it again after the backfill", () => {
+    const w = seed(40);
+    db.run("UPDATE board SET computed_version = computed_version + 1 WHERE id = ?", w.main.id);
+    expect(wholeBoardRows(ctx, fresh(w.main))).toBeNull();
+    backfill(ctx, 10_000);
+    expect(wholeBoardRows(ctx, fresh(w.main))!.rows).toEqual(reference(fresh(w.main)));
+  });
+
+  it("refuses a board with a volatile column", () => {
+    const w = seed(20);
+    field(w.main, "Age", "formula", { expression: "TODAY()" });
+    settle(ctx);
+    backfill(ctx, 10_000);
+    expect(wholeBoardRows(ctx, fresh(w.main))).toBeNull();
+  });
+
+  it("serves a board without a primary column and an empty board", () => {
+    const w = seed(5);
+    const plain = board(w.ws, "No primary");
+    const notes = field(plain, "Notes", "text");
+    addRow(plain, { [notes]: "x" });
+    addRow(plain, {});
+    backfill(ctx, 1000);
+    expect(wholeBoardRows(ctx, fresh(plain))!.rows).toEqual(reference(fresh(plain)));
+    const empty = board(w.ws, "Empty");
+    field(empty, "Name", "text", {}, true);
+    expect(wholeBoardRows(ctx, fresh(empty))).toEqual({ rows: [], total: 0 });
+  });
+
+  it("gives some rows in board order and leaves out ids that are not live rows of the board", () => {
+    const w = seed(50);
+    const want = [w.rows[9], w.rows[2], w.clientRows[0], "00000000-0000-4000-8000-999999999999"];
+    db.run("UPDATE \"row\" SET deleted_at = ? WHERE id = ?", T0, w.rows[2]);
+    settle(ctx);
+    const got = someBoardRows(ctx, w.main, want)!;
+    const ref = reference(w.main).filter((r) => r.id === w.rows[9]);
+    expect(got).toEqual(ref);
+    expect(someBoardRows(ctx, w.main, [])).toEqual([]);
+  });
+});
