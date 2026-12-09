@@ -1,6 +1,6 @@
 /** Every settings section. Drives the settings nav, the /settings/* routes (App.tsx) and the search palette. */
 import {
-  ActivityLogIcon, ArchiveIcon, BellIcon, BlendingModeIcon, CodeIcon, Component1Icon, GearIcon, LayersIcon,
+  ActivityLogIcon, ArchiveIcon, BellIcon, BlendingModeIcon, CodeIcon, Component1Icon, CubeIcon, GearIcon, LayersIcon,
   LockClosedIcon, PersonIcon, Share1Icon, TokensIcon,
 } from "@radix-ui/react-icons";
 import type { ComponentType, ReactNode } from "react";
@@ -22,6 +22,7 @@ const WorkspacesSection = lazyNamed(() => import("./server/Workspaces"), "Worksp
 const UsersSection = lazyNamed(() => import("./server/Users"), "UsersSection");
 const RetentionSection = lazyNamed(() => import("./server/Retention"), "RetentionSection");
 const AuditLogSection = lazyNamed(() => import("./server/AuditLog"), "AuditLogSection");
+const DatabaseSection = lazyNamed(() => import("./server/Database"), "DatabaseSection");
 
 export type SettingsGroup = "account" | "workspace" | "server";
 
@@ -53,6 +54,7 @@ export const SECTIONS: SettingsSectionDef[] = [
   { group: "server", path: "server/workspaces", label: "Workspaces", icon: <LayersIcon />, component: WorkspacesSection, visible: superadmin },
   { group: "server", path: "server/users", label: "Users", icon: <TokensIcon />, component: UsersSection, visible: superadmin },
   { group: "server", path: "server/retention", label: "Retention", icon: <ArchiveIcon />, component: RetentionSection, visible: superadmin },
+  { group: "server", path: "server/database", label: "Database size", icon: <CubeIcon />, component: DatabaseSection, visible: superadmin },
   { group: "server", path: "server/audit", label: "Audit log", icon: <ActivityLogIcon />, component: AuditLogSection, visible: superadmin },
   ...editionSections.last,
 ];
