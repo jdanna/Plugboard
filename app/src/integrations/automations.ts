@@ -70,7 +70,8 @@ export class RecordTrigger extends Trigger {
 export class RecordCreatedTrigger extends Trigger {
   static key = "record_created";
   static label = "When a record is created";
-  static description = "Adds an item for each new record of the column's kind (a new customer, a new invoice…) and runs on it.";
+  static description = "Adds an item for each new record of the column's kind (a new customer, a new invoice…) and runs on it. " +
+    "With “Only if”, or an If before “Add the item for the record”, the item is added when the record first matches.";
   static events = [RECORD_CHANGED];
   static acts = true;
   static settings: Setting[] = [{ key: "field_id", type: "record_column", label: "Record column", required: true }];
@@ -299,6 +300,41 @@ export function firstRecordItem(automation: Automation, f: Field): Record<string
   const first = ((automation.actions ?? [])[0] ?? {}) as Record<string, any>;
   const kind = ACTIONS.get(String(first.type ?? ""));
   return kind && kind.prototype instanceof RecordItem && String(first.field_id ?? "") === f.id ? first : null;
+}
+
+/** As automations/engine.ts `BRANCH` and `branchLanes` (not imported: the engine loads after the steps). */
+const BRANCH = "branch";
+const branchLanes = (step: Record<string, any>): Record<string, any>[][] =>
+  [...((step.paths ?? []) as Record<string, any>[]).map((p) => (p.actions ?? []) as Record<string, any>[]), (step.otherwise ?? []) as Record<string, any>[]];
+
+const isItemStep = (step: Record<string, any> | undefined, f: Field): boolean => {
+  const kind = ACTIONS.get(String(step?.type ?? ""));
+  return Boolean(kind && kind.prototype instanceof RecordItem && String(step!.field_id ?? "") === f.id);
+};
+
+/** Whether a record-created automation wants the item of a new record. `matches`: whether conditions pass on the item
+ *  as it would be. Its "Only if" must pass. When an "If" (a branch) comes before "add the item for the record", the item
+ *  is wanted only down a path that starts with that step: the person put the step there to add items only then.
+ *  Without that step under a branch, the trigger alone adds the item, as before. */
+export function wantsItem(automation: Automation, f: Field, matches: (conditions: Record<string, any>[]) => boolean): boolean {
+  if (!matches((automation.conditions ?? []) as Record<string, any>[])) return false;
+  const first = (steps: Record<string, any>[]) => steps[0] as Record<string, any> | undefined;
+  /** An item step at the head of some path under this list's first branch. */
+  const gated = (steps: Record<string, any>[]): boolean => {
+    const s = first(steps);
+    return Boolean(s && s.type === BRANCH && branchLanes(s).some((lane) => isItemStep(first(lane), f) || gated(lane)));
+  };
+  let steps = (automation.actions ?? []) as Record<string, any>[];
+  if (!gated(steps)) return true;
+  for (let depth = 0; depth < 10; depth++) {
+    const s = first(steps);
+    if (isItemStep(s, f)) return true;
+    if (!s || s.type !== BRANCH) return false;
+    const paths = (s.paths ?? []) as Record<string, any>[];
+    const chosen = paths.findIndex((p) => matches(p.conditions ?? []));
+    steps = branchLanes(s)[chosen < 0 ? paths.length : chosen];
+  }
+  return false;
 }
 
 function linksTo(f: Field | undefined, conn: IntegrationConnection, entity: string): boolean {

@@ -10,7 +10,9 @@
  *  records a new item's "add the item" step links are fetched before that transaction (`relatedMissing`), since nothing
  *  may await inside it. */
 import type { Ctx } from "../ctx";
-import { ids, nowIso } from "../db/sql";
+import { checkConditions } from "../automations/conditions";
+import { automationZone } from "../automations/schedule";
+import { ids, nowIso, uuid } from "../db/sql";
 import { typesWith } from "../fields/base";
 import type { Automation, Board, ExternalRecord, Field, IntegrationConnection, Row } from "../models";
 import { integrationOn } from "../services/entitlements";
@@ -19,7 +21,7 @@ import { ServiceError } from "../services/errors";
 import { RECORD_CHANGED, ROWS_BULK, type DomainEvent, domainEvent, enqueue, publish } from "../services/events";
 import { DataGraph } from "../services/graph";
 import { RowService } from "../services/rows";
-import { createsWith, firstRecordItem, itemFor, relatedWanted, whereOf } from "./automations";
+import { createsWith, firstRecordItem, itemFor, relatedWanted, wantsItem, whereOf } from "./automations";
 import { IntegrationError, type Provider, type RecordData, type RemoteChange, type Snapshot, recordData } from "./base";
 import { SYNC_CURSOR_KEYS, canonical, providerCursor } from "./connections";
 import { Api } from "./http";
@@ -512,15 +514,19 @@ export function dispatch(ctx: Ctx, conn: IntegrationConnection, provider: Provid
         touched.add(f.board_id);
       }
     }
-    if (addItems && c.events.includes("created")) {
+    // New, or held back before by an automation's conditions (a draft order that is paid now).
+    if (addItems && !c.rec.deleted && (c.events.includes("created") || c.rec.pending & records.HELD)) {
+      let held = false;
       for (const [automation, f] of use.creators.get(c.entity) ?? []) {
         if (linkedBoards.has(f.board_id) || !wantedBy(provider, automation, c)) continue;
         const row = createItem(ctx, conn, provider, automation, f, c);
-        if (row) {
+        if (row === "held") held = true;
+        else if (row) {
           pending.push(event(f, row.id, c, true));
           linkedBoards.add(f.board_id); // one item per board, however many automations ask
         }
       }
+      records.setHeld(ctx, c.rec, held);
     }
   }
   const perBoard = new Map<string, number>();
@@ -561,8 +567,9 @@ function wantedBy(provider: Provider, automation: Automation, c: Changed): boole
 /** An item for a record no item on the board links yet, as the automation (it never triggers itself, but the
  *  `record.changed` that follows is the provider's, so its actions then run on the new item). When its first step is
  *  "add the item for the record", the item comes in as that step makes it (named, grouped, linking related records);
- *  otherwise it's named as the service shows the record, in the first group. */
-function createItem(ctx: Ctx, conn: IntegrationConnection, provider: Provider, automation: Automation, f: Field, c: Changed): Row | null {
+ *  otherwise it's named as the service shows the record, in the first group. "held": the automation's conditions refuse
+ *  the item as it would be, so none is made now (records.ts `HELD`). */
+function createItem(ctx: Ctx, conn: IntegrationConnection, provider: Provider, automation: Automation, f: Field, c: Changed): Row | "held" | null {
   const board = ctx.db.get<Board>("board", f.board_id);
   if (!board || board.deleted_at) return null;
   const g = new DataGraph(ctx);
@@ -580,6 +587,18 @@ function createItem(ctx: Ctx, conn: IntegrationConnection, provider: Provider, a
       const [more, group] = itemFor(ctx, actor, board, conn, provider, provider.entity(c.entity), step, records.asData(c.rec));
       Object.assign(values, more);
       groupId = group;
+    }
+    // "Only if", and an "If" before "add the item for the record": these conditions are about the item, so they are
+    // checked on the item as it would be, before it exists. An item that is added and then fails them would stay.
+    {
+      const now = nowIso();
+      const draft: Row = { id: uuid(), number: 0, board_id: board.id, parent_row_id: null, position: 0, data: values, title: null,
+        group_id: groupId ?? ctx.db.value<string>("SELECT id FROM board_group WHERE board_id = ? ORDER BY position LIMIT 1", board.id) ?? null,
+        created_by: actor.user_id, updated_by: actor.user_id, deleted_at: null, deleted_by: null, created_at: now, updated_at: now };
+      const dg = new DataGraph(ctx);
+      dg.tz = automationZone(automation);
+      dg.load([draft]);
+      if (!wantsItem(automation, f, (conditions) => checkConditions(dg, draft, conditions)[0])) return "held";
     }
     // Values a column won't take are left out: there's no savepoint to undo a half-made item with.
     return rs.create(board, values, { groupId, refused: {} });

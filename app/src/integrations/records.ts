@@ -37,6 +37,9 @@ export function getMany(ctx: Ctx, connectionId: string, entity: string, external
 export const NEW_TO_FEED = 1;
 /** Its name changed outside the feed: the next sync reads again the cached records that carry the name (`naming`). */
 export const RENAMED = 2;
+/** New, but an automation that adds an item for each new record refused it by its conditions (a draft order, when it
+ *  asks for paid ones): each later change of the record asks those automations again, until none refuses. */
+export const HELD = 4;
 
 /** Insert or update these records; returns [the snapshot before, the stored row, whether the feed had not reported it
  *  before] for each, in order. `fed`: the change feed gave them (or an import, which makes their items itself), so they
@@ -47,7 +50,7 @@ export function store(ctx: Ctx, connectionId: string, entity: string, items: Rec
   const before = getMany(ctx, connectionId, entity, byId.keys());
   const now = nowIso();
   // A copy from outside the feed keeps the marks. The feed clears `NEW_TO_FEED`; the sync clears `RENAMED` itself.
-  const mark = opts.fed ? `external_record.pending & ${RENAMED}` : "external_record.pending";
+  const mark = opts.fed ? `external_record.pending & ${RENAMED | HELD}` : "external_record.pending";
   for (const i of byId.values()) {
     ctx.db.run(
       `INSERT INTO external_record (connection_id, entity, external_id, display, status, fields, version, deleted, fetched_at, pending)
@@ -65,6 +68,13 @@ export function store(ctx: Ctx, connectionId: string, entity: string, items: Rec
     if (rec) out.push([snapshot(old), rec, Boolean(old && old.pending & NEW_TO_FEED)]);
   }
   return out;
+}
+
+/** Set or clear `HELD` on one record. */
+export function setHeld(ctx: Ctx, rec: ExternalRecord, held: boolean): void {
+  if (Boolean(rec.pending & HELD) === held) return;
+  rec.pending = held ? rec.pending | HELD : rec.pending & ~HELD;
+  ctx.db.run("UPDATE external_record SET pending = ? WHERE id = ?", rec.pending, rec.id);
 }
 
 /** Mark records whose name changed outside the feed. */

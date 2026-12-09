@@ -166,6 +166,78 @@ describe("a feed that cannot tell a new record from a changed one (\"seen\")", (
   });
 });
 
+describe("an automation that adds items \"only if\"", () => {
+  it("adds no item for a new record that fails its conditions, and adds it when the record first passes them", async () => {
+    const orders = board("invoice", { addNew: true });
+    const name = db.value<string>("SELECT id FROM field WHERE board_id = ? AND is_primary = 1", orders.id);
+    db.run("UPDATE automation SET conditions = ? WHERE board_id = ?", JSON.stringify([{ field_id: name, op: "contains", value: "Paid" }]), orders.id);
+    fake.feed = [{ entity: "invoice", record: recordData("i7", "Order 7 · Draft"), op: "created" }];
+    await run();
+    expect(items(orders)).toEqual([]);
+    // Changed, still a draft: nothing.
+    fake.feed = [{ entity: "invoice", record: recordData("i7", "Order 7 · Draft (2)"), op: "updated" }];
+    await run();
+    expect(items(orders)).toEqual([]);
+    fake.feed = [{ entity: "invoice", record: recordData("i7", "Order 7 · Paid"), op: "updated" }];
+    await run();
+    expect(items(orders)).toEqual(["i7"]);
+    expect(cached("invoice", "i7")?.pending).toBe(0);
+    // The person removes the item; a later change does not bring it back.
+    db.run(`UPDATE "row" SET deleted_at = ? WHERE board_id = ?`, T0, orders.id);
+    fake.feed = [{ entity: "invoice", record: recordData("i7", "Order 7 · Paid (2)"), op: "updated" }];
+    await run();
+    expect(items(orders)).toEqual([]);
+  });
+
+  it("reads a condition on a lookup column of the record (its status) before the item exists", async () => {
+    const orders = board("invoice", { addNew: true });
+    const status = id(n++);
+    db.insert("field", { id: status, board_id: orders.id, name: "Status", type: "record_field", config: { record_field_id: orders.col, field: "status", value_type: "status" },
+      position: 5, is_primary: false, created_at: T0, updated_at: T0 });
+    db.run("UPDATE automation SET conditions = ? WHERE board_id = ?", JSON.stringify([{ field_id: status, op: "neq", value: "Draft" }]), orders.id);
+    const order = (st: string) => recordData("i6", "Order 6", { status: st, fields: { status: st } });
+    fake.feed = [{ entity: "invoice", record: order("Draft"), op: "created" }];
+    await run();
+    expect(items(orders)).toEqual([]);
+    fake.feed = [{ entity: "invoice", record: order("Paid"), op: "updated" }];
+    await run();
+    expect(items(orders)).toEqual(["i6"]);
+  });
+
+  it("with an If before \"add the item for the record\": adds the item only down the path that holds the step", async () => {
+    const orders = board("invoice", { addNew: true });
+    const name = db.value<string>("SELECT id FROM field WHERE board_id = ? AND is_primary = 1", orders.id);
+    const step = { type: `${fake.key}.record_item`, field_id: orders.col };
+    db.run("UPDATE automation SET actions = ? WHERE board_id = ?", JSON.stringify([{ type: "branch",
+      paths: [{ name: "Paid", conditions: [{ field_id: name, op: "contains", value: "Paid" }], actions: [step] }], otherwise: [] }]), orders.id);
+    fake.feed = [{ entity: "invoice", record: recordData("i10", "Order 10 · Draft"), op: "created" }];
+    await run();
+    expect(items(orders)).toEqual([]);
+    fake.feed = [{ entity: "invoice", record: recordData("i10", "Order 10 · Paid"), op: "updated" }];
+    await run();
+    expect(items(orders)).toEqual(["i10"]);
+  });
+
+  it("with an If that holds no item step: the trigger adds the item, as before", async () => {
+    const orders = board("invoice", { addNew: true });
+    const name = db.value<string>("SELECT id FROM field WHERE board_id = ? AND is_primary = 1", orders.id);
+    db.run("UPDATE automation SET actions = ? WHERE board_id = ?", JSON.stringify([{ type: "branch",
+      paths: [{ name: "Paid", conditions: [{ field_id: name, op: "contains", value: "Paid" }], actions: [] }], otherwise: [] }]), orders.id);
+    fake.feed = [{ entity: "invoice", record: recordData("i11", "Order 11 · Draft"), op: "created" }];
+    await run();
+    expect(items(orders)).toEqual(["i11"]);
+  });
+
+  it("does not add an item for an old record that only changes", async () => {
+    const orders = board("invoice", { addNew: true });
+    const name = db.value<string>("SELECT id FROM field WHERE board_id = ? AND is_primary = 1", orders.id);
+    db.run("UPDATE automation SET conditions = ? WHERE board_id = ?", JSON.stringify([{ field_id: name, op: "contains", value: "Paid" }]), orders.id);
+    fake.feed = [{ entity: "invoice", record: recordData("i8", "Order 8 · Paid"), op: "updated" }];
+    await run();
+    expect(items(orders)).toEqual([]);
+  });
+});
+
 describe("a name changed outside the feed", () => {
   it("reads again the records that carry the name, also when the feed then says nothing new", async () => {
     const invoices = board("invoice");
