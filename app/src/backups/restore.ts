@@ -14,6 +14,7 @@
  *  A column that connects to a board that no longer exists is dropped. A file is kept only while its record still exists:
  *  a hosted nightly export holds the file list, not the files, so a file that was deleted for good (no item used it for
  *  longer than the file retention) cannot come back; its reference is removed and counted (`files_missing`). */
+import { dropBoardCache } from "../boardCache/index";
 import type { Ctx } from "../ctx";
 import { nowIso, uuid } from "../db/sql";
 import { type ConfigContext, fieldType, typesWith } from "../fields";
@@ -405,6 +406,7 @@ export function applyBoard(ctx: Ctx, actor: Actor, workspaceId: string, snap: Bo
   const touched = ctx.db.raw<{ id: string }>("SELECT id FROM board WHERE id = ? OR parent_board_id = ?", board.id, board.id).map((r) => r.id);
   for (const id of touched) forgetBoard(ctx, id);
   invalidateBoards(ctx, touched);
+  dropBoardCache(ctx, touched);
   const saved = ctx.db.get<Board>("board", board.id)!;
   result.board_id = saved.id;
   result.name = saved.name;

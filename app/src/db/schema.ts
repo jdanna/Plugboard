@@ -453,6 +453,113 @@ DROP INDEX IF EXISTS ix_row_updated_by;
 ALTER TABLE external_record ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
 `,
   },
+  {
+    // The board cache (src/boardCache/): a copy of a big board's rows in R2 or S3, and the rows that changed after it.
+    // - board_cache: one row per board with a copy. `object_key` is NULL while the first copy is made: the row is there
+    //   from the start of the build, so the triggers log every change from then on. `seq`: the board's change number
+    //   when the copy read the rows. `computed_version` and `shape` (the columns): the board's version and columns then.
+    //   `build_id`: the build that runs now, which may store its copy only while the row still names it. `queued_at`:
+    //   when a build was last queued (at most one in `limits.rebuildGapMs`).
+    // - board_change: each row of such a board that changed after its copy, with the latest change number of the board.
+    //   The next number of a board is one more than both its highest entry and its copy's `seq`: it only grows, also
+    //   after a build deletes the old entries, and it needs no counter row (one billed row write less per change).
+    // - Triggers write board_change only for a board that has a board_cache row (`FROM board_cache c WHERE c.board_id =
+    //   …`), so a board without a copy pays one index lookup per write. They log what a row's answer in `rows/query`
+    //   shows: the row's own columns, its kept values (settle rewrites `computed` after a link or a linked row changes),
+    //   its comment count and its subitem count. Updates of `computed_cv` or `search_text` alone log nothing. A group
+    //   deleted logs its rows before the foreign key empties their group (also where foreign keys are off).
+    version: 9,
+    name: "board_cache",
+    sql: `
+CREATE TABLE board_cache (
+  board_id TEXT PRIMARY KEY REFERENCES board(id) ON DELETE CASCADE,
+  object_key TEXT,
+  seq INTEGER NOT NULL DEFAULT 0,
+  computed_version INTEGER,
+  shape TEXT,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  built_at TEXT,
+  build_id TEXT,
+  queued_at TEXT
+);
+CREATE TABLE board_change (
+  board_id TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  PRIMARY KEY (board_id, row_id)
+);
+CREATE INDEX ix_board_change_seq ON board_change(board_id, seq);
+CREATE TRIGGER tr_board_change_row_insert AFTER INSERT ON "row" BEGIN
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, NEW.id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = NEW.board_id
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, NEW.parent_row_id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = (SELECT p.board_id FROM "row" p WHERE p.id = NEW.parent_row_id)
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+END;
+CREATE TRIGGER tr_board_change_row_update AFTER UPDATE OF number, board_id, group_id, parent_row_id, position, data, computed,
+  created_at, updated_at, created_by, updated_by, deleted_at ON "row" BEGIN
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, NEW.id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = NEW.board_id
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, OLD.id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = OLD.board_id AND OLD.board_id IS NOT NEW.board_id
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, NEW.parent_row_id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = (SELECT p.board_id FROM "row" p WHERE p.id = NEW.parent_row_id)
+      AND (OLD.parent_row_id IS NOT NEW.parent_row_id OR OLD.deleted_at IS NOT NEW.deleted_at OR OLD.board_id IS NOT NEW.board_id)
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, OLD.parent_row_id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = (SELECT p.board_id FROM "row" p WHERE p.id = OLD.parent_row_id)
+      AND (OLD.parent_row_id IS NOT NEW.parent_row_id OR OLD.board_id IS NOT NEW.board_id)
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+END;
+CREATE TRIGGER tr_board_change_row_delete AFTER DELETE ON "row" BEGIN
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, OLD.id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = OLD.board_id
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, OLD.parent_row_id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = (SELECT p.board_id FROM "row" p WHERE p.id = OLD.parent_row_id)
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+END;
+CREATE TRIGGER tr_board_change_group_delete BEFORE DELETE ON board_group BEGIN
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, r.id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c JOIN "row" r ON r.board_id = c.board_id AND r.group_id = OLD.id WHERE c.board_id = OLD.board_id
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+END;
+CREATE TRIGGER tr_board_change_comment_insert AFTER INSERT ON row_comment BEGIN
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, NEW.row_id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = (SELECT r.board_id FROM "row" r WHERE r.id = NEW.row_id)
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+END;
+CREATE TRIGGER tr_board_change_comment_update AFTER UPDATE OF row_id, deleted_at ON row_comment BEGIN
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, NEW.row_id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = (SELECT r.board_id FROM "row" r WHERE r.id = NEW.row_id)
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, OLD.row_id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = (SELECT r.board_id FROM "row" r WHERE r.id = OLD.row_id) AND OLD.row_id IS NOT NEW.row_id
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+END;
+CREATE TRIGGER tr_board_change_comment_delete AFTER DELETE ON row_comment BEGIN
+  INSERT INTO board_change (board_id, row_id, seq)
+    SELECT c.board_id, OLD.row_id, max(c.seq, coalesce((SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id), 0)) + 1
+    FROM board_cache c WHERE c.board_id = (SELECT r.board_id FROM "row" r WHERE r.id = OLD.row_id)
+    ON CONFLICT (board_id, row_id) DO UPDATE SET seq = excluded.seq;
+END;
+`,
+  },
 ];
 
 /** Columns that hold JSON text, per table: `decode` parses them and `encode` serializes them. */

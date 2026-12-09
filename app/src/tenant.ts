@@ -21,6 +21,7 @@ import "./automations";
 import "./integrations/index";
 import "./services/notifications";
 import "./services/retention";
+import "./boardCache/index";
 import "./services/dbSize";
 import "./starter";
 import { lifecycleStatus } from "./services/entitlements";

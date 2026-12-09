@@ -19,13 +19,13 @@ import { DataGraph, isPlain } from "../services/graph";
 /** The row columns the query reads, for system columns (`FieldType.rowColumn`). */
 const ROW_ATTRS = new Set(["id", "number", "board_id", "group_id", "parent_row_id", "position", "created_at", "updated_at", "created_by", "updated_by"]);
 
-interface Column {
+export interface Column {
   field: Field;
   /** "data": `row.data`; "kept": `row.computed`; anything else: that row column. */
   from: string;
 }
 
-interface StoredRow {
+export interface StoredRow {
   id: string;
   number: number;
   board_id: string;
@@ -60,8 +60,8 @@ export function wholeBoardPlan(g: DataGraph, board: Board): Column[] | null {
   return ready(g, board.id) ? cols : null;
 }
 
-/** Rows that `selectRows` reads, in board order. `where` narrows them (the delta answer: some ids). */
-function selectRows(ctx: Ctx, board: Board, where = "", params: (string | number)[] = []): StoredRow[] {
+/** The live rows of the board, in board order. `where` narrows them (the delta answer: some ids). */
+export function selectRows(ctx: Ctx, board: Board, where = "", params: (string | number)[] = []): StoredRow[] {
   return ctx.db.raw<StoredRow>(`SELECT r.id, r.number, r.board_id, r.group_id, r.parent_row_id, r.position, r.created_at,
     r.updated_at, r.created_by, r.updated_by, r.data, r.computed
     FROM "row" r LEFT JOIN board_group bg ON bg.id = r.group_id
@@ -70,7 +70,7 @@ function selectRows(ctx: Ctx, board: Board, where = "", params: (string | number
 }
 
 /** `rowsPayload`'s row for each stored row: `DataGraph.rowDict` plus the subitem and comment counts. */
-function rowsOf(ctx: Ctx, g: DataGraph, board: Board, cols: Column[], stored: StoredRow[]): Record<string, unknown>[] {
+export function rowsOf(ctx: Ctx, g: DataGraph, board: Board, cols: Column[], stored: StoredRow[]): Record<string, unknown>[] {
   const ids = stored.map((r) => r.id);
   const subitems = subitemCounts(ctx, board, ids), comments = commentCounts(ctx, ids, board.id);
   const prim = g.primaryField(board.id);
@@ -114,6 +114,12 @@ function rowsOf(ctx: Ctx, g: DataGraph, board: Board, cols: Column[], stored: St
       comment_count: comments[r.id] ?? 0,
     };
   });
+}
+
+/** The board's columns as a text: a copy built for other columns must not be used (a column added, removed, moved to
+ *  or from the primary place, or changed in where its value comes from). */
+export function shapeOf(g: DataGraph, board: Board, cols: Column[]): string {
+  return JSON.stringify([g.primaryField(board.id)?.id ?? null, cols.map((c) => [c.field.id, c.field.type, c.from])]);
 }
 
 export interface WholeBoard {

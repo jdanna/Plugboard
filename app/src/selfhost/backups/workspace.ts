@@ -12,6 +12,7 @@
  *
  *  A reference to something that is gone now (an account deleted since) is emptied, or its row left out, as the
  *  reference's own delete rule says. All of it is one transaction. */
+import { dropBoardCache } from "../../boardCache/index";
 import { remapUuids } from "../../backups/restore";
 import { failRun, patchRun, progressOf } from "../../backups/runs";
 import { findSnapshot } from "../../backups/sources";
@@ -34,7 +35,7 @@ type Rec = Record<string, unknown>;
 type Dump = { info: TableDump; rows: Map<string, Rec[]> };
 
 /** Not copied: what is one of a kind (keys, tokens, addresses, sign-ins to other services) and the logs of what ran. */
-const COPY_SKIP = new Set(["api_key", "invite", "public_link", "inbound_hook", "integration_connection", "external_record", "webhook_delivery", "automation_run", "notification"]);
+const COPY_SKIP = new Set(["board_cache", "board_change", "api_key", "invite", "public_link", "inbound_hook", "integration_connection", "external_record", "webhook_delivery", "automation_run", "notification"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface WorkspaceRestoreResult {
@@ -190,7 +191,10 @@ export function applyWorkspace(ctx: Ctx, who: Actor, dump: Dump, workspaceId: st
         db.insert("workspace_member", { id: uuid(), workspace_id: targetId, user_id: who.user_id, role: "admin", restricted: false, created_at: nowIso() });
       }
     }
-    invalidateBoards(ctx, db.raw<{ id: string }>("SELECT id FROM board WHERE workspace_id = ?", targetId).map((b) => b.id));
+    const boardIds = db.raw<{ id: string }>("SELECT id FROM board WHERE workspace_id = ?", targetId).map((b) => b.id);
+    invalidateBoards(ctx, boardIds);
+    // Copies of boards (src/boardCache/) that came with the snapshot name objects of another past.
+    dropBoardCache(ctx, boardIds);
     publish(ctx, domainEvent({ type: WORKSPACE_RESTORED, workspace_id: targetId, actor: who, data: {}, visibility: true }));
     const origin = new Map([...idMap].map(([from, to]) => [to, from]));
     const files: [string, string][] = db.raw<{ id: string; storage_key: string }>("SELECT id, storage_key FROM stored_file WHERE workspace_id = ? AND remote IS NULL", targetId)

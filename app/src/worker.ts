@@ -2,7 +2,10 @@
  *  src/selfhost/router.ts) says which tenant a request is for; this serves static files (the SPA) and sends API, auth,
  *  hook and live-feed requests to that tenant's TenantDO. Only this Worker sets the tenant headers the TenantDO trusts:
  *  any a client sent are dropped. */
+import { CACHE_HEADER } from "./boardCache/index";
+import { mergeAnswer, mergeable } from "./boardCache/merge";
 import { TENANT_HEADERS, type Env } from "./env";
+import { tenantPrefix } from "./storage";
 
 export interface Route {
   id: string;
@@ -27,6 +30,8 @@ export interface Router {
   decorate?(headers: Headers, env: Env): void;
   /** More sources the page's Content-Security-Policy allows (the hosted service's Web Analytics). */
   csp?: { script: string; connect: string };
+  /** The files bucket, when it is not `env.FILES` (a self-hosted server on plain workerd: the S3 store). */
+  files?(env: Env): R2Bucket;
 }
 
 /** Page addresses that chat apps' crawlers get a link preview for (the original Caddyfile's @unfurl): rewritten to
@@ -123,7 +128,22 @@ export function makeWorker(router: Router): ExportedHandler<Env> {
       headers.set(TENANT_HEADERS.status, route.status);
       headers.set(TENANT_HEADERS.origin, origin);
       const stub = env.TENANT.get(env.TENANT.idFromName(route.id));
-      const res = await stub.fetch(new Request(url, new Request(request, { headers })));
+      let res: Response;
+      if (mergeable(request.method, url.pathname)) {
+        // A whole-board load can come back as a cached copy's key and the changed rows (src/boardCache/). The body is
+        // small and read first, so that the request can go again without the copy.
+        const sent = await request.arrayBuffer();
+        const send = (h: Headers) => stub.fetch(new Request(url, { method: request.method, headers: h, body: sent }));
+        res = await send(headers);
+        if (res.status === 200 && res.headers.has(CACHE_HEADER)) {
+          const files = router.files?.(env) ?? env.FILES;
+          res = await mergeAnswer(res, files, `${tenantPrefix(route.id)}board-cache/`, () => {
+            const again = new Headers(headers);
+            again.set(TENANT_HEADERS.noBoardCache, "1");
+            return send(again);
+          });
+        }
+      } else res = await stub.fetch(new Request(url, new Request(request, { headers })));
       if (res.webSocket) return res;
       const out = new Response(res.body, res);
       router.decorate?.(out.headers, env);

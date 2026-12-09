@@ -56,4 +56,4 @@ export interface TenantInfo {
   origin: string;
 }
 
-export const TENANT_HEADERS = { id: "x-tsaas-tenant", slug: "x-tsaas-slug", status: "x-tsaas-status", origin: "x-tsaas-origin" } as const;
+export const TENANT_HEADERS = { id: "x-tsaas-tenant", slug: "x-tsaas-slug", status: "x-tsaas-status", origin: "x-tsaas-origin", noBoardCache: "x-tsaas-no-board-cache" } as const;

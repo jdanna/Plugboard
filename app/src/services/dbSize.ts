@@ -119,6 +119,9 @@ export const TABLE_RULES: Record<string, TableRule> = {
   // A link belongs to the board of its column (the board of its source item).
   row_link: { board: "f.board_id", part: "other", join: FIELD_JOIN, category: "other" },
   row_dirty: { board: "r.board_id", part: "other", join: ROW_JOIN, category: "other" },
+  // The board cache (src/boardCache/): the row naming a board's copy, and its changed rows. The copies are in R2 or S3.
+  board_cache: { board: "t.board_id", part: "other", category: "other" },
+  board_change: { board: "t.board_id", part: "other", category: "other" },
   board: { board: "t.id", part: "other", category: "other" },
   board_dirty: { board: "t.board_id", part: "other", category: "other" },
   field: { board: "t.board_id", part: "other", category: "other" },

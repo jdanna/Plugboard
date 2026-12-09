@@ -5,6 +5,7 @@
  *  account from the shell (`/__setup/owner`, scripts/create-owner.sh) and seeds the dev stack's accounts (DEV_SEED). */
 import type { Env } from "../env";
 import { type Found, type Router, seedOnce } from "../worker";
+import { withFileStore } from "./storage/s3Bucket";
 
 /** The self-hosted server's one tenant. */
 export const SELFHOST_TENANT: Found = { slug: "main", route: { id: "selfhost", status: "active" } };
@@ -50,7 +51,14 @@ export async function setupOwner(request: Request, env: Env, found: Found, origi
   return Response.json({ ...out, url: origin }, { status: 201 });
 }
 
+/** The S3 store in place of `env.FILES` (plain workerd has no R2), made once per isolate. */
+let files: { env: Env; bucket: R2Bucket } | null = null;
+
 export const selfhostRouter: Router = {
+  files(env) {
+    if (files?.env !== env) files = { env, bucket: withFileStore(env).FILES };
+    return files.bucket;
+  },
   async resolve() {
     return { slug: SELFHOST_TENANT.slug, route: { ...SELFHOST_TENANT.route } };
   },

@@ -242,6 +242,7 @@ export const JOB_REFS: Record<string, (p: Record<string, any>) => unknown> = {
   deliver_webhook: (p) => p.delivery_id,
   integration_sync: (p) => p.connection_id,
   run_schedule: (p) => p.automation_id,
+  board_cache: (p) => p.board_id,
 };
 
 /** Queue a job. `rowId`: the row a `run_automations` job is about, which orders the jobs for one row. `delay`: seconds

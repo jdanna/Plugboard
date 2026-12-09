@@ -5,6 +5,7 @@
  *  What stays as it is here: the backup destinations, settings and runs (`_meta` keys `backup_…`) and the server's own
  *  record. Everyone is signed out. Waiting jobs of the snapshot are dropped: they belong to its moment.
  *  After the load, a file that the bucket lacks comes back from the snapshot, when the snapshot holds files. */
+import { forgetAllCopies } from "../../boardCache/index";
 import type { ArchiveReader } from "../../backups/archive";
 import { DUMP_INFO, type TableDump, chunkPath, loadTables } from "../../backups/tables";
 import { failRun, patchRun, progressOf } from "../../backups/runs";
@@ -60,6 +61,7 @@ export function applyDump(ctx: Ctx, dump: { info: TableDump; rows: Map<string, R
     const loaded = loadTables(ctx.db, dump.info, dump.rows, keepMeta);
     ctx.db.run("DELETE FROM session");
     ctx.db.run("DELETE FROM job");
+    forgetAllCopies(ctx.db);
     return loaded;
   });
 }

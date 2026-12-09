@@ -32,7 +32,9 @@ import type { HonoEnv } from "../app";
 import { actorOf } from "../deps";
 import { boardDetail, commentCounts, subitemCounts } from "../serializers";
 import { RequestInvalid, body, query, uuidParam } from "../validate";
+import { CACHE_HEADER, serveWholeBoard } from "../../boardCache/index";
 import { wholeBoardRows } from "../../boardCache/lines";
+import { TENANT_HEADERS } from "../../env";
 import { uploadForm } from "./files";
 
 export const router = new Hono<HonoEnv>();
@@ -312,14 +314,25 @@ export function isWholeBoardQuery(q: z.infer<typeof RowQuery>): boolean {
     && q.limit >= MAX_ROWS_PAGE && q.format === "values";
 }
 
-function queryPayload(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: Actor): Record<string, unknown> {
+/** The answer of a row query. A whole board for a member with full access comes from stored and kept values, without
+ *  computing a value (boardCache/lines.ts). With `cache` (`POST rows/query`, which the app Worker merges), it can also
+ *  come from the board's cached copy: the answer then holds only the changed rows, and `key` names the copy
+ *  (boardCache/index.ts). `cache.refuse`: the Worker could not read the copy. */
+function queryPayload(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: Actor,
+  cache?: { refuse: boolean }): { payload: Record<string, unknown>; key?: string } {
   const gate = rowGate(ctx, board, act);
-  // A whole board for a member with full access: from stored and kept values, without computing a value
-  // (boardCache/lines.ts). Null when the board needs every value computed.
-  const whole = gate === null && isWholeBoardQuery(q) ? wholeBoardRows(ctx, board) : null;
-  if (whole && whole.total <= MAX_ROWS_PAGE) return { rows: whole.rows, total: whole.total, limit: MAX_ROWS_PAGE, offset: 0 };
+  if (gate === null && isWholeBoardQuery(q)) {
+    if (cache) {
+      const a = serveWholeBoard(ctx, board, { refuse: cache.refuse });
+      if (a?.kind === "cached") return { payload: { skip: a.skip, rows: a.rows, limit: MAX_ROWS_PAGE, offset: 0 }, key: a.key };
+      if (a && a.rows.length <= MAX_ROWS_PAGE) return { payload: { rows: a.rows, total: a.rows.length, limit: MAX_ROWS_PAGE, offset: 0 } };
+    } else {
+      const whole = wholeBoardRows(ctx, board);
+      if (whole && whole.total <= MAX_ROWS_PAGE) return { payload: { rows: whole.rows, total: whole.total, limit: MAX_ROWS_PAGE, offset: 0 } };
+    }
+  }
   const [rows, g, total] = queryRows(ctx, board, q, gate);
-  return rowsPayload(ctx, board, rows, q.format, g, [total, Math.min(q.limit, MAX_ROWS_PAGE), q.offset]);
+  return { payload: rowsPayload(ctx, board, rows, q.format, g, [total, Math.min(q.limit, MAX_ROWS_PAGE), q.offset]) };
 }
 
 const ListQuery = z.object({
@@ -346,7 +359,7 @@ router.get("/boards/:board_id/rows", (c) => {
     throw new Invalid(`Bad filters/sort JSON: ${e instanceof Error ? e.message : e}`);
   }
   if (!parsed.success) throw new Invalid(`Bad filters/sort JSON: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-  return c.json(queryPayload(ctx, board, parsed.data, act));
+  return c.json(queryPayload(ctx, board, parsed.data, act).payload);
 });
 
 /** Filter/sort/search rows (same as GET /rows but with a JSON body). */
@@ -355,7 +368,9 @@ router.post("/boards/:board_id/rows/query", async (c) => {
   const act = actorOf(c);
   const boardId = uuidParam(c, "board_id");
   const q = await body(c, RowQuery);
-  return c.json(queryPayload(ctx, requireBoard(ctx, boardId, act), q, act));
+  const refuse = c.req.header(TENANT_HEADERS.noBoardCache) !== undefined;
+  const { payload, key } = queryPayload(ctx, requireBoard(ctx, boardId, act), q, act, { refuse });
+  return key ? c.json(payload, 200, { [CACHE_HEADER]: key }) : c.json(payload);
 });
 
 /** The ids of the rows `rows/query` would return, in its order, without their values: a client holding the whole board
