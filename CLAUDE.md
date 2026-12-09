@@ -161,6 +161,19 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 - Owners read it in Settings (`GET /instance/audit`, `/instance/audit.csv`). The retention kind `audit_events`
   (365 days) trims the table.
 
+### Database size
+
+- `services/dbSize.ts` shows the owners how full the database is (Settings → Organization → Database size). The limit is
+  `DB_LIMIT_BYTES` (10 GB, decimal: the limit of a SQLite Durable Object on Cloudflare). Files are not in the database.
+- A scan (the job `db_size_scan`, in slices) estimates the bytes per board and per part of the organization. "Indexes
+  and free space" is the real size less every estimate. The scan never uses `dbstat` or a page PRAGMA and never names a
+  `_cf_…` table.
+- `_meta` keys: `db_size:scan` (progress), `db_size:report` (the last report), `db_size:notified` (the highest
+  milestone emailed). A scan starts on the page when the report is older than 24 hours, or with Refresh (not within 10
+  minutes of the last one).
+- The hourly retention pass emails the active owners at 50, 75, 90 and 95 % of the limit, once per upward crossing.
+- A new table that holds a board's data must get a rule in `TABLE_RULES` in `services/dbSize.ts`.
+
 ### Live feed
 
 Call `publish` to push a message to `ctx.live`. The `TenantDO` broadcasts after the request. The frontend's
