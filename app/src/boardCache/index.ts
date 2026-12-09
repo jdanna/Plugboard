@@ -147,7 +147,7 @@ export function serveWholeBoard(ctx: Ctx, board: Board, opts: { refuse?: boolean
       board.id, row.seq, limits.maxChanges + 1).map((r) => r.row_id);
     if (changed.length <= limits.maxChanges) {
       const rows = changed.length
-        ? rowsOf(ctx, g, board, cols, selectRows(ctx, board, " AND r.id IN (SELECT value FROM json_each(?))", [JSON.stringify(changed)]))
+        ? rowsOf(ctx, g, board, cols, selectRows(ctx, board, changed))
         : [];
       if (changed.length > limits.rebuildAt) queueBuild(ctx, board.id);
       return { kind: "cached", key: row.object_key, skip: changed, rows };

@@ -21,29 +21,59 @@ export function mergeable(method: string, pathname: string): boolean {
   return method === "POST" && ROWS_QUERY.test(pathname);
 }
 
-/** The id of a line of a copy: each line starts with `{"id":"<id>"`. */
-function lineId(line: string): string | null {
-  if (!line.startsWith('{"id":"')) return null;
-  const end = line.indexOf('"', 7);
-  return end < 0 ? null : line.slice(7, end);
+const PREFIX = new TextEncoder().encode('{"id":"');
+const NEWLINE = 0x0a, QUOTE = 0x22, COMMA = 0x2c;
+
+/** The id of the line `bytes[from, to)`: each line starts with `{"id":"<id>"`. Ids are ASCII (UUIDs). */
+function lineId(bytes: Uint8Array, from: number, to: number): string {
+  if (to - from < PREFIX.length) throw new Error("board cache: a line without an id");
+  for (let i = 0; i < PREFIX.length; i++) if (bytes[from + i] !== PREFIX[i]) throw new Error("board cache: a line without an id");
+  const start = from + PREFIX.length;
+  let end = start;
+  while (end < to && bytes[end] !== QUOTE) end++;
+  if (end >= to) throw new Error("board cache: a line without an id");
+  return String.fromCharCode(...bytes.subarray(start, end));
 }
 
-/** The merged answer as a stream of bytes: the lines of `copy` whose ids are not in `delta.skip`, then `delta.rows`. */
+/** The merged answer as a stream of bytes: the lines of `copy` whose ids are not in `delta.skip`, then `delta.rows`.
+ *  It works on the bytes: a line is copied as it is, with a comma in place of its newline. Text decoding and encoding of
+ *  the whole copy would cost more CPU than the rest (a self-hosted server runs this on the TenantDO's thread). */
 export function mergeStream(copy: ReadableStream<Uint8Array>, delta: Delta): ReadableStream<Uint8Array> {
   const skip = new Set(delta.skip);
   const enc = new TextEncoder();
-  const reader = copy.pipeThrough(new TextDecoderStream()).getReader();
-  let rest = "";
+  const reader = copy.getReader();
+  /** The start of a line that the last chunk did not end. */
+  let rest: Uint8Array = new Uint8Array(0);
   let count = 0;
   let started = false;
   let done = false;
-  const take = (line: string, out: string[]) => {
-    if (!line) return;
-    const id = lineId(line);
-    if (id === null) throw new Error("board cache: a line without an id");
-    if (skip.has(id)) return;
-    out.push(count++ ? "," + line : line);
+
+  /** The whole lines of `bytes`, without the skipped ones, as one array; the part after the last newline goes to
+   *  `rest`. `last`: the end of the copy, where a line needs no newline. */
+  const lines = (bytes: Uint8Array, last: boolean): Uint8Array | null => {
+    const out = new Uint8Array(bytes.length + 1);
+    let n = 0;
+    let from = 0;
+    for (;;) {
+      let to = bytes.indexOf(NEWLINE, from);
+      if (to < 0) {
+        if (!last) break;
+        to = bytes.length;
+      }
+      if (to > from) {
+        if (!skip.has(lineId(bytes, from, to))) {
+          if (count++) out[n++] = COMMA;
+          out.set(bytes.subarray(from, to), n);
+          n += to - from;
+        }
+      }
+      from = to + 1;
+      if (from >= bytes.length) break;
+    }
+    rest = from < bytes.length ? bytes.slice(from) : new Uint8Array(0);
+    return n ? out.subarray(0, n) : null;
   };
+
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
@@ -53,22 +83,29 @@ export function mergeStream(copy: ReadableStream<Uint8Array>, delta: Delta): Rea
           return;
         }
         // A pull must enqueue something (or close): else the stream does not pull again and the reader waits for ever.
-        const out: string[] = [];
-        while (!done && !out.length) {
+        let sent = false;
+        while (!done && !sent) {
           const { value, done: end } = await reader.read();
           if (end) {
-            take(rest, out);
-            rest = "";
-            for (const r of delta.rows) out.push((count++ ? "," : "") + JSON.stringify(r));
-            out.push(`],"total":${count},"limit":${delta.limit},"offset":${delta.offset}}`);
+            const tail = rest.length ? lines(rest, true) : null;
+            if (tail) controller.enqueue(tail);
+            const more = delta.rows.map((r) => (count++ ? "," : "") + JSON.stringify(r)).join("");
+            controller.enqueue(enc.encode(`${more}],"total":${count},"limit":${delta.limit},"offset":${delta.offset}}`));
             done = true;
             break;
           }
-          const lines = (rest + value).split("\n");
-          rest = lines.pop() ?? "";
-          for (const l of lines) take(l, out);
+          let bytes = value;
+          if (rest.length) {
+            bytes = new Uint8Array(rest.length + value.length);
+            bytes.set(rest);
+            bytes.set(value, rest.length);
+          }
+          const out = lines(bytes, false);
+          if (out) {
+            controller.enqueue(out);
+            sent = true;
+          }
         }
-        if (out.length) controller.enqueue(enc.encode(out.join("")));
         if (done) controller.close();
       } catch (e) {
         done = true;

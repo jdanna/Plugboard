@@ -60,13 +60,21 @@ export function wholeBoardPlan(g: DataGraph, board: Board): Column[] | null {
   return ready(g, board.id) ? cols : null;
 }
 
-/** The live rows of the board, in board order. `where` narrows them (the delta answer: some ids). */
-export function selectRows(ctx: Ctx, board: Board, where = "", params: (string | number)[] = []): StoredRow[] {
-  return ctx.db.raw<StoredRow>(`SELECT r.id, r.number, r.board_id, r.group_id, r.parent_row_id, r.position, r.created_at,
-    r.updated_at, r.created_by, r.updated_by, r.data, r.computed
+const ROW_COLS = `r.id, r.number, r.board_id, r.group_id, r.parent_row_id, r.position, r.created_at, r.updated_at,
+  r.created_by, r.updated_by, r.data, r.computed`;
+const BOARD_ORDER = "ORDER BY bg.position IS NULL, bg.position, r.position, r.number";
+
+/** The live rows of the board, in board order. With `ids`: only those rows. The query starts from the ids then
+ *  (CROSS JOIN): from the board's index, SQLite would read every row of the board to test its id. */
+export function selectRows(ctx: Ctx, board: Board, ids?: string[]): StoredRow[] {
+  if (ids) {
+    return ctx.db.raw<StoredRow>(`SELECT ${ROW_COLS}
+      FROM json_each(?) j CROSS JOIN "row" r ON r.id = j.value LEFT JOIN board_group bg ON bg.id = r.group_id
+      WHERE r.board_id = ? AND r.deleted_at IS NULL ${BOARD_ORDER}`, JSON.stringify(ids), board.id);
+  }
+  return ctx.db.raw<StoredRow>(`SELECT ${ROW_COLS}
     FROM "row" r LEFT JOIN board_group bg ON bg.id = r.group_id
-    WHERE r.board_id = ? AND r.deleted_at IS NULL${where}
-    ORDER BY bg.position IS NULL, bg.position, r.position, r.number`, board.id, ...params);
+    WHERE r.board_id = ? AND r.deleted_at IS NULL ${BOARD_ORDER}`, board.id);
 }
 
 /** `rowsPayload`'s row for each stored row: `DataGraph.rowDict` plus the subitem and comment counts. */
@@ -146,7 +154,7 @@ export function someBoardRows(ctx: Ctx, board: Board, rowIds: string[]): Record<
   const cols = wholeBoardPlan(g, board);
   if (!cols) return null;
   if (!rowIds.length) return [];
-  return rowsOf(ctx, g, board, cols, selectRows(ctx, board, " AND r.id IN (SELECT value FROM json_each(?))", [JSON.stringify(rowIds)]));
+  return rowsOf(ctx, g, board, cols, selectRows(ctx, board, rowIds));
 }
 
 export interface BoardLines {
