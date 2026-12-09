@@ -10168,6 +10168,12 @@
    "TriggerMeta": {
     "additionalProperties": false,
     "properties": {
+     "acts": {
+      "default": false,
+      "description": "The trigger does something itself when it fires (it adds the new record's item), so the automation needs no steps",
+      "title": "Acts",
+      "type": "boolean"
+     },
      "description": {
       "title": "Description",
       "type": "string"

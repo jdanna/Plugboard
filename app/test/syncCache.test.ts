@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Ctx } from "../src/ctx";
 import type { Db } from "../src/db/sql";
 import type { Env } from "../src/env";
-import { registerSteps } from "../src/integrations/automations";
+import { ACTIONS } from "../src/automations/actions";
+import { TRIGGERS } from "../src/automations/triggers";
+import { createsWith, registerSteps } from "../src/integrations/automations";
 import { type ChangeSet, EntitySpec, type ImportRelated, Provider, type RecordData, type RemoteChange, recordData } from "../src/integrations/base";
 import type { Api } from "../src/integrations/http";
-import "../src/integrations/providers";
+import "../src/integrations";
 import * as records from "../src/integrations/records";
 import { PROVIDERS } from "../src/integrations/registry";
 import * as sync from "../src/integrations/sync";
@@ -235,6 +237,18 @@ describe("an automation that adds items \"only if\"", () => {
     fake.feed = [{ entity: "invoice", record: recordData("i8", "Order 8 · Paid"), op: "updated" }];
     await run();
     expect(items(orders)).toEqual([]);
+  });
+});
+
+describe("the wording of the record-created trigger and its item step", () => {
+  it("changes only the labels: saved automations name the same keys", () => {
+    for (const key of ["paddle", "quickbooks", "scope", "dropbox", "gdrive"]) {
+      const trigger = TRIGGERS.get(`${key}.record_created`), step = ACTIONS.get(`${key}.record_item`);
+      expect(trigger?.describe()).toMatchObject({ key: `${key}.record_created`, acts: true });
+      expect(String(trigger?.label)).toMatch(/: add an item for each new record$/);
+      expect(String(step?.label)).toMatch(/: set up the new record's item$/);
+      expect(createsWith({ type: `${key}.record_created`, field_id: "f" })).toBe("f");
+    }
   });
 });
 

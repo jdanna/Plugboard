@@ -53,7 +53,7 @@ export class Trigger {
 
   static describe(): Record<string, unknown> {
     return { key: this.key, label: this.label, description: this.description, settings: this.settings,
-      for_each_row: this.forEachRow, subitems: this.subitems };
+      for_each_row: this.forEachRow, subitems: this.subitems, acts: this.acts };
   }
 }
 

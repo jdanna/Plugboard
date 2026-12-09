@@ -7184,6 +7184,12 @@ export interface components {
         };
         /** TriggerMeta */
         TriggerMeta: {
+            /**
+             * Acts
+             * @description The trigger does something itself when it fires (it adds the new record's item), so the automation needs no steps
+             * @default false
+             */
+            acts: boolean;
             /** Description */
             description: string;
             /**

@@ -91,7 +91,8 @@ export function FlowCanvas({ board, trigger, conditions, steps, selected, onSele
   }, [key, shape]);
   const t = describe.trigger(trigger);
   const cond = describe.filters(conditions);
-  const eachRow = useMeta().data?.triggers.find((x) => x.key === trigger.type)?.for_each_row;
+  const triggerMeta = useMeta().data?.triggers.find((x) => x.key === trigger.type);
+  const eachRow = triggerMeta?.for_each_row;
   const ctx: LaneCtx = { steps, key, onSelect, onAdd, onAddPath, menuFor, issues, describe };
   return (
     <div className="flow-canvas-wrap">
@@ -101,7 +102,8 @@ export function FlowCanvas({ board, trigger, conditions, steps, selected, onSele
           title={trigger.type ? t.label : "Choose a trigger"} detail={trigger.type ? t.detail : "What starts the automation"} />
         <Edge />
         <Node id="conditions" ctx={ctx} kind={eachRow ? "For each item" : "Only if"} icon={<MdiIcon name="filter-variant" />} tone="filter" muted={!cond}
-          title={cond || "Every item"} detail={cond ? undefined : eachRow ? "Add a filter to choose the items" : "Add conditions to narrow it down"} />
+          title={cond || "Every item"} detail={cond ? undefined : eachRow ? "Add a filter to choose the items"
+            : triggerMeta?.acts ? "Add conditions to choose which records get an item" : "Add conditions to narrow it down"} />
         <Lane lane={[]} ctx={ctx} />
       </div>
     </div>

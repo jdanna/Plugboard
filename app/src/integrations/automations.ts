@@ -1,6 +1,6 @@
 /** Automation steps on integration records, for every provider (integrations/automations.py): triggers for new records
  *  and for changes to linked ones, and actions creating or changing records, each registered per provider ("QuickBooks:
- *  when a record is created", key `quickbooks.record_created`; "QuickBooks: create a record", `quickbooks.record_create`).
+ *  add an item for each new record", key `quickbooks.record_created`; "QuickBooks: create a record", `quickbooks.record_create`).
  *  Their settings read the providers' entity specs from `/meta`:
  *
  *  - `record_column`: a record column on the board (`provider`, `entities` and `needs` "creatable"/"updatable" narrow it);
@@ -69,9 +69,10 @@ export class RecordTrigger extends Trigger {
  *  steps (`acts`): an import's "add new ones" automation has none unless it also keeps groups. */
 export class RecordCreatedTrigger extends Trigger {
   static key = "record_created";
-  static label = "When a record is created";
-  static description = "Adds an item for each new record of the column's kind (a new customer, a new invoice…) and runs on it. " +
-    "With “Only if”, or an If before “Add the item for the record”, the item is added when the record first matches.";
+  static label = "Add an item for each new record";
+  static description = "This trigger adds the item itself: one for each new record of the column's kind (a new customer, a new invoice…), " +
+    "linked in the column. No step is needed for that. The steps then run on the new item. With “Only if”, a record gets its item " +
+    "when it first matches.";
   static events = [RECORD_CHANGED];
   static acts = true;
   static settings: Setting[] = [{ key: "field_id", type: "record_column", label: "Record column", required: true }];
@@ -267,9 +268,10 @@ export class UpdateRecord extends RemoteAction {
  *  them where they differ. An import's "add new ones" automation is this step, holding the import's choices. */
 export class RecordItem extends RemoteAction {
   static key = "record_item";
-  static label = "Add the item for the record";
-  static description = "After “when a record is created”, the new record's item comes in named by the field chosen, in the group its " +
-    "value names, linking its related records. On an item that's there already, it sets them again.";
+  static label = "Set up the new record's item";
+  static description = "The trigger “add an item for each new record” adds the item. This step only chooses its name, its group and the " +
+    "related records it links. Under a branch, the item is added only down the path that holds this step. On an item that's there " +
+    "already, it sets them again.";
   static writes = false;
   static settings: Setting[] = [
     recordColumnSetting(),
@@ -491,9 +493,9 @@ function forProvider<T extends ActionClass | TriggerClass>(base: T, provider: Pr
 export function registerSteps(provider: Provider): void {
   if (!Object.keys(provider.entities).length) return;
   const files = Object.values(provider.entities).some((e) => e.files);
-  registerTrigger(forProvider(RecordCreatedTrigger as TriggerClass, provider, null, "when a record is created", files ? FOLDER_SETTINGS : []));
+  registerTrigger(forProvider(RecordCreatedTrigger as TriggerClass, provider, null, "add an item for each new record", files ? FOLDER_SETTINGS : []));
   registerTrigger(forProvider(RecordTrigger as TriggerClass, provider, null, "when a linked record changes"));
   registerAction(forProvider(CreateRecord as ActionClass, provider, "creatable", "create a record", provider.createSettings));
   registerAction(forProvider(UpdateRecord as ActionClass, provider, "updatable", "update the linked record"));
-  registerAction(forProvider(RecordItem as ActionClass, provider, null, "add the item for the record"));
+  registerAction(forProvider(RecordItem as ActionClass, provider, null, "set up the new record's item"));
 }

@@ -222,17 +222,21 @@ function Inspector({ board, selected, trigger, setTrigger, conditions, setCondit
           <SettingInput key={s.key} setting={s} board={board} step={trigger} value={trigger[s.key]} onChange={(v) => setTrigger({ ...trigger, [s.key]: v })} />
         ))}
         {tm?.for_each_row && <FilterEditor board={board} filters={conditions} onChange={setConditions} title="Run on items where" noun="filter" />}
+        {tm?.acts && !steps.length && <p className="hint" style={{ margin: 0 }}>No steps needed: this trigger adds the items itself.</p>}
       </InspectorBody>
     );
   }
   if (selected === "conditions") {
-    const eachRow = meta.data?.triggers.find((t) => t.key === trigger.type)?.for_each_row;
+    const tm = meta.data?.triggers.find((t) => t.key === trigger.type);
+    const eachRow = tm?.for_each_row;
     return eachRow ? (
       <InspectorBody kind="For each item" title="Items" hint="Each time it runs, the steps run on every item that matches, one after another. Days such as “today” are read in the schedule's time zone.">
         <FilterEditor board={board} filters={conditions} onChange={setConditions} title={null} noun="filter" />
       </InspectorBody>
     ) : (
-      <InspectorBody kind="Only if" title="Conditions" hint="Optional: the automation runs only for items that match. Combine them with and / or, as a view's filters.">
+      <InspectorBody kind="Only if" title="Conditions" hint={tm?.acts
+        ? "Optional: a new record gets an item only when it matches. A record that does not match gets its item when it first matches. Combine them with and / or, as a view's filters."
+        : "Optional: the automation runs only for items that match. Combine them with and / or, as a view's filters."}>
         <FilterEditor board={board} filters={conditions} onChange={setConditions} title={null} noun="condition" />
       </InspectorBody>
     );
