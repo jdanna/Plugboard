@@ -33,13 +33,15 @@ flowchart LR
 
     subgraph plugboard [Docker Compose project]
         web["web<br/>Caddy 2<br/>:80 / :443"]
-        subgraph appc ["app (wrangler dev, workerd) :8787"]
+        subgraph appc ["app (workerd) :8787"]
             worker["app Worker<br/>src/selfhost.ts"]
             tenant["TenantDO<br/>SQLite, auth, API,<br/>jobs, live feed"]
-            files[("FILES<br/>local R2 bucket")]
+            files["FILES<br/>S3Bucket (S3 client)"]
         end
+        garage["garage<br/>Garage, S3 API<br/>:3900"]
         mailer["mailer<br/>Node, nodemailer<br/>:8025"]
         volume[("plugboard-data<br/>volume")]
+        gvolumes[("garage-meta,<br/>garage-data<br/>volumes")]
     end
 
     smtp([Your SMTP server])
@@ -52,20 +54,22 @@ flowchart LR
     worker -- "static files" --> browser
     worker -- "/api/*" --> tenant
     tenant --> files
+    files -- "S3 API" --> garage
     tenant -- "POST /send" --> mailer
     mailer --> smtp
     tenant --> ext
     ext -- "inbound webhooks" --> web
     tenant -.-> volume
-    files -.-> volume
+    garage -.-> gvolumes
 ```
 
-The server is one process: `wrangler dev` runs the app Worker in workerd, Cloudflare's open-source runtime. All
-bindings are local. The Durable Object's SQLite database and the R2 bucket are files under `--persist-to`, on the
+The server is one process: plain workerd, Cloudflare's open-source runtime, runs the app Worker (`workerd serve`).
+workerd has no R2, so the `FILES` bucket is an S3 client (`S3Bucket`). It keeps the files in the `garage` container,
+or in another S3-compatible store (`FILES_S3_*`). The Durable Object's SQLite database is a file on the
 `plugboard-data` volume. The server needs no Cloudflare account and sends nothing to Cloudflare.
 
-All state is in the `plugboard-data` volume. The `mailer` and `web` containers keep no data of their own, except
-Caddy's certificates.
+The state is in three volumes. `plugboard-data` holds the database and the settings. `garage-meta` and `garage-data`
+hold the files. The `mailer` and `web` containers keep no data of their own, except Caddy's certificates.
 
 ## Containers
 
@@ -73,31 +77,47 @@ Caddy's certificates.
 
 | Container | Image (built from) | Runs | Role |
 |---|---|---|---|
-| `app` | `plugboard-app` (`Dockerfile`) | `docker/entrypoint.sh` → `wrangler dev -c app/wrangler.selfhost.jsonc` | The whole server: the web app's static files, the REST API, sign-in, automations and jobs, the live feed. Listens on 8787 inside the network only. |
+| `app` | `plugboard-app` (`Dockerfile`, target `runtime`) | `tini` → `docker/entrypoint.sh` → `workerd serve` | The whole server: the web app's static files, the REST API, sign-in, automations and jobs, the live feed. Listens on 8787 inside the network only. |
+| `garage` | `dxflrs/garage:v2.6.0` | `/garage server --single-node --default-bucket`, `docker/garage/garage.toml` | The file store: uploaded files, preview pictures, export archives. One node with one bucket. Its S3 API listens on 3900 inside the network only. |
 | `mailer` | `plugboard-mailer` (`docker/mailer/Dockerfile`) | Node, `docker/mailer/server.mjs` | Sends the app's email through your SMTP server. workerd cannot speak SMTP, so the app posts each message here. |
-| `web` | `caddy:2-alpine` | Caddy 2, `docker/Caddyfile` | The only container with published ports (`HTTP_PORT` 8080 → 80, `HTTPS_PORT` 8443 → 443). Proxies to `app:8787`. Gets HTTPS certificates when `SITE_ADDRESS` is a domain. |
+| `web` | `caddy:2-alpine` | Caddy 2, `docker/Caddyfile` | The only container with published ports (`HTTP_PORT` 8080 → 80, `HTTPS_PORT` 443 → 443). Proxies to `app:8787`. Gets HTTPS certificates when `SITE_ADDRESS` is a domain. |
 
 ### The app image
 
-`Dockerfile` has two stages:
+`Dockerfile` has three stages:
 
 1. **build**: installs the root and `app/` packages, then the `web/` packages, and builds the web app with
-   `PLUGBOARD_EDITION=selfhost` into `web/dist`.
-2. **run**: `node:22-bookworm-slim` (workerd needs glibc) with the CA certificates, so outgoing HTTPS works. It copies
-   the build and runs `docker/entrypoint.sh`. The health check asks `GET /api/v1/meta`.
+   `PLUGBOARD_EDITION=selfhost` into `web/dist`. Then it makes the files that workerd runs:
+   - `wrangler deploy --dry-run --outdir` bundles the Worker into one module, `selfhost.js`.
+   - `docker/workerd/prepare.mjs` writes the workerd config template with the compatibility date and flags of
+     `app/wrangler.selfhost.jsonc`. It also writes `assets-manifest.json`, the list of the web app's files.
+   - It copies the workerd binary from wrangler's own `workerd` package (version 2026-12-01).
+2. **node**: `node:22-bookworm-slim` with Node, the packages and wrangler. The dev stack and the `migrate-files`
+   service use this image.
+3. **runtime** (the default, the last stage): `debian:bookworm-slim` (workerd needs glibc) with `ca-certificates`,
+   `curl` and `tini`. It has no Node. It holds the workerd binary, the bundle, the config template and `web/dist`.
+   `tini` starts `docker/entrypoint.sh` as uid 1000 (`node`). The health check is
+   `curl -fsS http://127.0.0.1:8787/api/health`.
 
-`docker/entrypoint.sh` passes a fixed list of variables to the Worker in an env file. It never passes the whole
-environment. An unset or empty variable is left out.
+`docker/entrypoint.sh` passes a fixed list of variables (`names`) to the Worker. It never passes the whole
+environment. It unsets each empty variable, so the Worker sees null. It writes the final config to
+`/tmp/plugboard-workerd.capnp` and runs `workerd serve <config> --import-path=/`.
+
+An idle `app` container uses about 100 to 150 MB of memory. Under `wrangler dev` it used about 780 MB. A restart
+answers again in about 1.5 s.
 
 ### Start order
 
-1. `app` and `mailer` start.
-2. `web` starts when the `app` health check passes.
-3. The `TenantDO` creates or migrates its schema on the first request or alarm (`ensureSchema`).
+1. `garage` and `mailer` start.
+2. `app` starts when the `garage` health check (`/garage status`) passes.
+3. `web` starts when the `app` health check passes.
+4. The `TenantDO` creates or migrates its schema on the first request or alarm (`ensureSchema`).
 
 ### Configuration
 
-`scripts/setup.sh` writes `.env` with generated secrets: `SECRETS_KEY`, `MAILER_TOKEN` and `SETUP_TOKEN`.
+`scripts/setup.sh` writes `.env` with generated secrets: `SECRETS_KEY`, `MAILER_TOKEN`, `SETUP_TOKEN`,
+`FILES_S3_ACCESS_KEY_ID` (`GK` and 24 hex digits), `FILES_S3_SECRET_ACCESS_KEY` (64 hex digits) and
+`GARAGE_RPC_SECRET` (64 hex digits). On an existing `.env`, it adds the missing keys and changes no other value.
 `docker-compose.yml` (`x-app-env`) lists every variable the app gets. [INSTALL.md](INSTALL.md) describes each one.
 
 | Variable | Used by | Purpose |
@@ -110,16 +130,37 @@ environment. An unset or empty variable is left out.
 | `SMTP_*`, `MAILER_TOKEN` | mailer | The SMTP server and the token the app must send |
 | `GITHUB_*`, `GOOGLE_*` | app | Sign-in with GitHub or Google for existing accounts |
 | `QUICKBOOKS_*`, `DROPBOX_*`, `GDRIVE_*` | app | Server-wide OAuth apps for integrations |
+| `FILES_S3_ENDPOINT`, `FILES_S3_BUCKET`, `FILES_S3_REGION` | app | The file store. Defaults: `http://garage:3900`, `plugboard-files`, `garage` |
+| `FILES_S3_ACCESS_KEY_ID`, `FILES_S3_SECRET_ACCESS_KEY` | app, garage | The bucket's key. Garage gets it as `GARAGE_DEFAULT_ACCESS_KEY` and `GARAGE_DEFAULT_SECRET_KEY` |
+| `GARAGE_RPC_SECRET` | garage | Garage's internal secret |
 | `SITE_ADDRESS`, `HTTP_PORT`, `HTTPS_PORT` | web | Caddy's address and ports |
 
+`docker/workerd/config.capnp.in` is the workerd config. Its services:
+
+| Service | Is |
+|---|---|
+| `main` | The app Worker (`selfhost.js`). |
+| `assets` | `docker/workerd/assets.js`, the Worker behind `env.ASSETS`. |
+| `dist` | A read-only `disk` service on `/app/web/dist`. |
+| `do-storage` | A writable `disk` service on `$DATA_DIR/state/v3/do`: the Durable Object's SQLite files. |
+| `internet` | Outgoing connections to public and private addresses. It trusts the browsers' certificate authorities. |
+
+Every variable reaches the Worker as a `fromEnvironment` binding. The config holds no secret. The Durable Object
+namespace `TenantDO` has `uniqueKey = "plugboard-TenantDO"` and `enableSql = true`. workerd thus opens the same SQLite
+files that `wrangler dev` wrote. workerd has no `FILES` binding: `src/selfhost.ts` puts an `S3Bucket` in its place (see
+[File storage](#file-storage)). The entrypoint replaces `@DATA@` and `@APP@` in the template at each start.
+
 `app/wrangler.selfhost.jsonc` sets `MODE=selfhost`, the `TENANT` Durable Object binding, the `FILES` R2 binding and the
-`ASSETS` binding (`web/dist`). It is a local runtime config. Never deploy it.
+`ASSETS` binding (`web/dist`). The image build bundles the Worker from it and copies its compatibility date and flags.
+The dev stack and `npm run dev` run it in `wrangler dev`. It is a local runtime config. Never deploy it.
 
 ## Volumes
 
 | Volume | Mounted in | Holds |
 |---|---|---|
-| `plugboard-data` | `app` (`/data`) | `/data/state`: wrangler's local state, which holds the Durable Object's SQLite database (every table) and the R2 bucket (uploaded files, avatars, exports). |
+| `plugboard-data` | `app` (`/data`) | The Durable Object's SQLite database (every table) and the settings: `/data/state/v3/do/plugboard-TenantDO/*.sqlite`. An older install also has its old files in `/data/state/v3/r2` (see [File storage](#file-storage)). |
+| `garage-meta` | `garage` (`/var/lib/garage/meta`) | Garage's index of the files (SQLite), and a snapshot of it every 6 hours. |
+| `garage-data` | `garage` (`/var/lib/garage/data`) | The files: uploads, avatars, preview pictures, export archives. |
 | `caddy-data` | `web` | Caddy's certificates and keys. |
 
 ## Request path
@@ -127,7 +168,7 @@ environment. An unset or empty variable is left out.
 ```mermaid
 flowchart TB
     caddy["Caddy (web)"]
-    w["app Worker: makeWorker(selfhostRouter)<br/>src/worker.ts, src/selfhost/router.ts"]
+    w["app Worker: drainBodies(makeWorker(selfhostRouter))<br/>src/selfhost/drain.ts, src/worker.ts, src/selfhost/router.ts"]
     setup["/__setup/owner<br/>(first account)"]
     assets["ASSETS: web/dist<br/>security headers, CSP"]
     do["TenantDO.fetch<br/>src/tenant.ts"]
@@ -144,9 +185,21 @@ flowchart TB
 `docker/Caddyfile` compresses responses (zstd, gzip), answers 404 for `/__setup/*` and `/__backup/*`, and sends every
 other request to `app:8787`. Only the setup script reaches `/__setup/*`, from inside the network.
 
+Caddy also answers 404 for `/cdn-cgi/*` and `/__cf_local/*`, and sends the fixed `Host: plugboard.invalid` to the app.
+`wrangler dev` keeps local tools at those paths and trusts `localhost` more. Plain workerd has no such tools. The rules
+stay as defence in depth.
+
 ### The app Worker
 
-`src/selfhost.ts` is the entry. It builds the Worker with `makeWorker(selfhostRouter)` (`src/worker.ts`):
+`src/selfhost.ts` is the entry. It builds the Worker with `makeWorker(selfhostRouter)` (`src/worker.ts`), and wraps
+it in `drainBodies` (`src/selfhost/drain.ts`).
+
+`drainBodies` passes each request body through its own stream. When the answer is ready, it reads and drops the rest
+of the body. Then it sends the answer. Plain workerd closes the connection when it answers before it reads the body.
+Caddy then gives the client 502 in place of a 409, 413 or 422. `wrangler dev`'s proxy read every body first, so it
+did not show this problem.
+
+`makeWorker(selfhostRouter)` does these steps:
 
 1. **Resolve.** `selfhostRouter` maps every host to the one tenant `selfhost`. The origin is `PUBLIC_URL`.
 2. **Before.** `/__setup/owner` makes the first account (`Authorization: Bearer <SETUP_TOKEN>`, only while the server has
@@ -164,6 +217,11 @@ other request to `app:8787`. Only the setup script reaches `/__setup/*`, from in
    A missing file under `/assets/`, `/mdi/`, `/pdfjs/` or `/integrations/` is a 404, not the SPA. A tab open across an
    update can then detect the new build and reload. Every response gets `X-Content-Type-Options: nosniff` and
    `Referrer-Policy: strict-origin-when-cross-origin`, and all but `/p/…` get `X-Frame-Options: SAMEORIGIN`.
+
+   In the server image, `ASSETS` is `docker/workerd/assets.js`. It acts like Workers Static Assets with the
+   single-page-application fallback. A listed file gives 200 with its content type and ETag, or 304 for a matching
+   `If-None-Match`. Any other path gives `index.html`. It serves only the files in `assets-manifest.json` (`web/dist`
+   without the files that `.assetsignore` names). It never lists a folder.
 4. **Link previews.** A chat app's crawler (Slackbot, Discordbot, …) that asks for `/rows/<id>`, `/boards/<id>`,
    `/notebooks/<id>`, `/panes/<id>` or `/p/<token>` goes to `/api/unfurl/…`: a small page with the name and the logo.
 5. **The TenantDO.** Every other request goes to the one `TenantDO`. The Worker drops any tenant headers a client sent,
@@ -254,7 +312,9 @@ flowchart TB
 
 | Module | Holds |
 |---|---|
-| `selfhost.ts`, `selfhost/router.ts` | The entry, the one tenant, the owner setup and the dev seed. |
+| `selfhost.ts`, `selfhost/router.ts` | The entry, the one tenant, the owner setup and the dev seed. `selfhost.ts` exports a `TenantDO` subclass that uses the file store (`withFileStore`). |
+| `selfhost/drain.ts` | `drainBodies`: reads each request body whole before the answer goes out. |
+| `selfhost/storage/s3Bucket.ts` | `S3Bucket`: the part of `R2Bucket` that shared code uses, over an S3-compatible store. |
 | `worker.ts` | Static files with security headers, link previews for crawlers, the proxy to the `TenantDO`. |
 | `tenant.ts` | `TenantDO`: schema, auth instance, `init` (the first account and its starter workspace), `devSeed`, the alarm, the live feed's sockets. |
 | `ctx.ts` | `Ctx`: `db`, `env`, `tenant`, `live`, `memo`, `waitUntil`. Every service takes it first. |
@@ -271,7 +331,7 @@ flowchart TB
 | `realtime.ts` | The live feed's hub, on hibernating WebSockets. |
 | `storage.ts` | `r2Key`: every R2 key is `t/<tenant id>/<key>`. |
 | `previews/` | Preview pictures (none on a self-hosted server, see [File storage](#file-storage)) and link previews (`unfurl.ts`). |
-| `backups/` | `export.ts`: a full export of the data as one tar file in R2. |
+| `backups/` | `export.ts`: a full export of the data as one tar file in the `FILES` bucket. |
 | `starter.ts` | The starter templates workspace of the first account. |
 | `assets/` | The logo for emails. |
 
@@ -395,8 +455,23 @@ Rules:
 
 ## File storage
 
-- **The bucket.** The `FILES` R2 binding is a local bucket under `/data/state`. Every key is `t/selfhost/<key>`
-  (`r2Key`). Uploads, avatars and exports live there.
+- **The bucket.** Shared code uses the `FILES` binding as an `R2Bucket`. Every key is `t/selfhost/<key>` (`r2Key`).
+  Uploads, avatars and exports live there.
+- **The S3 store.** workerd has no R2. When `MODE=selfhost` and `FILES_S3_ENDPOINT` is set, the `TenantDO` subclass in
+  `src/selfhost.ts` replaces `env.FILES` with an `S3Bucket` (`withFileStore`, `src/selfhost/storage/s3Bucket.ts`).
+  `S3Bucket` implements the part of `R2Bucket` that shared code uses: `get` (also a range), `head`, `put` of streams,
+  `delete` of one key or many (DeleteObjects), `list` with cursors, and multipart uploads. It signs requests with
+  aws4fetch, uses path-style addresses (`<endpoint>/<bucket>/<key>`) and sends bodies as `UNSIGNED-PAYLOAD`.
+- **Garage.** The default store is the `garage` container: one node, one bucket (`--default-bucket`), replication 1.
+  `docker/garage/garage.toml` sets SQLite metadata with fsync on, a metadata snapshot every 6 hours, RPC on
+  `127.0.0.1:3901` and the S3 API on port 3900 (region `garage`). It has no published port. The image has no shell.
+  `FILES_S3_*` can point at another S3-compatible store.
+- **Files of an older install.** Versions that ran `wrangler dev` kept the files in its local R2
+  (`/data/state/v3/r2`). `docker/migrate-files.mjs` (service `migrate-files`, profile `migrate`, image target `node`)
+  opens that folder with wrangler's Miniflare. It copies each object to the store with its content type. It skips a
+  key that the store holds with the same size. At the end it compares the counts and the bytes, and writes
+  `/data/state/v3/r2/MOVED`. While the old folder exists without that marker, the entrypoint waits and logs the command
+  to run. Nothing deletes the old copy.
 - **Metadata** is in `stored_file`: name, size, type, owner, preview state, and the time no item holds it any more,
   for the retention sweep.
 - **Access.** Downloads go through `/api/v1/files/<id>` after an access check. Public links serve only the files their
@@ -498,17 +573,25 @@ export) load as separate chunks on first use.
 
 | Dev container | Role |
 |---|---|
-| `app` | `docker/entrypoint.sh --dev`: the repository mounted, packages reinstalled when `package-lock.json` changes, wrangler rebuilds when `app/src` changes. `DEV_SEED=true` makes the dev accounts. |
+| `app` | The `node` image target. `docker/entrypoint.sh --dev` runs `wrangler dev`: the repository mounted, packages reinstalled when `package-lock.json` changes, wrangler rebuilds when `app/src` changes. `DEV_SEED=true` makes the dev accounts. `FILES_S3_ENDPOINT` is empty, so the files stay in wrangler's local R2. |
 | `vite` | The Vite dev server on port 5173, with hot reload. It proxies the API to `app:8787`. |
 | `mailpit` | Catches every email; read it at `http://localhost:8025`. |
+
+The dev stack does not start `garage` or `web` (profile `prod`). It resets the `depends_on` of `app` (`!reset`), which
+needs Compose 2.24 or later. `dev/dev.env` holds fixed dummy keys for the file store, because `docker-compose.yml`
+requires them.
 
 The dev accounts are `dev@`, `alex@`, `sam@` and `priya@plugboard.local`, password `plugboard-dev`. `npm run dev` is the
 other way to work: it builds `web/` and runs `wrangler dev` on port 8787 without Docker.
 
+The server image runs plain workerd, but the dev stack and `npm run dev` run `wrangler dev`. The two runtimes differ in
+some behaviour, for example request bodies and bindings. To check such a change, build and start the normal stack
+(`docker compose up -d --build`) in a copy of the repository with its own `.env`.
+
 | Command | Does |
 |---|---|
-| `scripts/setup.sh` | Writes `.env` with generated secrets. |
-| `scripts/create-owner.sh` | Makes the first account through `/__setup/owner`, from inside the `app` container. |
+| `scripts/setup.sh` | Writes `.env` with generated secrets. Adds the missing keys to an existing `.env`. |
+| `scripts/create-owner.sh` | Makes the first account through `/__setup/owner`, from inside the `app` container. It uses `bash` and `curl` in the server image (the token goes to curl in a header file, never on a command line), and Node in the `node` image. |
 | `scripts/dev.sh` | Dev stack: `up`, `down`, `reset`, `logs`, `ps`, `build`, or any `docker compose` command. |
 | `npm run typecheck`, `npm test` | Typecheck and test the server. |
 | `cd web && npm run typecheck`, `npm test` | Typecheck and test the frontend. |
@@ -518,6 +601,9 @@ Tests:
 
 - **Server.** `app/test/` tests pure logic on the real schema, through `test/sqlite.ts` (a `SqlStorage` on
   `node:sqlite`). Check route changes in the dev stack.
+- **Self-hosted runtime.** `app/test/s3Bucket.test.ts` tests `S3Bucket` against a fake S3. With
+  `FILES_S3_TEST_ENDPOINT` and the other `FILES_S3_TEST_*` variables set, it also runs against a real store.
+  `app/test/selfhostDrain.test.ts` tests `drainBodies`.
 - **Frontend.** Vitest unit tests in `web/src/**/*.test.ts`.
 - **Shared cases.** Rules that exist in both the server and the frontend (filters, durations, relative days, mentions,
   webhook signatures, palette, roles, file kinds, row metadata) keep their cases in `shared-cases/*.json`, and both test
@@ -527,6 +613,8 @@ Tests:
 
 - **One process.** The server is one `TenantDO` in one workerd process. It does not scale out across containers. One
   request runs at a time between awaits; jobs run one at a time.
+- **One file store node.** Garage runs as one node with replication 1. It keeps one copy of each file.
 - **Board size.** A board holds at most 10,000 rows (`MAX_BOARD_ROWS`).
 - **Uploads.** At most 100 MB each, read into memory.
+- **Memory.** The idle `app` container uses about 100 to 150 MB. [INSTALL.md](INSTALL.md) asks for at least 512 MB.
 - **Previews.** No preview pictures of uploaded files (no Cloudflare Images binding).

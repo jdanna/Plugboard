@@ -1,8 +1,10 @@
 # Plugboard (self-hosted edition)
 
 Plugboard is a work-management server. It runs as a Cloudflare Worker with one Durable Object (`TenantDO`) that holds
-the database, auth, API, jobs and live feed. A self-hosted server runs it in `wrangler dev` (workerd) in Docker, with
-`MODE=selfhost`. `INSTALL.md` is the user guide.
+the database, auth, API, jobs and live feed. A self-hosted server runs it in plain workerd (`workerd serve`) in Docker,
+with `MODE=selfhost`. Its files are in an S3-compatible store (Garage, in the `garage` container). The dev stack and
+`npm run dev` run the same Worker in `wrangler dev`. `INSTALL.md` is the user guide. `ARCHITECTURE.md` describes the
+parts.
 
 This repository is generated from a private repository that also holds the hosted service. Accepted pull requests are
 applied there by hand and come back with the next export (`CONTRIBUTING.md`).
@@ -18,13 +20,17 @@ Do not describe how to use a security bug in a public commit message: say what t
 | `web/` | React 19 SPA (Vite). Builds into `web/dist`, which the app Worker serves as static files |
 | `shared-cases/` | JSON cases that backend and frontend must both pass; `openapi.json` is the API contract |
 | `docker/`, `Dockerfile`, `docker-compose*.yml`, `scripts/`, `dev/` | The Docker stack, its setup and the dev stack |
+| `docker/workerd/` | The workerd config template (`config.capnp.in`), the `ASSETS` Worker (`assets.js`) and the build step that fills them (`prepare.mjs`) |
+| `docker/garage/garage.toml`, `docker/migrate-files.mjs` | The file store's config; the one-time move of old files from wrangler's local R2 into the store |
 | `brand/` | Logo sources |
 
 ### App Worker (`app/src/`)
 
 | Path | Content |
 | --- | --- |
-| `selfhost.ts` | Entry (`wrangler.selfhost.jsonc`) |
+| `selfhost.ts` | Entry (`wrangler.selfhost.jsonc`). Its `TenantDO` subclass puts the file store in place of `env.FILES` (`withFileStore`) |
+| `selfhost/drain.ts` | `drainBodies`: reads each request body whole before the answer goes out |
+| `selfhost/storage/s3Bucket.ts` | `S3Bucket`: the part of `R2Bucket` that shared code uses, over an S3-compatible store (aws4fetch) |
 | `selfhost/router.ts` | Every host is the one tenant `selfhost`; `/__setup/owner` makes the first account |
 | `selfhost/index.ts`, `selfhost/backups/`, `selfhost/routes/backups.ts` | The edition hooks; snapshots to the owner's storage, and the restore of the whole server |
 | `backups/` | The export archive (`export.ts`), reading one entry (`archive.ts`, `sources.ts`), the board restore (`restore.ts`), every table as rows (`tables.ts`), runs (`runs.ts`) |
@@ -57,9 +63,21 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 
 ## Self-hosted server
 
-- `app/wrangler.selfhost.jsonc` is a local runtime config. Never deploy it.
-- `docker/entrypoint.sh` passes a fixed list of variables to the Worker. Add a new variable there and in
-  `docker-compose.yml` (`x-app-env`).
+- `app/wrangler.selfhost.jsonc` is a local runtime config. Never deploy it. The image build bundles the Worker from it
+  (`wrangler deploy --dry-run`). `docker/workerd/prepare.mjs` copies its compatibility date and flags into the workerd
+  config.
+- Runtimes: the server image (`Dockerfile` target `runtime`) runs plain workerd and has no Node. `npm run dev` and the
+  dev stack (target `node`) run `wrangler dev`. The two differ in some behaviour (request bodies, bindings). Check a
+  change that depends on the runtime in the Docker stack too (`docker compose up -d --build` in a copy of the
+  repository with its own `.env`).
+- `docker/entrypoint.sh` passes a fixed list of variables (`names`) to the Worker. Add a new variable in three places:
+  `names`, `docker-compose.yml` (`x-app-env`), and a `fromEnvironment` binding in `docker/workerd/config.capnp.in`.
+- Files: workerd has no R2. With `FILES_S3_ENDPOINT` set, `S3Bucket` takes the place of `env.FILES`. Keys stay
+  `t/<tenant id>/<key>` (`r2Key`). A new `FILES` call in shared code must be one that `S3Bucket` implements. Check with
+  `grep -rn "FILES\." app/src --include=*.ts | grep -v saas/`. Else add the call to the adapter and to
+  `app/test/s3Bucket.test.ts`.
+- The databases are in `plugboard-data` (`/data/state/v3/do/plugboard-TenantDO/*.sqlite`). With the `uniqueKey`
+  `plugboard-TenantDO` in the workerd config, workerd opens the files that `wrangler dev` wrote. Do not change it.
 - `publicOrigin` is `PUBLIC_URL`. Allowed origins: `TRUSTED_ORIGINS`, and the local network with `DEV_SEED`.
 - Email: `mail.ts` posts to `docker/mailer` (`SMTP_RELAY_URL`, `MAILER_TOKEN`).
 - First account: `POST /__setup/owner` (Bearer `SETUP_TOKEN`, only while there is no user), called by
@@ -74,7 +92,7 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 - `workspace.ts` restores one workspace from the snapshot's tables. A row belongs to a workspace when a chain of
   `ON DELETE CASCADE` references leads to it: give a new table that hangs off a workspace such a reference.
 - A Durable Object refuses `PRAGMA foreign_key_check` and any statement that names a runtime table (`_cf_…`). The Node
-  tests do not show this: try such SQL under `wrangler dev`.
+  tests do not show this: try such SQL under `wrangler dev` or in the Docker stack.
 - A new table that holds a board's content must go into `boardExport` (`backups/export.ts`) and into `backups/restore.ts`.
 
 ## Rules for code in `app/`
@@ -156,6 +174,8 @@ Read `web/CLAUDE.md` for the structure, query keys, conventions and pitfalls.
 
 - `app/test/`: pure logic on the real schema through `test/sqlite.ts` (a `SqlStorage` on `node:sqlite`). Check route
   changes in the dev stack.
+- `app/test/s3Bucket.test.ts` runs `S3Bucket` against a fake S3. Set `FILES_S3_TEST_ENDPOINT` and the other
+  `FILES_S3_TEST_*` variables to also run it against a real store. `app/test/selfhostDrain.test.ts` tests `drainBodies`.
 - Add a shared case in `shared-cases/` when backend and frontend must agree on the same logic.
 
 ## Writing style
