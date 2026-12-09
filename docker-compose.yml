@@ -1,5 +1,5 @@
 # Plugboard, self-hosted (INSTALL.md): one server, run by Cloudflare's workerd on this machine.
-#   ./scripts/setup.sh      # generate .env with secrets (once)
+#   ./scripts/setup.sh      # generate .env with secrets (once; again after an update adds the keys that are missing)
 #   docker compose up -d    # then open http://localhost:8080
 name: plugboard
 
@@ -24,17 +24,49 @@ x-app-env: &app-env
   GDRIVE_CLIENT_SECRET: ${GDRIVE_CLIENT_SECRET:-}
   GDRIVE_APP_ID: ${GDRIVE_APP_ID:-}
   GDRIVE_API_KEY: ${GDRIVE_API_KEY:-}
+  # The file store: the garage container below, or another S3-compatible store (INSTALL.md, "File storage").
+  FILES_S3_ENDPOINT: ${FILES_S3_ENDPOINT:-http://garage:3900}
+  FILES_S3_BUCKET: ${FILES_S3_BUCKET:-plugboard-files}
+  FILES_S3_REGION: ${FILES_S3_REGION:-garage}
+  FILES_S3_ACCESS_KEY_ID: ${FILES_S3_ACCESS_KEY_ID:?run scripts/setup.sh}
+  FILES_S3_SECRET_ACCESS_KEY: ${FILES_S3_SECRET_ACCESS_KEY:?run scripts/setup.sh}
 
 services:
-  # The app: API, sign-in, jobs, live feed and the web app. Its database, files and settings are in the plugboard-data
-  # volume (docker/entrypoint.sh).
+  # The app: API, sign-in, jobs, live feed and the web app, in workerd. Its databases and settings are in the
+  # plugboard-data volume (docker/entrypoint.sh), its files in the garage container.
   app:
     image: plugboard-app:latest
-    build: .
+    build:
+      context: .
+      target: runtime
     restart: unless-stopped
     environment: *app-env
     volumes:
       - plugboard-data:/data
+    depends_on:
+      garage: { condition: service_healthy }
+
+  # The file store: Garage, an S3-compatible object store, as one node with one bucket. The keys come from .env
+  # (scripts/setup.sh). It has no published port: only the app reaches it.
+  garage:
+    image: dxflrs/garage:v2.6.0
+    restart: unless-stopped
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?run scripts/setup.sh}
+      GARAGE_DEFAULT_ACCESS_KEY: ${FILES_S3_ACCESS_KEY_ID:?run scripts/setup.sh}
+      GARAGE_DEFAULT_SECRET_KEY: ${FILES_S3_SECRET_ACCESS_KEY:?run scripts/setup.sh}
+      GARAGE_DEFAULT_BUCKET: ${FILES_S3_BUCKET:-plugboard-files}
+    volumes:
+      - ./docker/garage/garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 6
 
   # Sends the app's email through your SMTP server (docker/mailer). Without SMTP_HOST, email is off.
   mailer:
@@ -64,6 +96,29 @@ services:
     depends_on:
       app: { condition: service_healthy }
 
+  # Once, when you update from a version that kept the files in the data volume (INSTALL.md, "Updating"):
+  #   docker compose --profile migrate run --rm migrate-files
+  # It copies those files into the file store. It never deletes them.
+  migrate-files:
+    profiles: ["migrate"]
+    image: plugboard-node:latest
+    build:
+      context: .
+      target: node
+    entrypoint: ["node", "docker/migrate-files.mjs"]
+    environment:
+      FILES_S3_ENDPOINT: ${FILES_S3_ENDPOINT:-http://garage:3900}
+      FILES_S3_BUCKET: ${FILES_S3_BUCKET:-plugboard-files}
+      FILES_S3_REGION: ${FILES_S3_REGION:-garage}
+      FILES_S3_ACCESS_KEY_ID: ${FILES_S3_ACCESS_KEY_ID:?run scripts/setup.sh}
+      FILES_S3_SECRET_ACCESS_KEY: ${FILES_S3_SECRET_ACCESS_KEY:?run scripts/setup.sh}
+    volumes:
+      - plugboard-data:/data
+    depends_on:
+      garage: { condition: service_healthy }
+
 volumes:
   plugboard-data:
+  garage-meta:
+  garage-data:
   caddy-data:

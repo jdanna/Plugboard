@@ -1,0 +1,22 @@
+# Garage, the file store of a self-hosted Plugboard (docker-compose.yml `garage`): one node, one bucket, no published
+# port. The secrets come from the environment (.env, scripts/setup.sh): GARAGE_RPC_SECRET, and the bucket's key
+# (GARAGE_DEFAULT_ACCESS_KEY, GARAGE_DEFAULT_SECRET_KEY) of `garage server --single-node --default-bucket`.
+metadata_dir = "/var/lib/garage/meta"
+data_dir = "/var/lib/garage/data"
+# SQLite keeps the metadata safe across a power loss. The fsync settings write each change to the disk before Garage
+# answers.
+db_engine = "sqlite"
+metadata_fsync = true
+data_fsync = true
+# A copy of the metadata every 6 hours (in metadata_dir/snapshots), to recover from a damaged database.
+metadata_auto_snapshot_interval = "6h"
+replication_factor = 1
+
+# The node talks to itself only (the health check `garage status`).
+rpc_bind_addr = "127.0.0.1:3901"
+rpc_public_addr = "127.0.0.1:3901"
+
+[s3_api]
+s3_region = "garage"
+api_bind_addr = "[::]:3900"
+root_domain = ".s3.garage.localhost"

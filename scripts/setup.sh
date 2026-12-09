@@ -3,12 +3,33 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+hex() { openssl rand -hex "$1"; }
+
+# The file store's keys (Garage: an access key id is GK and 24 hex digits, a secret key 64 hex digits).
+store_keys() {
+  cat <<KEYS
+
+# The file store (docker-compose.yml \`garage\`). FILES_S3_* can point at another S3-compatible store instead
+# (INSTALL.md, "File storage"). Never change the keys of a store that holds files.
+GARAGE_RPC_SECRET=$(hex 32)
+FILES_S3_ACCESS_KEY_ID=GK$(hex 12)
+FILES_S3_SECRET_ACCESS_KEY=$(hex 32)
+KEYS
+}
+
 if [[ -f .env && "${1:-}" != "--force" ]]; then
-  echo ".env already exists (use --force to overwrite)."
+  # An update can need new keys: add the ones that are missing, and keep every other value.
+  if ! grep -q '^GARAGE_RPC_SECRET=' .env && ! grep -q '^FILES_S3_ACCESS_KEY_ID=' .env; then
+    store_keys >> .env
+    echo "Added the file store's keys to .env (GARAGE_RPC_SECRET, FILES_S3_ACCESS_KEY_ID, FILES_S3_SECRET_ACCESS_KEY)."
+  elif ! grep -q '^GARAGE_RPC_SECRET=' .env; then
+    printf '\nGARAGE_RPC_SECRET=%s\n' "$(hex 32)" >> .env
+    echo "Added GARAGE_RPC_SECRET to .env."
+  else
+    echo ".env already exists and has every key (use --force to overwrite it with new secrets)."
+  fi
   exit 0
 fi
-
-hex() { openssl rand -hex "$1"; }
 PUBLIC_URL="${PUBLIC_URL:-http://localhost:8080}"
 
 umask 077
@@ -58,5 +79,6 @@ GDRIVE_CLIENT_SECRET=
 GDRIVE_APP_ID=
 GDRIVE_API_KEY=
 ENV
+store_keys >> .env
 chmod 600 .env
 echo "Wrote .env — now run: docker compose up -d --build"

@@ -12,11 +12,18 @@ services:
   # builds), reinstalled when package-lock.json changes (docker/entrypoint.sh --dev).
   app:
     image: plugboard-dev-app:latest
+    # The image with Node and wrangler (Dockerfile `node`), not the workerd runtime of a real server.
+    build:
+      context: .
+      target: node
     command: ["--dev"]
     # The image's user is `node`; this stack installs packages into volumes that belong to root.
     user: root
     environment:
       DEV_SEED: "true"
+      # wrangler dev keeps the files in its local R2 (the data volume), as before: no file store.
+      FILES_S3_ENDPOINT: ""
+    depends_on: !reset {}
     volumes:
       - .:/app
       - dev-node-modules:/app/node_modules
@@ -24,6 +31,10 @@ services:
 
   # The built web app behind Caddy isn't used in development; Vite serves it with hot reload instead.
   web:
+    profiles: ["prod"]
+
+  # The dev stack keeps its files in wrangler's local R2, not in Garage.
+  garage:
     profiles: ["prod"]
 
   vite:

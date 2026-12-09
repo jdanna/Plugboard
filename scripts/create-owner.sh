@@ -27,7 +27,38 @@ while true; do
 done
 
 # Inside the container: the app on its own port (Caddy refuses /__setup from outside), with SETUP_TOKEN from its
-# environment.
+# environment. The server image (workerd) has curl and no Node; the dev image (`node`) has Node and no curl.
+if dc exec -T app sh -c 'command -v curl' </dev/null >/dev/null 2>&1; then
+  # The values arrive on stdin, one per line. The token goes to curl in a header file, never in a command line.
+  printf '%s\n%s\n%s\n%s\n' "$email" "$name" "$workspace" "$password" | dc exec -T app bash -c '
+    set -euo pipefail
+    IFS= read -r email; IFS= read -r name; IFS= read -r workspace; IFS= read -r password
+    if [[ -z "${SETUP_TOKEN:-}" ]]; then
+      echo "SETUP_TOKEN is not set in .env: run scripts/setup.sh, or add it and run docker compose up -d." >&2
+      exit 1
+    fi
+    esc() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'"'"'\t'"'"'/\\t}; s=${s//$'"'"'\r'"'"'/\\r}; printf "%s" "$s"; }
+    body=$(printf "{\"email\":\"%s\",\"name\":\"%s\",\"workspace\":\"%s\",\"password\":\"%s\"}" \
+      "$(esc "$email")" "$(esc "$name")" "$(esc "$workspace")" "$(esc "$password")")
+    if ! out=$(printf "%s" "$body" | curl -sS -w "\n%{http_code}" -X POST -H "content-type: application/json" \
+      -H @<(printf "authorization: Bearer %s\n" "$SETUP_TOKEN") --data-binary @- http://127.0.0.1:8787/__setup/owner); then
+      echo "The app is not answering." >&2
+      exit 1
+    fi
+    code=${out##*$'"'"'\n'"'"'}
+    json=${out%$'"'"'\n'"'"'*}
+    field() { printf "%s" "$json" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+    if [[ "$code" == 2* ]]; then
+      echo "Created $email, the owner of this server. Sign in at $(field url)"
+    else
+      detail=$(field detail)
+      echo "${detail:-The app answered $code}" >&2
+      exit 1
+    fi
+  '
+  exit
+fi
+
 printf '%s\n%s\n%s\n%s\n' "$email" "$name" "$workspace" "$password" | dc exec -T app node -e '
   const [email, name, workspace, password] = require("fs").readFileSync(0, "utf8").split("\n");
   if (!process.env.SETUP_TOKEN) {

@@ -1,0 +1,83 @@
+# The self-hosted server on plain workerd (Dockerfile, docker/entrypoint.sh). The image build (docker/workerd/prepare.mjs)
+# puts in the compatibility date and flags of app/wrangler.selfhost.jsonc. docker/entrypoint.sh writes the final config
+# at each start: it replaces @DATA@ with the data folder and @APP@ with the app folder. The file holds no secret: every variable comes from the container's environment (`fromEnvironment`), and
+# docker/entrypoint.sh unsets each one that is empty, so that the Worker sees it as not set.
+using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    (name = "main", worker = .app),
+    (name = "assets", worker = .assets),
+    # The web app's files (web/dist), read-only.
+    (name = "dist", disk = (path = "@APP@/web/dist")),
+    # The databases: one SQLite file per Durable Object, in the same place as `wrangler dev --persist-to` kept them.
+    (name = "do-storage", disk = (path = "@DATA@/state/v3/do", writable = true)),
+    # Outgoing requests and TCP connections: the internet, and the private network (the mailer and the file store in
+    # the compose network, an SSH host or an S3 store on the LAN). The Worker's own guards refuse internal names
+    # (app/src/services/webhooks.ts).
+    (name = "internet", network = (allow = ["public", "private"], tlsOptions = (trustBrowserCas = true))),
+  ],
+  sockets = [
+    (name = "http", address = "*:8787", http = (), service = "main"),
+  ],
+);
+
+const app :Workerd.Worker = (
+  modules = [
+    (name = "selfhost.js", esModule = embed "@APP@/workerd/selfhost.js"),
+  ],
+  # The values of app/wrangler.selfhost.jsonc (docker/workerd/prepare.mjs).
+  compatibilityDate = "@COMPAT_DATE@",
+  compatibilityFlags = [@COMPAT_FLAGS@],
+  bindings = [
+    (name = "TENANT", durableObjectNamespace = "TenantDO"),
+    (name = "ASSETS", service = "assets"),
+    (name = "MODE", text = "selfhost"),
+    (name = "APP_DOMAIN", text = "localhost"),
+    # The variables of docker/entrypoint.sh `names`. An unset variable is null.
+    (name = "PUBLIC_URL", fromEnvironment = "PUBLIC_URL"),
+    (name = "TRUSTED_ORIGINS", fromEnvironment = "TRUSTED_ORIGINS"),
+    (name = "SETUP_TOKEN", fromEnvironment = "SETUP_TOKEN"),
+    (name = "SECRETS_KEY", fromEnvironment = "SECRETS_KEY"),
+    (name = "MAIL_FROM", fromEnvironment = "MAIL_FROM"),
+    (name = "SMTP_RELAY_URL", fromEnvironment = "SMTP_RELAY_URL"),
+    (name = "SMTP_HOST", fromEnvironment = "SMTP_HOST"),
+    (name = "MAILER_TOKEN", fromEnvironment = "MAILER_TOKEN"),
+    (name = "DEV_SEED", fromEnvironment = "DEV_SEED"),
+    (name = "GITHUB_CLIENT_ID", fromEnvironment = "GITHUB_CLIENT_ID"),
+    (name = "GITHUB_CLIENT_SECRET", fromEnvironment = "GITHUB_CLIENT_SECRET"),
+    (name = "GOOGLE_CLIENT_ID", fromEnvironment = "GOOGLE_CLIENT_ID"),
+    (name = "GOOGLE_CLIENT_SECRET", fromEnvironment = "GOOGLE_CLIENT_SECRET"),
+    (name = "QUICKBOOKS_CLIENT_ID", fromEnvironment = "QUICKBOOKS_CLIENT_ID"),
+    (name = "QUICKBOOKS_CLIENT_SECRET", fromEnvironment = "QUICKBOOKS_CLIENT_SECRET"),
+    (name = "DROPBOX_CLIENT_ID", fromEnvironment = "DROPBOX_CLIENT_ID"),
+    (name = "DROPBOX_CLIENT_SECRET", fromEnvironment = "DROPBOX_CLIENT_SECRET"),
+    (name = "GDRIVE_CLIENT_ID", fromEnvironment = "GDRIVE_CLIENT_ID"),
+    (name = "GDRIVE_CLIENT_SECRET", fromEnvironment = "GDRIVE_CLIENT_SECRET"),
+    (name = "GDRIVE_APP_ID", fromEnvironment = "GDRIVE_APP_ID"),
+    (name = "GDRIVE_API_KEY", fromEnvironment = "GDRIVE_API_KEY"),
+    # The file store (app/src/selfhost/storage/s3Bucket.ts takes the place of the R2 binding FILES).
+    (name = "FILES_S3_ENDPOINT", fromEnvironment = "FILES_S3_ENDPOINT"),
+    (name = "FILES_S3_BUCKET", fromEnvironment = "FILES_S3_BUCKET"),
+    (name = "FILES_S3_REGION", fromEnvironment = "FILES_S3_REGION"),
+    (name = "FILES_S3_ACCESS_KEY_ID", fromEnvironment = "FILES_S3_ACCESS_KEY_ID"),
+    (name = "FILES_S3_SECRET_ACCESS_KEY", fromEnvironment = "FILES_S3_SECRET_ACCESS_KEY"),
+  ],
+  # `uniqueKey` is the one `wrangler dev` used (`<worker name>-<class name>`): workerd opens the same database files.
+  durableObjectNamespaces = [
+    (className = "TenantDO", uniqueKey = "plugboard-TenantDO", enableSql = true),
+  ],
+  durableObjectStorage = (localDisk = "do-storage"),
+);
+
+# Workers Static Assets for the app Worker's `env.ASSETS` (docker/workerd/assets.js).
+const assets :Workerd.Worker = (
+  modules = [
+    (name = "assets.js", esModule = embed "@APP@/workerd/assets.js"),
+    (name = "assets-manifest.json", json = embed "@APP@/workerd/assets-manifest.json"),
+  ],
+  compatibilityDate = "@COMPAT_DATE@",
+  bindings = [
+    (name = "DIST", service = "dist"),
+  ],
+);
