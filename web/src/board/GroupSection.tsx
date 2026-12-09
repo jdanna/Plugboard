@@ -299,6 +299,10 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
   const targets: AddTarget[] | null = ctx.addTargets
     ? ctx.addTargets(group, valueGroup && groupBy ? { field: groupBy, value: valueGroup.value } : undefined) : null;
   const canAdd = targets ? targets.length > 0 : ctx.canEdit;
+  // A combine widget shows a group's add row only after its header's + (and hides it again when the row loses focus).
+  // Its one list ("One list") has no header, so its row always shows.
+  const [adding, setAdding] = useState(false);
+  const showAdd = canAdd && (!targets || !group || adding);
   // Within a screenful of view (RowList tells; a subitem table, inside its item, always is). Far groups keep their header
   // and summary rows light (no menus, tooltips or calculations): a board of many groups and columns would otherwise mount
   // thousands of those for groups nobody is looking at, and lay them all out on every scroll.
@@ -320,9 +324,12 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
   const tableRef = useRef<HTMLDivElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
   const fit = useFixedHeight(scrollRef, rowsRef, fixed);
-  // A combine widget's group header has a + that goes to the group's add row (opening the group first).
+  // A combine widget's group header has a + that shows the group's add row and goes to it (opening the group first).
   const goToAdd = () => {
-    if (collapsed) flushSync(() => setCollapsed(false));
+    flushSync(() => {
+      if (collapsed) setCollapsed(false);
+      setAdding(true);
+    });
     const focus = (again: boolean) => {
       const input = footRef.current?.querySelector<HTMLInputElement>(".add-row input");
       if (!input) return again && requestAnimationFrame(() => focus(false));
@@ -424,11 +431,11 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
           </Fragment>
         )} />
       </div>
-      {light && !fixed ? <div style={{ height: (canAdd ? heights.add : 0) + (groupRows.length > 0 ? heights.sum : 0) }} /> : (
+      {light && !fixed ? <div style={{ height: (showAdd ? heights.add : 0) + (groupRows.length > 0 ? heights.sum : 0) }} /> : (
       <div ref={footRef} className={cx(fixed && "group-foot")}>
-        {canAdd && (
+        {showAdd && (
           <div {...groupDropProps}>
-            <AddRow parentRowId={parentRowId} full={ctx.full} primaryWidth={width(fields[0])} targets={targets ?? [{
+            <AddRow onDone={targets && group ? () => setAdding(false) : undefined} parentRowId={parentRowId} full={ctx.full} primaryWidth={width(fields[0])} targets={targets ?? [{
               board, group_id: valueGroup ? null : group?.id ?? null, primary: fields[0],
               position: groupRows.length ? groupRows[groupRows.length - 1].position + 1 : undefined,
               values: valueGroup && valueGroup.value !== null ? { [groupBy!.id]: valueGroup.value } : undefined,
@@ -503,13 +510,17 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
 
 /** The "+ Add item" row: typing a name and Enter makes an item. `targets`: the boards it can make it on (several in a
  *  combine widget's group that mixes boards: a picker beside the name chooses). */
-function AddRow({ targets, parentRowId, primaryWidth, full }: {
+function AddRow({ targets, parentRowId, primaryWidth, full, onDone }: {
   targets: AddTarget[]; parentRowId?: string; primaryWidth: number; full?: boolean;
+  /** Hides the row: called when the focus leaves it (not for its menu or picker) and on Escape. */
+  onDone?: () => void;
 }) {
   const [value, setValue] = useState("");
   const [autoFocus] = useState(() => takeAddFocus(parentRowId));
   const [picked, setPicked] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  // Escape: the blur of the row going away must not make the item.
+  const cancelled = useRef(false);
   const target = targets.find((t) => t.board.id === picked) ?? targets[0];
   const { board } = target;
   const create = useCreateRow(board.id, parentRowId);
@@ -518,6 +529,7 @@ function AddRow({ targets, parentRowId, primaryWidth, full }: {
   /** Without a preset an empty name makes nothing (typing then leaving the box) unless `fallback` names it; with one the
    *  server names it after the preset. */
   const submit = (opts: { fallback?: string; preset?: string } = {}) => {
+    if (cancelled.current) return;
     const typed = value.trim();
     const title = typed || opts.fallback;
     if (!title && !opts.preset) return;
@@ -540,7 +552,10 @@ function AddRow({ targets, parentRowId, primaryWidth, full }: {
     !board.presets?.length && { label: `No presets: right-click ${kind === "item" ? "an item" : "a subitem"} → Save preset`, icon: <BookmarkIcon />, disabled: true, onSelect: () => {} },
   ];
   return (
-    <div className="grid-row add-row">
+    <div className="grid-row add-row" onBlur={onDone && ((e) => {
+      const to = e.relatedTarget as HTMLElement | null;
+      if (!to || (!e.currentTarget.contains(to) && !to.closest(".menu, .pop-frame"))) onDone();
+    })}>
       <div className="cell sticky handle" style={{ width: HANDLE_W, background: "var(--surface)" }}>
         {create.isPending ? <Spinner /> : full ? <PlusIcon /> : (
           <ActionMenu items={menu}>
@@ -557,7 +572,13 @@ function AddRow({ targets, parentRowId, primaryWidth, full }: {
           disabled={full}
           title={full ? BOARD_FULL_HINT : undefined}
           onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && submit()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") submit();
+            else if (e.key === "Escape" && onDone) {
+              cancelled.current = true;
+              onDone();
+            }
+          }}
           // Not when the + menu takes focus: the typed name goes to what's picked there.
           onBlur={(e) => !(e.relatedTarget as HTMLElement | null)?.closest(".menu, .add-row-menu, .add-row-in") && submit()}
           aria-label="New item name"
