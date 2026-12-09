@@ -7,7 +7,9 @@ import { Ctx } from "../src/ctx";
 import type { Db } from "../src/db/sql";
 import { type OAuthApps, edition } from "../src/edition";
 import type { Env } from "../src/env";
-import { type ChangeSet, IntegrationError, EntitySpec, Provider, isoSeconds, usesPlatformApp } from "../src/integrations/base";
+import { type ChangeSet, IntegrationError, EntitySpec, Provider, isoSeconds, recordData, usesPlatformApp } from "../src/integrations/base";
+import { registerSteps } from "../src/integrations/automations";
+import * as records from "../src/integrations/records";
 import * as connections from "../src/integrations/connections";
 import * as crypto from "../src/integrations/crypto";
 import { Api } from "../src/integrations/http";
@@ -106,6 +108,32 @@ describe("a provider that says it has more changes", () => {
     expect(conn().cursor.more_rounds).toBeUndefined();
     // The provider never sees what the sync keeps for itself.
     expect(fake.seen.every((c) => !("more_rounds" in c) && !("failures" in c))).toBe(true);
+  });
+});
+
+describe("a new record that the cache holds already", () => {
+  // A Paddle order fetches its new customer to link it (`relatedMissing`) before the sync stores the customer's own
+  // `customer.created`. That change then matches the cache, yet the board that adds an item for each new customer needs it.
+  it("still adds its item where an automation asks, once, and tells the rows nothing", async () => {
+    registerSteps(fake);
+    addConnection();
+    const B = "00000000-0000-4000-8000-0000000000b1", F = "00000000-0000-4000-8000-0000000000f1";
+    db.insert("board", { id: B, workspace_id: WS, name: "Invoices", kind: "board", position: 0, created_at: T0, updated_at: T0 });
+    db.insert("board_group", { id: "00000000-0000-4000-8000-0000000000a1", board_id: B, name: "G", position: 0, created_at: T0, updated_at: T0 });
+    db.insert("field", { id: "00000000-0000-4000-8000-0000000000f0", board_id: B, name: "Name", type: "text", config: {}, position: 0, is_primary: true, created_at: T0, updated_at: T0 });
+    db.insert("field", { id: F, board_id: B, name: "Invoice", type: "record", config: { connection_id: CONN, provider: fake.key, entity: "invoice" }, position: 1,
+      is_primary: false, created_at: T0, updated_at: T0 });
+    db.insert("automation", { id: "00000000-0000-4000-8000-0000000000c1", board_id: B, name: "Add new invoices", enabled: true,
+      trigger: { type: `${fake.key}.record_created`, field_id: F }, conditions: [], actions: [], created_by: USER, run_count: 0, created_at: T0, updated_at: T0 });
+    const rec = recordData("i1", "Invoice 1");
+    records.store(ctx(), CONN, "invoice", [rec]);
+    fake.next = (c) => ({ changes: [{ entity: "invoice", record: rec, op: "created" }], cursor: { after: String(Number(c.after) + 1) }, more: false });
+    const items = () => db.raw<{ v: string }>("SELECT json_extract(data, ?) AS v FROM \"row\" WHERE board_id = ? AND deleted_at IS NULL", `$."${F}"`, B).map((r) => r.v);
+    await sync.sync(ctx(), conn(), fake);
+    expect(items()).toEqual(["i1"]);
+    // Seen again (an overlap of the feed): the board links it already, so no second item.
+    await sync.sync(ctx(), conn(), fake);
+    expect(items()).toEqual(["i1"]);
   });
 });
 

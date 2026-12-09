@@ -437,6 +437,8 @@ export interface ExternalRecord {
   version: string | null;
   deleted: boolean;
   fetched_at: string;
+  /** Bits of integrations/records.ts: `NEW_TO_FEED`, `RENAMED`. */
+  pending: number;
 }
 
 export interface Job {

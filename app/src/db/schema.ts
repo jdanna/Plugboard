@@ -444,6 +444,15 @@ DROP INDEX IF EXISTS ix_row_created_by;
 DROP INDEX IF EXISTS ix_row_updated_by;
 `,
   },
+  {
+    // What the sync still owes a cached record (integrations/records.ts): bit 1, the change feed has not reported it
+    // yet (a picker, a step or a related read cached it first); bit 2, its name changed outside the feed.
+    version: 8,
+    name: "external_record_pending",
+    sql: `
+ALTER TABLE external_record ADD COLUMN pending INTEGER NOT NULL DEFAULT 0;
+`,
+  },
 ];
 
 /** Columns that hold JSON text, per table: `decode` parses them and `encode` serializes them. */

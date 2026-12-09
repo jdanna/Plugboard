@@ -188,6 +188,6 @@ describe("the schema", () => {
     const names = d.raw<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'").map((r) => r.name);
     for (const gone of ["ix_row_activity_board_id", "ix_row_board_parent", "ix_row_created_by", "ix_row_updated_by"]) expect(names).not.toContain(gone);
     expect(names).toEqual(expect.arrayContaining(["ix_row_board_parent_position", "ix_row_activity_row_created", "ix_row_group_id", "ix_row_parent_row_id"]));
-    expect(MIGRATIONS.at(-1)!.version).toBe(7);
+    expect(MIGRATIONS.find((m) => m.name === "drop_unused_indexes")!.version).toBe(7);
   });
 });

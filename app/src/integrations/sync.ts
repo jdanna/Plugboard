@@ -63,6 +63,11 @@ export interface Changed {
   op: string;
   events: string[];
   changes: Record<string, unknown>[];
+  /** A new record that the cache held already, unchanged: only the automations that add an item for each new record
+   *  hear of it. The rows that link it learn nothing, because nothing changed. */
+  quiet?: boolean;
+  /** Its name is not the cached one's: the cached records that carry the name are out of date (`naming`). */
+  renamed?: boolean;
 }
 
 /** What uses a connection: record columns per entity, and automations adding items for new records (with their column). */
@@ -227,20 +232,32 @@ export async function sync(ctx: Ctx, conn: IntegrationConnection, provider: Prov
   const wanted = new Set(use.entities);
   for (const e of use.entities) if (e in provider.entities) for (const link of provider.links(e)) wanted.add(link.entity);
   api.unlinkedWanted = new Set([...use.creators].filter(([, c]) => c.length).map(([e]) => e));
+  // Names that a step or a picker changed in the cache before the feed said so (`observed`): read before the awaits,
+  // so a mark set during them stays for the next sync.
+  const marked = records.renamed(ctx, conn.id);
   const cs = await provider.changes(api, wanted, cursor, linked);
   cs.changes = relevant(provider, use, linked, provider.settle(ctx, conn.id, cs.changes));
+  // What the feed gives now needs no second read, and a second copy must not replace it: the feed's is the one whose
+  // news the rows and the automations hear.
+  const carried = new Set(cs.changes.map((c) => `${c.entity}|${c.record.id}`));
   const found = new Map<string, Map<string, RecordData>>();
-  for (const [e, list] of missing) found.set(e, new Map((await provider.fetch(api, e, list)).map((r) => [r.id, r])));
+  for (const [e, list] of [...missing]) {
+    const lacking = list.filter((i) => !carried.has(`${e}|${i}`));
+    if (lacking.length) missing.set(e, lacking);
+    else missing.delete(e);
+    if (lacking.length) found.set(e, new Map((await provider.fetch(api, e, lacking)).map((r) => [r.id, r])));
+  }
   const renamed: RemoteChange[] = [];
-  for (const [e, list] of naming(ctx, conn, provider, use, cs.changes)) {
+  for (const [e, list] of naming(ctx, conn, provider, use, cs.changes, marked)) {
     for (const rec of await provider.fetch(api, e, list)) renamed.push({ entity: e, record: rec, op: "updated" });
   }
-  const related = await relatedMissing(ctx, conn, provider, api, use, cs.changes);
+  const related = await relatedMissing(ctx, conn, provider, api, use, cs.changes, carried);
 
   return ctx.db.tx(() => {
     if (!ctx.db.get<IntegrationConnection>("integration_connection", conn.id)) return []; // removed while the service answered
     for (const [entity, recs] of related) records.store(ctx, conn.id, entity, recs);
-    const changed = storeChanges(ctx, conn, provider, [...cs.changes, ...renamed]);
+    const changed = storeChanges(ctx, conn, provider, [...cs.changes, ...renamed], { fed: true });
+    records.clearRenamed(ctx, conn.id, marked);
     // One the service doesn't return is kept as missing, so it isn't asked for every sync.
     for (const [entity, list] of missing) {
       records.store(ctx, conn.id, entity, list.map((i) => found.get(entity)?.get(i) ?? recordData(i, `#${i}`, { deleted: true })));
@@ -280,16 +297,26 @@ export function written(ctx: Ctx, conn: IntegrationConnection, entity: string, r
 
 /** Records read or written outside the sync (the picker's search, an import, a step), stored and told like the sync's
  *  changes: what differs from the cache reaches the rows linking it (from the provider, or `actor`). Storing them quietly
- *  would make the sync's later sight of them no news, so a change would never be told. Adds no items. Returns them stored. */
-export function observed(ctx: Ctx, conn: IntegrationConnection, entity: string, recs: RecordData[], opts: { actor?: Actor | null } = {}): ExternalRecord[] {
+ *  would make the sync's later sight of them no news, so a change would never be told. Adds no items: a record that is
+ *  new here stays new to the feed (records.ts `NEW_TO_FEED`), unless `fed` (an import, which makes the items itself).
+ *  Returns them stored. */
+export function observed(ctx: Ctx, conn: IntegrationConnection, entity: string, recs: RecordData[], opts: { actor?: Actor | null; fed?: boolean } = {}): ExternalRecord[] {
   const provider = getProvider(conn.provider);
-  const changed = storeChanges(ctx, conn, provider, recs.map((r) => ({ entity, record: r, op: "updated" })));
+  const changed = storeChanges(ctx, conn, provider, recs.map((r) => ({ entity, record: r, op: "updated" })), { fed: opts.fed ?? false });
   if (changed.length) dispatch(ctx, conn, provider, usage(ctx, conn), changed, { actor: opts.actor, addItems: false });
+  // A new name: other cached records carry the old one (an invoice shows its customer's), and the feed's later report
+  // of this record is no news any more. Only a sync can read them again (it awaits): mark the record and ask for one.
+  const names = changed.filter((c) => c.renamed).map((c) => c.rec.external_id);
+  if (names.length && Object.keys(provider.entities).some((e) => provider.links(e).some((l) => l.entity === entity))) {
+    records.markRenamed(ctx, conn.id, entity, names);
+    requestSync(ctx, conn);
+  }
   const stored = records.getMany(ctx, conn.id, entity, recs.map((r) => r.id));
   return recs.map((r) => stored.get(r.id)).filter((r): r is ExternalRecord => Boolean(r));
 }
 
-function storeChanges(ctx: Ctx, conn: IntegrationConnection, provider: Provider, changes: RemoteChange[]): Changed[] {
+/** `fed`: these are the change feed's (or an import's), so the records are no longer new to the feed. */
+function storeChanges(ctx: Ctx, conn: IntegrationConnection, provider: Provider, changes: RemoteChange[], opts: { fed: boolean }): Changed[] {
   const byEntity = new Map<string, RemoteChange[]>();
   for (const c of changes) {
     if (!(c.entity in provider.entities)) continue;
@@ -307,13 +334,22 @@ function storeChanges(ctx: Ctx, conn: IntegrationConnection, provider: Provider,
       if (old) c.record = { ...records.asData(old), deleted: true };
     }
     const ops = new Map(items.map((c) => [c.record.id, c.op]));
-    for (const [before, rec] of records.store(ctx, conn.id, entity, items.map((c) => c.record))) {
+    for (const [before, rec, unfed] of records.store(ctx, conn.id, entity, items.map((c) => c.record), opts)) {
       const after = records.snapshot(rec)!;
       let op = ops.get(rec.external_id) ?? "updated";
-      if (op === "seen") op = before === null ? "created" : "updated";
-      if (before !== null && canonical(before) === canonical(after)) continue; // seen as it is already (an overlap with the last sync, or a step that wrote it)
+      // A copy that a picker, a step or an upload cached first says nothing about the record's age: without that copy
+      // the cache would lack the record, and it would be new.
+      if (op === "seen") op = before === null || unfed ? "created" : "updated";
+      if (before !== null && canonical(before) === canonical(after)) {
+        // Seen as it is already (an overlap with the last sync, or a step that wrote it). A record that the service says
+        // is new can still lack its item: the sync may have cached it first (a new order's new customer, read to link
+        // it). dispatch adds the item only where no item links the record yet.
+        if (op === "created") out.push({ entity, rec, op, events: ["created"], changes: [], quiet: true });
+        continue;
+      }
       const events = [op, ...(op === "deleted" ? [] : provider.transitions(entity, before, after))];
-      out.push({ entity, rec, op, events, changes: diff(labels, before, after) });
+      out.push({ entity, rec, op, events, changes: diff(labels, before, after),
+        ...(before !== null && !after.deleted && before.display !== after.display ? { renamed: true } : {}) });
     }
   }
   return out;
@@ -338,8 +374,10 @@ function missingRecords(ctx: Ctx, conn: IntegrationConnection, provider: Provide
 }
 
 /** Cached records of the kinds rows use that name a record whose name just changed (`Provider.links`: an invoice's
- *  customer), to read again: they carry its name (in theirs, in a field), and the service reports no change to them. */
-function naming(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use: Usage, changes: RemoteChange[]): Map<string, string[]> {
+ *  customer), to read again: they carry its name (in theirs, in a field), and the service reports no change to them.
+ *  `marked`: records whose name changed in the cache outside the feed (records.ts `RENAMED`). */
+function naming(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use: Usage, changes: RemoteChange[],
+  marked: Map<string, Set<string>> = new Map()): Map<string, string[]> {
   const byEntity = new Map<string, Map<string, string>>();
   for (const c of changes) {
     if (c.record.deleted) continue;
@@ -351,6 +389,8 @@ function naming(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use: 
     const cached = records.getMany(ctx, conn.id, entity, names.keys());
     renamed.set(entity, new Set([...names].filter(([i, name]) => cached.get(i)?.display !== name).map(([i]) => i))); // unknown: maybe
   }
+  // Renamed in the cache already (`marked`): the comparison above finds nothing for these.
+  for (const [entity, set] of marked) renamed.set(entity, new Set([...(renamed.get(entity) ?? []), ...set]));
   const fresh = new Set(changes.map((c) => `${c.entity}|${c.record.id}`));
   const out = new Map<string, string[]>();
   let left = FILL_BATCH;
@@ -373,9 +413,10 @@ function naming(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use: 
 }
 
 /** Related records the "add the item for the record" steps of record-created automations will link for these changes,
- *  which the cache lacks: fetched now, stored with the changes, so making the items needs no request. */
+ *  which the cache lacks and the changes do not carry: fetched now, stored with the changes, so making the items needs no
+ *  request. */
 async function relatedMissing(ctx: Ctx, conn: IntegrationConnection, provider: Provider, api: Api, use: Usage,
-  changes: RemoteChange[]): Promise<Map<string, RecordData[]>> {
+  changes: RemoteChange[], carried: Set<string>): Promise<Map<string, RecordData[]>> {
   const want = new Map<string, Set<string>>();
   for (const c of changes) {
     if (c.record.deleted || !["created", "seen"].includes(c.op)) continue;
@@ -392,7 +433,8 @@ async function relatedMissing(ctx: Ctx, conn: IntegrationConnection, provider: P
   let left = FILL_BATCH;
   for (const [entity, set] of want) {
     const cached = records.getMany(ctx, conn.id, entity, set);
-    const lacking = [...set].filter((i) => !cached.has(i)).sort().slice(0, Math.max(0, left));
+    // Not what these changes carry (a new order's new customer): the changes are stored before the items are made.
+    const lacking = [...set].filter((i) => !cached.has(i) && !carried.has(`${entity}|${i}`)).sort().slice(0, Math.max(0, left));
     if (!lacking.length) continue;
     left -= lacking.length;
     try {
@@ -464,8 +506,9 @@ export function dispatch(ctx: Ctx, conn: IntegrationConnection, provider: Provid
     const linkedBoards = new Set<string>();
     for (const f of use.columns.get(c.entity) ?? []) {
       for (const rid of linking.get(`${f.id}|${c.rec.external_id}`) ?? []) {
-        pending.push(event(f, rid, c));
         linkedBoards.add(f.board_id);
+        if (c.quiet) continue;
+        pending.push(event(f, rid, c));
         touched.add(f.board_id);
       }
     }

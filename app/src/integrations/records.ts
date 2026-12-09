@@ -30,28 +30,67 @@ export function getMany(ctx: Ctx, connectionId: string, entity: string, external
     connectionId, entity, ids(list)).map((r) => [r.external_id, r]));
 }
 
-/** Insert or update these records; returns [the snapshot before, the stored row] for each, in order. */
-export function store(ctx: Ctx, connectionId: string, entity: string, items: RecordData[]): [Required<Snapshot> | null, ExternalRecord][] {
+/** `external_record.pending`: what the sync still owes a cached record. The cache gets records outside the change feed
+ *  too (a picker's search, a step that wrote one, an upload, a related record read to link it). Such a copy must not
+ *  make the feed's later report of the record look like no news. */
+/** The feed has not reported the record yet: a feed that cannot tell new from changed ("seen") reports it as new. */
+export const NEW_TO_FEED = 1;
+/** Its name changed outside the feed: the next sync reads again the cached records that carry the name (`naming`). */
+export const RENAMED = 2;
+
+/** Insert or update these records; returns [the snapshot before, the stored row, whether the feed had not reported it
+ *  before] for each, in order. `fed`: the change feed gave them (or an import, which makes their items itself), so they
+ *  are no longer new to the feed. Without it, a record that the cache lacked is marked `NEW_TO_FEED`. */
+export function store(ctx: Ctx, connectionId: string, entity: string, items: RecordData[], opts: { fed?: boolean } = {}): [Required<Snapshot> | null, ExternalRecord, boolean][] {
   if (!items.length) return [];
   const byId = new Map(items.map((i) => [i.id, i])); // the last one of an id wins
-  const before = new Map([...getMany(ctx, connectionId, entity, byId.keys())].map(([k, r]) => [k, snapshot(r)]));
+  const before = getMany(ctx, connectionId, entity, byId.keys());
   const now = nowIso();
+  // A copy from outside the feed keeps the marks. The feed clears `NEW_TO_FEED`; the sync clears `RENAMED` itself.
+  const mark = opts.fed ? `external_record.pending & ${RENAMED}` : "external_record.pending";
   for (const i of byId.values()) {
     ctx.db.run(
-      `INSERT INTO external_record (connection_id, entity, external_id, display, status, fields, version, deleted, fetched_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO external_record (connection_id, entity, external_id, display, status, fields, version, deleted, fetched_at, pending)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(connection_id, entity, external_id) DO UPDATE SET display = excluded.display, status = excluded.status,
-         fields = excluded.fields, version = excluded.version, deleted = excluded.deleted, fetched_at = excluded.fetched_at`,
+         fields = excluded.fields, version = excluded.version, deleted = excluded.deleted, fetched_at = excluded.fetched_at, pending = ${mark}`,
       connectionId, entity, i.id, (i.display || "").slice(0, 1000), i.status ?? null, JSON.stringify(i.fields ?? {}),
-      i.version === null || i.version === undefined ? null : String(i.version), i.deleted ? 1 : 0, now);
+      i.version === null || i.version === undefined ? null : String(i.version), i.deleted ? 1 : 0, now, opts.fed ? 0 : NEW_TO_FEED);
   }
   const stored = getMany(ctx, connectionId, entity, byId.keys());
-  const out: [Required<Snapshot> | null, ExternalRecord][] = [];
+  const out: [Required<Snapshot> | null, ExternalRecord, boolean][] = [];
   for (const k of byId.keys()) {
     const rec = stored.get(k);
-    if (rec) out.push([before.get(k) ?? null, rec]);
+    const old = before.get(k);
+    if (rec) out.push([snapshot(old), rec, Boolean(old && old.pending & NEW_TO_FEED)]);
   }
   return out;
+}
+
+/** Mark records whose name changed outside the feed. */
+export function markRenamed(ctx: Ctx, connectionId: string, entity: string, externalIds: string[]): void {
+  if (!externalIds.length) return;
+  ctx.db.run(`UPDATE external_record SET pending = pending | ${RENAMED} WHERE connection_id = ? AND entity = ? AND external_id IN (SELECT value FROM json_each(?))`,
+    connectionId, entity, ids(externalIds));
+}
+
+/** The records marked `RENAMED`, per kind. */
+export function renamed(ctx: Ctx, connectionId: string): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const r of ctx.db.raw<{ entity: string; external_id: string }>(
+    `SELECT entity, external_id FROM external_record WHERE connection_id = ? AND pending & ${RENAMED} != 0 LIMIT 1000`, connectionId)) {
+    if (!out.has(r.entity)) out.set(r.entity, new Set());
+    out.get(r.entity)!.add(r.external_id);
+  }
+  return out;
+}
+
+/** The sync read again what carries these names: take the mark off. */
+export function clearRenamed(ctx: Ctx, connectionId: string, marked: Map<string, Set<string>>): void {
+  for (const [entity, set] of marked) {
+    ctx.db.run(`UPDATE external_record SET pending = pending & ~${RENAMED} WHERE connection_id = ? AND entity = ? AND external_id IN (SELECT value FROM json_each(?))`,
+      connectionId, entity, ids(set));
+  }
 }
 
 /** The picker's fallback when the provider can't be asked: cached records whose name contains `q`. */

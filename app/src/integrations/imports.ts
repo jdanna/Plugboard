@@ -364,8 +364,9 @@ export function write(ctx: Ctx, actor: Actor, conn: IntegrationConnection, choic
   const fs = new FieldService(ctx, actor);
   void progress("Saving the records", null, null);
   // Told like the sync's changes: a record that changed since it was cached reaches the items linking it elsewhere.
-  sync.observed(ctx, conn, spec.entity, data.main);
-  if (choice.child) sync.observed(ctx, conn, choice.child.entity, [...data.kids.values()].flat());
+  // `fed`: the import makes the items of these records itself, so they are not new to the change feed.
+  sync.observed(ctx, conn, spec.entity, data.main, { fed: true });
+  if (choice.child) sync.observed(ctx, conn, choice.child.entity, [...data.kids.values()].flat(), { fed: true });
   for (const [ent, recs] of data.related) sync.observed(ctx, conn, ent, [...recs.values()]);
   const isNew = opts.board === null;
   const board = opts.board ?? bs.create(conn.workspace_id, (opts.name ?? "").trim().slice(0, 200) || spec.label,
