@@ -572,9 +572,10 @@
 .public-link-row > .btn { height: 38px; min-height: 38px; flex-shrink: 0; }
 .public-link-row > .btn.icon { width: 38px; }
 .public-page { min-height: 100vh; background: var(--bg); }
-/* Public panes and views scroll inside themselves, as in the app: a maximized widget can fill the window (WidgetGrid), and a
-   view's own scrolling (which keeps the wheel to itself) has a height to scroll in. */
-.page.widget-page.public-page, .page.board-page.public-page { height: 100dvh; min-height: 0; }
+/* Public panes, views and notebooks scroll inside themselves, as in the app: a maximized widget can fill the window
+   (WidgetGrid), and a view's own scrolling (which keeps the wheel to itself) has a height to scroll in. A page with no
+   height never scrolls, and its `overscroll-behavior: none` keeps the wheel from the window too: nothing scrolls. */
+.page.widget-page.public-page, .page.board-page.public-page, .page.notebook-page.public-page { height: 100dvh; min-height: 0; }
 .public-page > .public-brand { display: flex; align-items: center; gap: 8px; padding: 18px 24px; font-family: var(--font-display); font-weight: 700; }
 .public-page > .empty, .public-page > .public-unlock { margin: 10vh auto; max-width: 380px; }
 .public-unlock { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px; text-align: center; }

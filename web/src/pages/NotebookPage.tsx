@@ -83,7 +83,7 @@ export function NotebookView({ notebook, bare = false }: { notebook: Notebook; b
     { failed: "Couldn't rename notebook", invalidate: [["notebooks", ws?.id]] });
 
   return (
-    <div className="page notebook-page" style={colorStyle(notebook.color, "--tile")}>
+    <div className={cx("page notebook-page", bare && "public-page")} style={colorStyle(notebook.color, "--tile")}>
       <div className="notebook-wrap">
         <div className="notebook-top">
           <NotebookMenus notebook={notebook} canEdit={canEdit} bare={bare}>
