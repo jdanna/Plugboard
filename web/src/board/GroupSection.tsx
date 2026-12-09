@@ -6,11 +6,11 @@ import { ActionMenu, nativeContextMenu, type MenuEntry } from "../components/ui/
 import { Spinner } from "../components/ui/primitives";
 import { useCreateRow } from "../lib/hooks";
 import { hoverKeyFree, hovered } from "../lib/hoverKeys";
-import type { Board, Field, Group, Row } from "../lib/types";
+import type { Row } from "../lib/types";
 import { colorStyle, cx } from "../lib/util";
 import { isPublic } from "../lib/api";
 import { usePresetActions } from "./actions";
-import { BOARD_FULL_HINT, useBoardCtx } from "./context";
+import { BOARD_FULL_HINT, useBoardCtx, type AddTarget } from "./context";
 import { SubitemsSection } from "./Grid";
 import { GridRow } from "./GridRow";
 import { ADD_COL_W, DndContext, HANDLE_W, ROW_H, SUBITEMS_GAP, VIRTUALIZE_AT, orderedPresets, takeAddFocus, useCollapsed, useStore, type SectionProps } from "./gridShared";
@@ -295,6 +295,10 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
     ? (s.groupOver.after ? "group-drop-after" : "group-drop-before") : ""));
   const groupDragging = useStore(dnd.drag, (s) => (s.groupDrag ? (s.groupDrag === group?.id ? "self" : "other") : ""));
   const showTable = !collapsed && !groupDragging;
+  // A combine widget says which boards the add row makes items on; a board makes them on itself.
+  const targets: AddTarget[] | null = ctx.addTargets
+    ? ctx.addTargets(group, valueGroup && groupBy ? { field: groupBy, value: valueGroup.value } : undefined) : null;
+  const canAdd = targets ? targets.length > 0 : ctx.canEdit;
   // Within a screenful of view (RowList tells; a subitem table, inside its item, always is). Far groups keep their header
   // and summary rows light (no menus, tooltips or calculations): a board of many groups and columns would otherwise mount
   // thousands of those for groups nobody is looking at, and lay them all out on every scroll.
@@ -316,6 +320,17 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
   const tableRef = useRef<HTMLDivElement>(null);
   const footRef = useRef<HTMLDivElement>(null);
   const fit = useFixedHeight(scrollRef, rowsRef, fixed);
+  // A combine widget's group header has a + that goes to the group's add row (opening the group first).
+  const goToAdd = () => {
+    if (collapsed) flushSync(() => setCollapsed(false));
+    const focus = (again: boolean) => {
+      const input = footRef.current?.querySelector<HTMLInputElement>(".add-row input");
+      if (!input) return again && requestAnimationFrame(() => focus(false));
+      input.scrollIntoView({ block: "nearest" });
+      input.focus({ preventScroll: true });
+    };
+    focus(true);
+  };
   const heights = useChromeHeights(tableRef, footRef, showTable && !fixed && !parentRowId && near);
   const fillHeight = useFillHeight(scrollRef, fill, fit.chrome + 3 * fit.rowH);
   // A fixed-height group's header and rows: as wide as the box shows (less the rows' scrollbar, `less`, for the header),
@@ -409,13 +424,15 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
           </Fragment>
         )} />
       </div>
-      {light && !fixed ? <div style={{ height: (ctx.canEdit ? heights.add : 0) + (groupRows.length > 0 ? heights.sum : 0) }} /> : (
+      {light && !fixed ? <div style={{ height: (canAdd ? heights.add : 0) + (groupRows.length > 0 ? heights.sum : 0) }} /> : (
       <div ref={footRef} className={cx(fixed && "group-foot")}>
-        {ctx.canEdit && (
+        {canAdd && (
           <div {...groupDropProps}>
-            <AddRow board={board} group={valueGroup ? null : group} parentRowId={parentRowId} full={ctx.full} primary={fields[0]} primaryWidth={width(fields[0])}
-              lastPosition={groupRows[groupRows.length - 1]?.position}
-              values={valueGroup && valueGroup.value !== null ? { [groupBy!.id]: valueGroup.value } : undefined} />
+            <AddRow parentRowId={parentRowId} full={ctx.full} primaryWidth={width(fields[0])} targets={targets ?? [{
+              board, group_id: valueGroup ? null : group?.id ?? null, primary: fields[0],
+              position: groupRows.length ? groupRows[groupRows.length - 1].position + 1 : undefined,
+              values: valueGroup && valueGroup.value !== null ? { [groupBy!.id]: valueGroup.value } : undefined,
+            }]} />
           </div>
         )}
         {groupRows.length > 0 && <SummaryRow board={board} rows={groupRows} fields={fields} width={width} handleWidth={HANDLE_W} lite={!near} />}
@@ -429,7 +446,8 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
       style={fixed ? { ...tint, minWidth: `calc(${totalWidth + FIXED_BORDERS + fit.gutter}px + var(--snap-pad, 0px))` } : tint}>
       {group && (
         <GroupHeader board={board} group={group} count={groupRows.length} collapsed={collapsed} setCollapsed={setCollapsed}
-          fixedRows={savedRows} setFixedRows={setRows} dropTarget={isGroupTarget} dropProps={groupDropProps} byValue={!!valueGroup} />
+          fixedRows={savedRows} setFixedRows={setRows} dropTarget={isGroupTarget} dropProps={groupDropProps} byValue={!!valueGroup}
+          onAdd={targets?.length ? goToAdd : undefined} />
       )}
       {/* Every group shows collapsed while one is being dragged, so drop targets stay short. A top-level table doesn't
           scroll sideways itself: the board does, for all its groups together (BoardGrid), so the column header can stick
@@ -483,13 +501,17 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
   );
 });
 
-function AddRow({ board, group, parentRowId, primary, primaryWidth, lastPosition, values, full }: {
-  board: Board; group: Group | null; parentRowId?: string; primary: Field; primaryWidth: number; lastPosition?: number; full?: boolean;
-  /** Other values for a new item, e.g. the value of the group it's added in when grouped by a column. */
-  values?: Record<string, unknown>;
+/** The "+ Add item" row: typing a name and Enter makes an item. `targets`: the boards it can make it on (several in a
+ *  combine widget's group that mixes boards: a picker beside the name chooses). */
+function AddRow({ targets, parentRowId, primaryWidth, full }: {
+  targets: AddTarget[]; parentRowId?: string; primaryWidth: number; full?: boolean;
 }) {
   const [value, setValue] = useState("");
   const [autoFocus] = useState(() => takeAddFocus(parentRowId));
+  const [picked, setPicked] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const target = targets.find((t) => t.board.id === picked) ?? targets[0];
+  const { board } = target;
   const create = useCreateRow(board.id, parentRowId);
   const presets = usePresetActions(board);
   const kind = parentRowId ? "subitem" : "item";
@@ -501,8 +523,8 @@ function AddRow({ board, group, parentRowId, primary, primaryWidth, lastPosition
     if (!title && !opts.preset) return;
     setValue("");
     // A refused create gives the typed name back, unless something new was typed meanwhile.
-    create.mutate({ values: { ...values, ...(title ? { [primary.id]: title } : {}) }, group_id: group?.id, preset_id: opts.preset,
-      position: lastPosition !== undefined ? lastPosition + 1 : undefined }, { onError: () => setValue((v) => v || typed) });
+    create.mutate({ values: { ...target.values, ...(title ? { [target.primary.id]: title } : {}) }, group_id: target.group_id ?? undefined,
+      preset_id: opts.preset, position: target.position }, { onError: () => setValue((v) => v || typed) });
   };
   const menu: MenuEntry[] = [
     { label: `New blank ${kind}`, icon: <PlusIcon />, onSelect: () => submit({ fallback: `New ${kind}` }) },
@@ -528,6 +550,7 @@ function AddRow({ board, group, parentRowId, primary, primaryWidth, lastPosition
       </div>
       <div className="cell sticky primary" style={{ width: primaryWidth, left: HANDLE_W, padding: 0 }}>
         <input
+          ref={input}
           value={value}
           autoFocus={autoFocus}
           placeholder={full ? "Board is full" : parentRowId ? "+ Add subitem" : "+ Add item"}
@@ -536,12 +559,19 @@ function AddRow({ board, group, parentRowId, primary, primaryWidth, lastPosition
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && submit()}
           // Not when the + menu takes focus: the typed name goes to what's picked there.
-          onBlur={(e) => !(e.relatedTarget as HTMLElement | null)?.closest(".menu, .add-row-menu") && submit()}
+          onBlur={(e) => !(e.relatedTarget as HTMLElement | null)?.closest(".menu, .add-row-menu, .add-row-in") && submit()}
           aria-label="New item name"
           {...nativeContextMenu}
         />
       </div>
-      <div className="cell filler" />
+      <div className="cell filler">
+        {targets.length > 1 && (
+          <select className="add-row-in" value={board.id} aria-label="Board of the new item" title="The board the new item goes on"
+            onChange={(e) => { setPicked(e.target.value); input.current?.focus(); }}>
+            {targets.map((t) => <option key={t.board.id} value={t.board.id}>in {t.board.name}</option>)}
+          </select>
+        )}
+      </div>
     </div>
   );
 }

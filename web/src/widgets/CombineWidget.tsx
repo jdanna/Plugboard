@@ -1,7 +1,7 @@
 /** Several boards in one table, like a board's table view (combine.ts matches their columns and stands a board in for them
  *  all, a group per board or per group name). Cells edit each item on its own board; filters, sorts, grouping and hidden columns are the
  *  widget's, saved with it. */
-import { CaretSortIcon, Cross2Icon, EyeNoneIcon, MixerHorizontalIcon, MixerVerticalIcon, PlusIcon } from "@radix-ui/react-icons";
+import { CaretSortIcon, Cross2Icon, EyeNoneIcon, MixerHorizontalIcon, MixerVerticalIcon } from "@radix-ui/react-icons";
 import { useQueries } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { BoardContext, findField, useRowParam, type BoardCtx } from "../board/context";
@@ -16,8 +16,7 @@ import { hasValue } from "../fields/types";
 import { useWorkspace } from "../layout/workspace";
 import { boardQuery, useMembers } from "../lib/hooks";
 import { canEditRole, type Board, type Field, type Row } from "../lib/types";
-import { BY_GROUPS, combineColumns, combinedBoard, combinedRows, matchColumns, nameKey, rekeyView, sortRows, toManual, toNamed, withSources, writeTarget } from "./combine";
-import { NewItemDialog } from "./draft";
+import { addTargets, BY_GROUPS, combineColumns, combinedBoard, combinedRows, matchColumns, nameKey, rekeyView, sortRows, toManual, toNamed, withSources, writeTarget } from "./combine";
 import { useFrame, useWidgetSearch, WidgetFrame } from "./frame";
 import { boardsTitle, MenuPopover, SourceList, useSources, useWidgetSettings, type SetupProps } from "./sources";
 import { newWidgetId, type CombineView, type CombineWidget } from "./types";
@@ -63,14 +62,15 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
       own: { board: (row) => boards[at.get(row.board_id) ?? -1], canEdit },
       // A width is saved with the widget by those who can change it; for others it lasts while the table is shown.
       setWidth: (fieldId, width) => { if (editable) setWidthRef.current(fieldId, width); },
+      // New items are typed into the table, each on its own board (a group's add row).
+      addTargets: canEdit ? (group, value) => addTargets(boards, columns, group, value, byGroups) : undefined,
     };
-  }, [board, boards, columns, ws, members.data, openRow, canEdit, editable]);
+  }, [board, boards, columns, ws, members.data, openRow, canEdit, editable, byGroups]);
   const cache = useMemo(() => new WeakMap<Row, Row>(), [columns, byGroups]);
   const rows = useMemo(() => (ctx ? sortRows(combinedRows(data, columns, cache, byGroups), view.sort, ctx.board, ctx.members, (fid) => findField(ctx, fid)) : []),
     [ctx, data, columns, cache, byGroups, view.sort]);
   const [collapsed, setCollapsed] = useState<string[] | undefined>();
   const [open, setOpen] = useState<"filter" | "sort" | null>(null);
-  const [creating, setCreating] = useState<Board | null>(null);
 
   // Every save writes each board's filters and columns afresh (what its row query and public links read).
   const all = data.length === widget.sources.length;
@@ -80,14 +80,7 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
   const filters = activeFilters(view.filters).length, sorts = view.sort?.length ?? 0;
   const groupable = board ? valueGroupFields(board) : [];
   const groupBy = byGroups || groupable.some((f) => f.id === table.group_by) ? table.group_by! : BOARDS;
-  const shownColumns = (b: Board) => {
-    const i = boards.indexOf(b);
-    return columns.filter((c) => !view.hidden?.includes(c.key)).flatMap((c) => (c.fields[i] ? [c.fields[i]!] : []));
-  };
   const menu: MenuEntry[] = [
-    canEdit && boards.length > 0 && (boards.length === 1
-      ? { label: "New item", icon: <PlusIcon />, onSelect: () => setCreating(boards[0]) }
-      : { kind: "sub", label: "New item in", icon: <PlusIcon />, items: boards.map((b) => ({ label: b.name, onSelect: () => setCreating(b) })) }),
     editable && !!board && { label: `Filter…${filters ? ` (${filters})` : ""}`, icon: <MixerHorizontalIcon />, onSelect: () => setOpen("filter") },
     editable && !!board && { label: `Sort…${sorts ? ` (${sorts})` : ""}`, icon: <CaretSortIcon />, onSelect: () => setOpen("sort") },
     editable && !!board && {
@@ -109,10 +102,7 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
   ];
 
   return (
-    <WidgetFrame search={search} title={boardsTitle(boards, "Combined boards")} hint={board ? rows.length : undefined} menu={menu}
-      actions={canEdit && boards.length === 1 && (
-        <button className="btn ghost icon sm" title="New item" aria-label={`New item in ${boards[0].name}`} onClick={() => setCreating(boards[0])}><PlusIcon /></button>
-      )}>
+    <WidgetFrame search={search} title={boardsTitle(boards, "Combined boards")} hint={board ? rows.length : undefined} menu={menu}>
       {loading || (!ctx && !missing) ? <Skeleton rows={Math.max(2, widget.h - 4)} /> : !ctx ? (
         <p className="hint">The boards this widget reads couldn't be loaded.</p>
       ) : (
@@ -131,10 +121,6 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
         </MenuPopover>
       )}
       {settings.dialog}
-      {creating && ws && (
-        <NewItemDialog ctx={{ board: creating, rootBoard: creating, workspaceId: ws.id, members: members.data ?? [], canEdit, openRow }}
-          groupId={creating.groups[0]?.id ?? null} first={shownColumns(creating)} onClose={() => setCreating(null)} />
-      )}
     </WidgetFrame>
   );
 }

@@ -90,6 +90,8 @@ src/widgets/           layouts of widgets: WidgetGrid (12-column grid, drag to r
                        (chartData.ts, calendarLayout.ts, correlate.ts, combine.ts; widgets.test.ts; ganttLayout.ts: gantt.test.ts). Combine stands one board in for several
                        (`combinedBoard`: a field per matched column, a group per board, or per group name with `group_by: "$groups"`) and
                        renders BoardGrid with it, read-only but for cells, whose edits go to each item's own column through BoardCtx `writeAs`;
+                       new items are typed into each group's add row, on the boards BoardCtx `addTargets` names (combine.ts `addTargets`:
+                       a picker beside the name when a group mixes boards), and a group's header has a + that goes to that row;
                        items' subitem tables are their own boards' (BoardCtx `own`) and work as on a board. Its column widths are the
                        widget's (`view.widths`, saved by editors through BoardCtx `setWidth`), never the source boards'.
                        Widgets' New item fills in a draft first (draft.tsx: the field editors over a draft, NewItemDialog), created only on

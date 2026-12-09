@@ -1,4 +1,4 @@
-import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, DotsHorizontalIcon, DragHandleDots2Icon, Pencil1Icon, TrashIcon } from "@radix-ui/react-icons";
+import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, DotsHorizontalIcon, DragHandleDots2Icon, Pencil1Icon, PlusIcon, TrashIcon } from "@radix-ui/react-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useContext, useRef, useState } from "react";
 import { useConfirm } from "../components/ui/confirm";
@@ -24,12 +24,14 @@ function usePatchGroup(board: Board) {
   });
 }
 
-export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixedRows, setFixedRows, dropTarget, dropProps, byValue }: {
+export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixedRows, setFixedRows, dropTarget, dropProps, byValue, onAdd }: {
   board: Board; group: Group; count: number; collapsed: boolean; setCollapsed: (v: boolean) => void;
   fixedRows: number | null; setFixedRows?: (rows: number | null) => void; dropTarget: boolean;
   dropProps: React.HTMLAttributes<HTMLDivElement>;
   /** A group of rows by a column's value (the view's "Group by"): it only collapses, as it isn't one of the board's groups. */
   byValue?: boolean;
+  /** Set where a table can't add items through the group's menu (a combine widget's): a + that goes to its add row. */
+  onAdd?: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const qc = useQueryClient();
@@ -98,6 +100,9 @@ export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixe
           <button className="group-name" onClick={() => canEdit && setEditing(true)}>{group.name}</button>
         )}
         <span className="subtle" style={{ fontSize: 13.5 }}>{count} {count === 1 ? "item" : "items"}</span>
+        {onAdd && (
+          <button className="btn ghost icon sm" title="New item" aria-label={`New item in ${group.name}`} onClick={onAdd}><PlusIcon /></button>
+        )}
         <ActionMenu items={items}>
           <button className="btn ghost icon sm" aria-label="Group options"><DotsHorizontalIcon /></button>
         </ActionMenu>

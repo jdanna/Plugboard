@@ -5,7 +5,7 @@ import type { Board, Field, Meta, Row } from "../lib/types";
 import { subitemItems } from "./Calendar";
 import { lastDay, layoutWeek, monthWeeks, periodRows, shiftPeriod, type CalItem } from "./calendarLayout";
 import { chartData, MAX_CATEGORIES, niceTicks, pieSlices, type SourceRows } from "./chartData";
-import { combineColumns, combinedBoard, combinedRows, matchColumns, NAME, rekeyView, sortRows, sourceFilters, toManual, withSources, writeTarget, type Combined } from "./combine";
+import { addTargets, combineColumns, combinedBoard, combinedRows, matchColumns, NAME, rekeyView, sortRows, sourceFilters, toManual, withSources, writeTarget, type Combined } from "./combine";
 import { correlate, correlateAll, createLinked, linkedColumns, linkField, linkOf, unmatched, type Link } from "./correlate";
 import { GROUP, type CombineWidget, type Source, type Widget } from "./types";
 import { closeGaps, GAP, isNearView, SHADED, tighten } from "./WidgetGrid";
@@ -440,6 +440,26 @@ describe("combine", () => {
     expect([t.field.id, t.value("r-done"), t.value("r-stuck"), t.value(null)]).toEqual(["bs", "b-done", "Stuck", null]);
     expect(writeTarget(cols.find((c) => c.key === "n:connection:feature")!, 1)).toBeNull();  // another board's links
     expect(writeTarget(cols.find((c) => c.key === "n:number:estimate")!, 1)).toBeNull();  // the board has no such column
+  });
+
+  it("makes a group's new items on the boards that can hold them, each in its own group and columns", () => {
+    const g = (id: string, name: string, position: number) => ({ id, name, color: "blue", position });
+    const rm = { ...roadmap, groups: [g("r-later", "Later", 2), g("r-now", "Now", 1)] } as Board;
+    const bg = { ...bugs, groups: [g("b-triage", "Triage", 1), g("b-later", "later", 2)] } as Board;
+    const at = (ts: ReturnType<typeof addTargets>) => ts.map((t) => [t.board.id, t.group_id, t.primary.id, t.values ?? null]);
+    // By board: that board, in its first group.
+    expect(at(addTargets([rm, bg], cols, { id: "bugs" }))).toEqual([["bugs", "b-triage", "title", null]]);
+    // By the boards' groups: each board with a group of that name (any case).
+    expect(at(addTargets([rm, bg], cols, { id: "g:later" }, undefined, true))).toEqual([["roadmap", "r-later", "rname", null], ["bugs", "b-later", "title", null]]);
+    expect(at(addTargets([rm, bg], cols, { id: "g:now" }, undefined, true))).toEqual([["roadmap", "r-now", "rname", null]]);
+    // By a column's value: each board's own option, or its label; no value: every board.
+    expect(at(addTargets([rm, bg], cols, { id: "x" }, { field: status.field, value: "r-done" }))).toEqual([
+      ["roadmap", "r-now", "rname", { rs: "r-done" }], ["bugs", "b-triage", "title", { bs: "b-done" }]]);
+    const estimate = cols.find((c) => c.key === "n:number:estimate")!;
+    expect(at(addTargets([rm, bg], cols, { id: "x" }, { field: estimate.field, value: 3 }))).toEqual([["roadmap", "r-now", "rname", { est: 3 }]]);
+    expect(at(addTargets([rm, bg], cols, { id: "x" }, { field: estimate.field, value: null })).map((t) => t[0])).toEqual(["roadmap", "bugs"]);
+    // One list: every board.
+    expect(at(addTargets([rm, bg], cols, null)).map((t) => t[0])).toEqual(["roadmap", "bugs"]);
   });
 
   it("writes the table's filters as each board's own", () => {

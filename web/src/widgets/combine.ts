@@ -4,7 +4,7 @@
  *  items as its own, each board's filters written from the table's, and the order across boards. Pure, for
  *  CombineWidget and its tests. */
 import { activeFilters, GROUP } from "../board/Toolbar";
-import type { CellTarget } from "../board/context";
+import type { AddTarget, CellTarget } from "../board/context";
 import { acceptsUploads, filterInput, hasValue, isClickable, linksBoards, ROW_META } from "../fields/types";
 import type { Board, BoardWithFields, Field, Filter, Row } from "../lib/types";
 import type { SourceRows } from "./chartData";
@@ -143,6 +143,33 @@ export function writeTarget(c: Combined, i: number): CellTarget | null {
     field: f,
     value: (v) => (c.own ? mapItems(v, (x) => { const label = c.labels!.get(x); return label === undefined ? x : c.own![i].get(labelKey(label)) ?? label; }) : v),
   };
+}
+
+/** The boards a group's add row makes items on, each in its own group, named in its own primary column:
+ *  - by board: that board, in its first group;
+ *  - by the boards' groups (`byGroups`): each board with a group of that name, in that group;
+ *  - by a column's value: each board whose column can hold it, with the value as its own (no value: every board);
+ *  - one list (`group` null): every board. */
+export function addTargets(boards: Board[], columns: Combined[], group: { id: string } | null,
+  by?: { field: Field; value: unknown }, byGroups = false): AddTarget[] {
+  const names = columns.find((c) => c.key === NAME);
+  const first = (b: Board) => [...b.groups].sort((x, y) => x.position - y.position)[0]?.id ?? null;
+  const out: AddTarget[] = [];
+  boards.forEach((b, i) => {
+    const primary = names?.fields[i];
+    if (!primary) return;
+    if (by) {
+      if (by.value === null || by.value === undefined) return out.push({ board: b, group_id: first(b), primary });
+      const c = columns.find((x) => x.key === by.field.id);
+      const t = c && writeTarget(c, i);
+      if (t) out.push({ board: b, group_id: first(b), primary, values: { [t.field.id]: t.value(by.value) } });
+    } else if (!group) out.push({ board: b, group_id: first(b), primary });
+    else if (byGroups) {
+      const own = [...b.groups].sort((x, y) => x.position - y.position).find((g) => groupKey(g.name) === group.id);
+      if (own) out.push({ board: b, group_id: own.id, primary });
+    } else if (b.id === group.id) out.push({ board: b, group_id: first(b), primary });
+  });
+  return out;
 }
 
 /** No item lacks a creation date: a filter list nothing matches. */

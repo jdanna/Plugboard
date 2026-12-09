@@ -265,6 +265,12 @@
   border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer;
 }
 .add-row-menu:hover, .add-row-menu[data-state=open] { background: var(--surface-3); color: var(--text); }
+/* A combine widget's add row in a group of several boards: the board the new item goes on. */
+.add-row select.add-row-in {
+  height: 24px; margin-left: 8px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--surface); color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; max-width: 220px;
+}
+.add-row select.add-row-in:hover, .add-row select.add-row-in:focus-visible { color: var(--text); border-color: var(--border-strong, var(--border)); }
 
 .summary-row { background: transparent; border-top: 1px solid var(--border); }
 .summary-row .cell { border-right-color: transparent; color: var(--muted); font-size: 13.5px; background: transparent; }

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo } from "react";
 import { useSearchParams } from "react-router";
-import { canEditRole, type Board, type Field, type Row, type User, type Workspace } from "../lib/types";
+import { canEditRole, type Board, type Field, type Group, type Row, type User, type Workspace } from "../lib/types";
 
 export type RowTab = "details" | "subitems" | "comments" | "history";
 
@@ -25,6 +25,18 @@ export interface BoardCtx {
   /** With `writeAs`: where a column's new width goes (a combine widget keeps its own). Unset there, its columns don't
    *  resize; unset elsewhere, a width is the person's own for the board's column. */
   setWidth?: (fieldId: string, width: number) => void;
+  /** With `writeAs`: where a name typed in a group's add row can make an item (a combine widget's boards). `value`: the
+   *  group's value, when the table groups by a column. Set, it replaces `canEdit` for the add rows; empty: no add row. */
+  addTargets?: (group: Group | null, value?: { field: Field; value: unknown }) => AddTarget[];
+}
+
+/** A board a group's add row makes items on: in `group_id` (null: the server's choice), named in `primary`, with `values`. */
+export interface AddTarget {
+  board: Board;
+  group_id: string | null;
+  primary: Field;
+  values?: Record<string, unknown>;
+  position?: number;
 }
 
 /** A cell's edits go to `field`, as `value(v)`. */
