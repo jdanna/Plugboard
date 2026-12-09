@@ -35,7 +35,10 @@
 
 /* The document. */
 .notebook-doc .notebook-prose { outline: none; min-height: 50vh; font-size: 16px; line-height: 1.65; color: var(--text); }
-.notebook-prose > * + * { margin-top: 0.7em; }
+/* Every block after the first. Not `> * + *`: a selector that ends in `* + *` has no class or tag to index, so the
+   browser restyles everything around each element added anywhere in the app (about 18 ms per scroll frame on a large
+   board). `:where()` keeps the specificity of `* + *`, so the rules below win as before. */
+.notebook-prose > :where(:not(:first-child)) { margin-top: 0.7em; }
 .notebook-prose h1, .notebook-prose h2, .notebook-prose h3 { font-family: var(--font-display); letter-spacing: -0.02em; line-height: 1.25; }
 .notebook-prose h1 { font-size: 28px; font-weight: 750; margin-top: 1.1em; }
 .notebook-prose h2 { font-size: 22px; font-weight: 700; margin-top: 1em; }
