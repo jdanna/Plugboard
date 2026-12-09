@@ -2990,6 +2990,276 @@
     "title": "DashboardIn",
     "type": "object"
    },
+   "DbSizeBoard": {
+    "additionalProperties": false,
+    "description": "One board in the database size report, with its subitems board. Bytes are estimates: `items` (values, kept values, search text), `history`, `comments`, `other` (columns, groups, views, automations, links); `total` is their sum. `rows` and `subitems` count live items. `trashed`: the board is in the trash.",
+    "properties": {
+     "comments": {
+      "type": "integer",
+      "title": "Comments"
+     },
+     "history": {
+      "type": "integer",
+      "title": "History"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "items": {
+      "type": "integer",
+      "title": "Items"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "other": {
+      "type": "integer",
+      "title": "Other"
+     },
+     "rows": {
+      "type": "integer",
+      "title": "Rows"
+     },
+     "subitems": {
+      "type": "integer",
+      "title": "Subitems"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "trashed": {
+      "type": "boolean",
+      "title": "Trashed"
+     },
+     "workspace_id": {
+      "type": "string",
+      "title": "Workspace Id"
+     },
+     "workspace_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Workspace Name"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "workspace_id",
+     "workspace_name",
+     "trashed",
+     "rows",
+     "subitems",
+     "items",
+     "history",
+     "comments",
+     "other",
+     "total"
+    ],
+    "title": "DbSizeBoard",
+    "type": "object"
+   },
+   "DbSizeCategory": {
+    "additionalProperties": false,
+    "description": "A part of the organization outside its boards. `key`: notebooks, workspaces, automation_runs, webhooks, integrations, files, notifications, audit_log, accounts, jobs, other.",
+    "properties": {
+     "bytes": {
+      "type": "integer",
+      "title": "Bytes"
+     },
+     "key": {
+      "type": "string",
+      "title": "Key"
+     },
+     "label": {
+      "type": "string",
+      "title": "Label"
+     }
+    },
+    "required": [
+     "key",
+     "label",
+     "bytes"
+    ],
+    "title": "DbSizeCategory",
+    "type": "object"
+   },
+   "DbSizeProgress": {
+    "additionalProperties": false,
+    "description": "A scan that runs: the tables read of all tables, and the rows read.",
+    "properties": {
+     "rows_scanned": {
+      "type": "integer",
+      "title": "Rows Scanned"
+     },
+     "started_at": {
+      "type": "string",
+      "title": "Started At"
+     },
+     "tables_done": {
+      "type": "integer",
+      "title": "Tables Done"
+     },
+     "tables_total": {
+      "type": "integer",
+      "title": "Tables Total"
+     }
+    },
+    "required": [
+     "started_at",
+     "tables_done",
+     "tables_total",
+     "rows_scanned"
+    ],
+    "title": "DbSizeProgress",
+    "type": "object"
+   },
+   "DbSizeReport": {
+    "additionalProperties": false,
+    "description": "The last finished scan. `boards` largest first. sum(boards.total) + sum(categories.bytes) + remainder_bytes = size_bytes; `remainder_bytes` is \"Indexes and free space\".",
+    "properties": {
+     "boards": {
+      "items": {
+       "$ref": "#/components/schemas/DbSizeBoard"
+      },
+      "title": "Boards",
+      "type": "array"
+     },
+     "categories": {
+      "items": {
+       "$ref": "#/components/schemas/DbSizeCategory"
+      },
+      "title": "Categories",
+      "type": "array"
+     },
+     "computed_at": {
+      "type": "string",
+      "title": "Computed At"
+     },
+     "limit_bytes": {
+      "type": "integer",
+      "title": "Limit Bytes"
+     },
+     "remainder_bytes": {
+      "type": "integer",
+      "title": "Remainder Bytes"
+     },
+     "remainder_label": {
+      "type": "string",
+      "title": "Remainder Label"
+     },
+     "rows_scanned": {
+      "type": "integer",
+      "title": "Rows Scanned"
+     },
+     "size_bytes": {
+      "type": "integer",
+      "title": "Size Bytes"
+     },
+     "started_at": {
+      "type": "string",
+      "title": "Started At"
+     }
+    },
+    "required": [
+     "started_at",
+     "computed_at",
+     "size_bytes",
+     "limit_bytes",
+     "rows_scanned",
+     "boards",
+     "categories",
+     "remainder_bytes",
+     "remainder_label"
+    ],
+    "title": "DbSizeReport",
+    "type": "object"
+   },
+   "DbSizeStatus": {
+    "additionalProperties": false,
+    "description": "The size of the organization's database now (`limit_bytes`: 10 GB), the milestones that send an email to the owners (fractions of the limit), the last report, and the scan. `next_scan_at`: when a new scan may start, or null when it may now.",
+    "properties": {
+     "free_bytes": {
+      "type": "integer",
+      "title": "Free Bytes"
+     },
+     "limit_bytes": {
+      "type": "integer",
+      "title": "Limit Bytes"
+     },
+     "milestones": {
+      "items": {
+       "type": "number"
+      },
+      "title": "Milestones",
+      "type": "array"
+     },
+     "next_scan_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Next Scan At"
+     },
+     "progress": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DbSizeProgress"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "report": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DbSizeReport"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "scanning": {
+      "type": "boolean",
+      "title": "Scanning"
+     },
+     "size_bytes": {
+      "type": "integer",
+      "title": "Size Bytes"
+     },
+     "used_fraction": {
+      "type": "number",
+      "title": "Used Fraction"
+     }
+    },
+    "required": [
+     "size_bytes",
+     "limit_bytes",
+     "free_bytes",
+     "used_fraction",
+     "milestones",
+     "report",
+     "scanning",
+     "progress",
+     "next_scan_at"
+    ],
+    "title": "DbSizeStatus",
+    "type": "object"
+   },
    "DeactivatedIn": {
     "properties": {
      "deactivated": {
@@ -21659,6 +21929,50 @@
      }
     },
     "summary": "Audit Log Csv",
+    "tags": [
+     "instance"
+    ]
+   }
+  },
+  "/api/v1/instance/database": {
+   "get": {
+    "description": "Owners only. Starts a scan when the report is missing or older than 24 hours, and no scan started in the last 10 minutes.",
+    "operationId": "database_size_api_v1_instance_database_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DbSizeStatus"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Database Size",
+    "tags": [
+     "instance"
+    ]
+   }
+  },
+  "/api/v1/instance/database/scan": {
+   "post": {
+    "description": "Owners only. Starts a scan of the database; nothing new while one runs. 429 when the last scan started less than 10 minutes ago.",
+    "operationId": "scan_database_api_v1_instance_database_scan_post",
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DbSizeStatus"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Scan Database",
     "tags": [
      "instance"
     ]

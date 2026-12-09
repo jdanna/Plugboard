@@ -3359,6 +3359,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/instance/database": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Database Size
+         * @description Owners only. Starts a scan when the report is missing or older than 24 hours, and no scan started in the last 10 minutes.
+         */
+        get: operations["database_size_api_v1_instance_database_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/instance/database/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan Database
+         * @description Owners only. Starts a scan of the database; nothing new while one runs. 429 when the last scan started less than 10 minutes ago.
+         */
+        post: operations["scan_database_api_v1_instance_database_scan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4396,6 +4436,108 @@ export interface components {
         DashboardIn: {
             /** Widgets */
             widgets: components["schemas"]["WidgetIn"][];
+        };
+        /**
+         * DbSizeBoard
+         * @description One board in the database size report, with its subitems board. Bytes are estimates: `items` (values, kept values, search text), `history`, `comments`, `other` (columns, groups, views, automations, links); `total` is their sum. `rows` and `subitems` count live items. `trashed`: the board is in the trash.
+         */
+        DbSizeBoard: {
+            /** Comments */
+            comments: number;
+            /** History */
+            history: number;
+            /** Id */
+            id: string;
+            /** Items */
+            items: number;
+            /** Name */
+            name: string;
+            /** Other */
+            other: number;
+            /** Rows */
+            rows: number;
+            /** Subitems */
+            subitems: number;
+            /** Total */
+            total: number;
+            /** Trashed */
+            trashed: boolean;
+            /** Workspace Id */
+            workspace_id: string;
+            /** Workspace Name */
+            workspace_name: string | null;
+        };
+        /**
+         * DbSizeCategory
+         * @description A part of the organization outside its boards. `key`: notebooks, workspaces, automation_runs, webhooks, integrations, files, notifications, audit_log, accounts, jobs, other.
+         */
+        DbSizeCategory: {
+            /** Bytes */
+            bytes: number;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
+        /**
+         * DbSizeProgress
+         * @description A scan that runs: the tables read of all tables, and the rows read.
+         */
+        DbSizeProgress: {
+            /** Rows Scanned */
+            rows_scanned: number;
+            /** Started At */
+            started_at: string;
+            /** Tables Done */
+            tables_done: number;
+            /** Tables Total */
+            tables_total: number;
+        };
+        /**
+         * DbSizeReport
+         * @description The last finished scan. `boards` largest first. sum(boards.total) + sum(categories.bytes) + remainder_bytes = size_bytes; `remainder_bytes` is "Indexes and free space".
+         */
+        DbSizeReport: {
+            /** Boards */
+            boards: components["schemas"]["DbSizeBoard"][];
+            /** Categories */
+            categories: components["schemas"]["DbSizeCategory"][];
+            /** Computed At */
+            computed_at: string;
+            /** Limit Bytes */
+            limit_bytes: number;
+            /** Remainder Bytes */
+            remainder_bytes: number;
+            /** Remainder Label */
+            remainder_label: string;
+            /** Rows Scanned */
+            rows_scanned: number;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Started At */
+            started_at: string;
+        };
+        /**
+         * DbSizeStatus
+         * @description The size of the organization's database now (`limit_bytes`: 10 GB), the milestones that send an email to the owners (fractions of the limit), the last report, and the scan. `next_scan_at`: when a new scan may start, or null when it may now.
+         */
+        DbSizeStatus: {
+            /** Free Bytes */
+            free_bytes: number;
+            /** Limit Bytes */
+            limit_bytes: number;
+            /** Milestones */
+            milestones: number[];
+            /** Next Scan At */
+            next_scan_at: string | null;
+            progress: components["schemas"]["DbSizeProgress"] | null;
+            report: components["schemas"]["DbSizeReport"] | null;
+            /** Scanning */
+            scanning: boolean;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Used Fraction */
+            used_fraction: number;
         };
         /** DeactivatedIn */
         DeactivatedIn: {
@@ -14672,6 +14814,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    database_size_api_v1_instance_database_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbSizeStatus"];
+                };
+            };
+        };
+    };
+    scan_database_api_v1_instance_database_scan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DbSizeStatus"];
                 };
             };
         };

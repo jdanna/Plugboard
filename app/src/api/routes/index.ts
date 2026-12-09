@@ -18,6 +18,7 @@ import * as files from "./files";
 import * as automations from "./automations";
 import * as integrations from "./integrations";
 import * as connections from "./connections";
+import * as database from "./database";
 import * as recordFiles from "./recordFiles";
 import * as trash from "./trash";
 import * as publicLinks from "./publicLinks";
@@ -27,7 +28,7 @@ import * as restores from "./restores";
 import * as unfurl from "./unfurl";
 
 export function mountRoutes(api: Hono<HonoEnv>): void {
-  for (const m of [workspaces, inbox, instance, invites, passwordReset, dashboard, folders, boards, notebooks, panes, presets, rows, files, automations, integrations, connections, recordFiles, trash, publicLinks, transfer, restores]) api.route("/api/v1", m.router);
+  for (const m of [workspaces, inbox, instance, database, invites, passwordReset, dashboard, folders, boards, notebooks, panes, presets, rows, files, automations, integrations, connections, recordFiles, trash, publicLinks, transfer, restores]) api.route("/api/v1", m.router);
   api.route("/api/v1", publicLinks.publicRouter);
   api.route("/api/v1", maintenance.publicRouter);
   api.route("/api", integrations.publicRouter);
