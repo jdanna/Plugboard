@@ -68,7 +68,8 @@ if [[ "${1:-}" != "--dev" ]] && command -v workerd >/dev/null 2>&1 && [[ -f /app
     waited=$((waited + 5))
   done
   mkdir -p "$data/state/v3/do"
-  config=$(mktemp /tmp/plugboard-workerd.XXXXXX)
+  config=/tmp/plugboard-workerd.capnp
+  umask 077
   sed -e "s|@DATA@|$data|g; s|@APP@|/app|g" /app/workerd/config.capnp.in > "$config"
   echo "plugboard: starting workerd $(workerd --version 2>/dev/null | cut -d' ' -f2) on port 8787" >&2
   exec workerd serve "$config" --import-path=/

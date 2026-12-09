@@ -5,12 +5,13 @@ on your own machine with Docker. A self-hosted server is one installation: its o
 settings. It has no billing, no plan limits and no admin dashboard.
 
 The server runs the same code as the hosted service, in Cloudflare's open-source runtime
-([workerd](https://github.com/cloudflare/workerd), started by `wrangler dev`). Its database, files and settings live
-in a Docker volume on your machine. Nothing is sent to Cloudflare.
+([workerd](https://github.com/cloudflare/workerd)). Its database and settings live in a Docker volume on your machine.
+Its files live in [Garage](https://garagehq.deuxfleurs.fr), an S3-compatible file store in its own container, or in an
+S3-compatible store of your choice. Nothing is sent to Cloudflare.
 
 ## Install
 
-Needs Docker with Compose, and `openssl` for the setup script.
+Needs Docker with Compose, and `openssl` for the setup script. The images are tested on Linux on x86-64.
 
 ```bash
 ./scripts/setup.sh            # writes .env with fresh secrets (once)
@@ -19,7 +20,8 @@ docker compose up -d --build
 open http://localhost:8080
 ```
 
-The first build takes a few minutes. `docker compose logs -f app` shows the server starting.
+The first build takes a few minutes. `docker compose logs -f app` shows the server starting. Later starts take a few
+seconds.
 
 ## Accounts
 
@@ -70,7 +72,40 @@ To make someone else an owner, open their menu under *Settings → Organization 
 | `SECRETS_KEY` | generated | A spare key that can open sealed credentials. The server seals with its own secret, which is in the database. A restore does not need this key. |
 | `MAILER_TOKEN` | generated | Between the app and its mailer container |
 | `SETUP_TOKEN` | generated | Lets `scripts/create-owner.sh` make the first account |
+| `FILES_S3_ACCESS_KEY_ID`, `FILES_S3_SECRET_ACCESS_KEY` | generated | The key of the file store's bucket (see "File storage") |
+| `GARAGE_RPC_SECRET` | generated | Garage's internal secret |
+| `FILES_S3_ENDPOINT`, `FILES_S3_BUCKET`, `FILES_S3_REGION` | `http://garage:3900`, `plugboard-files`, `garage` | The file store (see "File storage") |
 
+## File storage
+
+The server keeps uploaded files, preview pictures and export archives in an S3-compatible store. By default this is
+Garage, in the `garage` container. Garage keeps the files in the `garage-data` volume, and its index of the files in
+the `garage-meta` volume. It has no port on your machine: only the app reaches it. `scripts/setup.sh` makes its keys.
+
+Do not change `FILES_S3_ACCESS_KEY_ID` or `FILES_S3_SECRET_ACCESS_KEY` after the first start. Garage creates the key
+once, and the app then cannot read the files with a new key.
+
+### Another S3-compatible store
+
+You can keep the files in another store, for example Amazon S3, Backblaze B2, MinIO or Cloudflare R2:
+
+1. Create a bucket that holds nothing else, and a key that can read, write, list and delete in it.
+2. Set these values in `.env`:
+   ```
+   FILES_S3_ENDPOINT=https://s3.eu-central-1.amazonaws.com
+   FILES_S3_BUCKET=my-plugboard-files
+   FILES_S3_REGION=eu-central-1
+   FILES_S3_ACCESS_KEY_ID=...
+   FILES_S3_SECRET_ACCESS_KEY=...
+   ```
+   The server uses path-style addresses (`<endpoint>/<bucket>/<key>`). For Cloudflare R2, the endpoint is
+   `https://<account id>.r2.cloudflarestorage.com` and the region is `auto`.
+3. Run `docker compose up -d`.
+
+The `garage` container still starts, because the app waits for it. It holds no files then. Move existing files to the
+new store with a tool such as `rclone` before you change the values.
+
+Do not use the file store as a backup destination. A backup must be on other storage (see "Backups").
 ### Google Drive
 
 A Google Drive connection uses the scope `drive.file`. Plugboard reads and changes only the files it made in Drive and
@@ -114,10 +149,43 @@ address the proxy serves.
 
 ```bash
 git pull
+./scripts/setup.sh            # adds the keys that a new version needs to .env, and keeps every other value
 docker compose up -d --build
 ```
 
 Database changes apply on their own when the server starts using the new version.
+
+### From a version that ran in `wrangler dev`
+
+Versions before December 2026 ran the server in `wrangler dev` and kept the files in the `plugboard-data` volume. The
+current version runs plain workerd and keeps the files in Garage. The databases stay where they are. Move the files
+one time:
+
+1. Stop the old stack: `docker compose down`.
+2. Get the new version: `git pull`.
+3. Add the file store's keys to `.env`: `./scripts/setup.sh`.
+4. Build the images: `docker compose --profile migrate build`.
+5. Copy the files into Garage:
+   ```bash
+   docker compose --profile migrate run --rm migrate-files
+   ```
+   It prints the number of objects and bytes on both sides. When every file is in Garage, it writes the marker file
+   `/data/state/v3/r2/MOVED`. If it stops before that, run it again: it continues where it stopped.
+6. Start the server: `docker compose up -d`.
+
+The server does not start before the move is done: its log says what to run, and it starts by itself when the move
+ends. The move never deletes the old files. They stay in the `plugboard-data` volume (`/data/state/v3/r2`).
+
+When you have checked the files in the new version (open a few, download an export), you can delete the old copy to
+free the space:
+
+```bash
+docker compose run --rm --entrypoint rm app -r /data/state/v3/r2
+```
+
+To go back to the earlier version before you delete the old copy: stop the stack, check out the earlier version, and
+start it with `docker compose up -d --build`. It opens the same databases and its own copy of the files. Files that
+people uploaded in the new version are not in that copy.
 
 Update when a release fixes a security problem. Its notes start with **Security**. To get an email for each one, open
 the repository on GitHub and select **Watch**, **Custom**, then **Releases** and **Security alerts**. Only the latest
@@ -135,14 +203,20 @@ docker compose up -d
 
 | Container | |
 |---|---|
-| `app` | The server: API, sign-in, automations, the live feed and the web app (`wrangler dev` on port 8787 inside the network) |
+| `app` | The server: API, sign-in, automations, the live feed and the web app (workerd on port 8787 inside the network) |
+| `garage` | The file store: uploaded files, preview pictures, export archives (S3 API on port 3900 inside the network) |
 | `mailer` | Sends the app's email through your SMTP server |
 | `web` | Caddy: the public address, HTTPS |
 
 | Volume | |
 |---|---|
-| `plugboard-data` | Everything the server keeps: the database, uploaded files, settings |
+| `plugboard-data` | The database and the settings |
+| `garage-meta` | Garage's index of the files |
+| `garage-data` | The files |
 | `caddy-data` | Caddy's certificates |
+
+To copy the volumes themselves, stop the stack first (`docker compose stop`): the database and Garage's index must
+not change during the copy. The snapshots of "Backups" need no stop.
 
 ## Backups
 
@@ -215,10 +289,12 @@ the storage credentials and the passphrase. Keep both in a safe place that is no
 - Preview pictures: the browser draws them for the pictures it shows (PNG, JPEG, GIF, WebP, AVIF) and for PDFs. HEIC, TIFF
   and Office files have none (they need Cloudflare Images). Files open as usual.
 - One server, one machine: it does not scale out across several containers.
+- An upload of up to 100 MB can be in memory at one time. The `app` container uses about 150 MB of memory when it is
+  idle. Allow at least 512 MB for it.
 
 ## Development
 
-Needs only Docker.
+Needs only Docker, with Compose 2.24 or later.
 
 ```bash
 scripts/dev.sh                # build, start → http://localhost:5173 (dev@plugboard.local / plugboard-dev)
@@ -227,5 +303,7 @@ scripts/dev.sh down           # stop; `reset` removes the dev data
 ```
 
 The dev stack runs the self-hosted server with seeded accounts. Vite serves the web app with hot reload, wrangler
-rebuilds the server when `app/src` changes, and [Mailpit](http://localhost:8025) catches every email.
+rebuilds the server when `app/src` changes, and [Mailpit](http://localhost:8025) catches every email. It runs
+`wrangler dev` and keeps the files in wrangler's local R2, not in Garage. To check a change in the server image itself,
+build and start the normal stack (`docker compose up -d --build`) in a copy of the repository with its own `.env`.
 [CLAUDE.md](CLAUDE.md) describes the code and its rules.

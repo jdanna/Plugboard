@@ -3,8 +3,10 @@
  *
  *  The server runs in plain workerd (docker/workerd/config.capnp.in), which has no R2. There the files bucket is an
  *  S3-compatible store (FILES_S3_*: Garage in docker-compose.yml), and this TenantDO puts it in place of `env.FILES`.
- *  The dev stack runs in `wrangler dev` (app/wrangler.selfhost.jsonc), which has the R2 binding and no FILES_S3_*. */
+ *  The dev stack runs in `wrangler dev` (app/wrangler.selfhost.jsonc), which has the R2 binding and no FILES_S3_*.
+ *  In both, the Worker reads each request body whole before its answer goes out (src/selfhost/drain.ts). */
 import type { Env } from "./env";
+import { drainBodies } from "./selfhost/drain";
 import "./selfhost/index";
 import { selfhostRouter } from "./selfhost/router";
 import { withFileStore } from "./selfhost/storage/s3Bucket";
@@ -17,4 +19,4 @@ export class TenantDO extends SharedTenantDO {
   }
 }
 
-export default makeWorker(selfhostRouter);
+export default drainBodies(makeWorker(selfhostRouter));
