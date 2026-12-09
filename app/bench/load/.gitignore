@@ -1,0 +1,6 @@
+# Generated per target by run.mjs: cookies and the seeded boards.
+state/
+cookies.json
+boards.json
+last.json
+cpu.txt
