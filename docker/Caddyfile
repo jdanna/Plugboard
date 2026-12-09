@@ -1,17 +1,20 @@
 # Self-hosted Plugboard: Caddy in front of the app (docker-compose.yml `web`). A domain in SITE_ADDRESS gets HTTPS from
 # Let's Encrypt; ":80" serves plain HTTP (behind another proxy, or on a LAN).
+# The server runs the app Worker in plain workerd. The dev stack runs it in `wrangler dev`, without this Caddy.
 {$SITE_ADDRESS::80} {
 	encode zstd gzip
 
 	# Internal endpoints (the setup script, the backup container) are reached inside the compose network only.
 	# /cdn-cgi/ and /__cf_local/ belong to the runtime (`wrangler dev` keeps local tools there): they are never served.
+	# Plain workerd has no such tools. The rule stays as defence in depth.
 	@internal path /__setup/* /__backup/* /cdn-cgi /cdn-cgi/* /__cf_local /__cf_local/*
 	respond @internal 404
 
 	reverse_proxy app:8787 {
 		# The app always gets this fixed host name, never the one the client sent. `wrangler dev` trusts a request for
-		# "localhost" more than others, and ":80" accepts any Host header. ".invalid" is a reserved name that no
-		# browser origin can have. The app builds its links from PUBLIC_URL, not from this header.
+		# "localhost" more than others, and ":80" accepts any Host header. With plain workerd, the rule stays as defence
+		# in depth. ".invalid" is a reserved name that no browser origin can have. The app builds its links from
+		# PUBLIC_URL, not from this header.
 		header_up Host plugboard.invalid
 		# The app's rate limits read the client address from this header. Caddy replaces a value the client sent.
 		# Behind a proxy of your own this is the address of that proxy.
