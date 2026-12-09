@@ -48,6 +48,7 @@ Do not describe how to use a security bug in a public commit message: say what t
 | `jobs.ts` | `job` table runner: `registerJob`, `registerPass`, `runDue`, `nextWake` |
 | `realtime.ts` | Hibernating WebSocket hub (`GET /api/ws`) |
 | `storage.ts` | `r2Key`: every R2 key is `t/<tenant id>/<key>` |
+| `boardCache/` | Whole-board loads from stored values and from a copy in the files bucket (see "Board cache") |
 
 ## Commands
 
@@ -173,6 +174,35 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
   minutes of the last one).
 - The hourly retention pass emails the active owners at 50, 75, 90 and 95 % of the limit, once per upward crossing.
 - A new table that holds a board's data must get a rule in `TABLE_RULES` in `services/dbSize.ts`.
+
+### Board cache
+
+A whole-board load (`POST /boards/{id}/rows/query {}`, what the board page sends) of a big board costs the `TenantDO`
+only the rows that changed since a copy (`app/src/boardCache/`).
+
+- `lines.ts`: a whole board for a member with full access is built from stored and kept values, without computing a
+  value (`wholeBoardRows`), when every column is stored or kept and the kept values are current. Its rows equal
+  `rowsPayload`'s, byte for byte (`app/test/boardLines.test.ts`).
+- A copy is one object in the files bucket, `board-cache/<board id>/<uuid>.ndjson`: one JSON line per live row, each
+  starting with `{"id":"…"`. The table `board_cache` names a board's copy. Migration 9's triggers log in `board_change`
+  each row of such a board whose answer can change: its columns, its kept values (`computed`), its comment count, its
+  subitem count, a deleted group.
+- `serveWholeBoard` answers with the copy's key in the header `x-tsaas-board-cache` and only the changed rows
+  (`skip`, `rows`). The app Worker (`worker.ts`, `boardCache/merge.ts`) reads the copy, drops the skipped lines, adds the
+  rows and streams a normal answer (`x-plugboard-rows: cache`). When the copy is missing, it asks again with
+  `x-tsaas-no-board-cache`. Both headers are in `TENANT_HEADERS`, so a client cannot send them.
+- No copy: a board under `limits.minRows` (1,000) live rows, a subitems board, a board with a volatile column, kept
+  values that are not current, a new `computed_version` or other columns than the copy's, or more than
+  `limits.maxChanges` changed rows. These boards get the answer in full, and a big one queues a build.
+- Jobs: `board_cache` builds a copy (the row goes in first, so writes during the upload stay in the log);
+  `board_cache_cleanup` deletes a replaced copy 10 minutes later; the daily pass `board_cache_sweep` deletes objects
+  that no row names.
+- A restore of the whole server forgets every copy (`forgetAllCopies`); a board or workspace restore drops the copies of
+  its boards (`dropBoardCache`).
+- Rule: a new part of a row's answer that reads outside the row must write `board_change` (a trigger), or keep the board
+  out of the cache. `app/test/boardCache.test.ts` runs random writes and compares the merged answer with `rowsPayload`:
+  add the new write there.
+- Self-hosted: on (no entitlements record). The Worker reads the copy through the S3 store (`selfhostRouter.files`).
 
 ### Live feed
 
