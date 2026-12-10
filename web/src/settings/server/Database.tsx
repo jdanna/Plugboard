@@ -55,16 +55,18 @@ function Databases({ list, shown, onPick }: { list: DbSizePart[]; shown: string;
   return (
     <SettingsCard title="Databases"
       description="Each workspace that was added to your organization has its own database, with its own room of 10 GB. Select one to see what uses its space.">
-      <div className="db-list">
-        {list.map((d) => (
-          <button key={d.name} type="button" className="db-line" aria-pressed={d.name === shown} onClick={() => onPick(d.name)}
-            style={{ textAlign: "left", background: d.name === shown ? "var(--hover, rgba(127,127,127,.12))" : "none", border: 0, width: "100%", cursor: "pointer", font: "inherit", color: "inherit" }}>
-            <div className="db-line-main">
-              <div className="db-line-title strong">{d.name}</div>
-            </div>
-            <Share bytes={d.size_bytes} whole={d.limit_bytes} />
-          </button>
-        ))}
+      <div className="db-picks" role="radiogroup" aria-label="Databases">
+        {list.map((d) => {
+          const bar = usageBar(d.size_bytes, d.limit_bytes);
+          return (
+            <button key={d.name} type="button" className="db-pick" role="radio" aria-checked={d.name === shown} onClick={() => onPick(d.name)}>
+              <span className="db-pick-dot" aria-hidden />
+              <span className="db-pick-name strong">{d.name}</span>
+              <span className="db-pick-size num"><span className="strong">{formatSize(d.size_bytes)}</span> <span className="muted">{formatPercent(share(d.size_bytes, d.limit_bytes))}</span></span>
+              <span className={`usage-bar db-pick-bar ${bar.state}`} aria-hidden><span style={{ width: `${bar.used}%` }} /></span>
+            </button>
+          );
+        })}
       </div>
     </SettingsCard>
   );
@@ -120,7 +122,7 @@ function Breakdown({ report: r }: { report: NonNullable<DbSizeStatus["report"]> 
   const categories = sortCategories(r.categories);
   const whole = r.size_bytes;
   return (
-    <div className="db-list">
+    <div className="db-list db-scroll" tabIndex={0} role="group" aria-label="What uses the space">
       <h4 className="tag db-list-head">Boards</h4>
       {boards.length ? boards.map((b) => <BoardLine key={b.id} b={b} whole={whole} />) : <p className="hint">No boards.</p>}
       <h4 className="tag db-list-head">Everything else</h4>
