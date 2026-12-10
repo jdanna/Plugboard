@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { HonoEnv } from "../api/app";
 import { body } from "../api/validate";
 import type { Ctx } from "../ctx";
+import { type ExportPart, edition } from "../edition";
 import { nowIso } from "../db/sql";
 import { registerJob } from "../jobs";
 import type { User } from "../models";
@@ -30,8 +31,8 @@ export function expire(ctx: Ctx): Run[] {
   for (const r of list) {
     const key = r.result?.key as string | undefined;
     if (r.kind === "download" && r.status === "done" && key && String(r.result.expires_at) <= now) {
-      ctx.waitUntil(deleteExport(ctx, key).catch(() => undefined));
-      r.result = { ...r.result, key: null };
+      ctx.waitUntil(deleteAll(ctx, keysOf(r)).catch(() => undefined));
+      r.result = { ...r.result, key: null, parts: undefined };
       changed = true;
     }
   }
@@ -39,6 +40,22 @@ export function expire(ctx: Ctx): Run[] {
   return list;
 }
 
+
+/** The other archives of a download (`edition.exportParts`): a customer with several databases has one for each. */
+function partsOf(run: Run): ExportPart[] {
+  const parts = run.result?.parts;
+  return Array.isArray(parts) ? (parts as ExportPart[]) : [];
+}
+
+/** Every storage key of a download's files. */
+function keysOf(run: Run): string[] {
+  const key = run.result?.key as string | null | undefined;
+  return [...(key ? [key] : []), ...partsOf(run).map((p) => p.key)];
+}
+
+async function deleteAll(ctx: Ctx, keys: string[]): Promise<void> {
+  for (const k of keys) await deleteExport(ctx, k);
+}
 
 function runId(c: Context<HonoEnv>): number {
   const raw = c.req.param("run_id") ?? "";
@@ -58,11 +75,18 @@ registerJob(EXPORT_JOB, async (ctx, payload) => {
   const run = patchRun(ctx, id, { status: "running", started_at: nowIso(), progress: "Starting" });
   if (!run) return; // cancelled before it started
   try {
-    const out = await writeFullExport(ctx, { includeFiles: run.params.include_files !== false, progress: progressOf(ctx, id) });
+    const includeFiles = run.params.include_files !== false;
+    const out = await writeFullExport(ctx, { includeFiles, progress: progressOf(ctx, id) });
+    // The archives of the customer's other databases. A failure there leaves no file of this run.
+    const more = await Promise.resolve(edition.exportParts?.(ctx, { includeFiles })).catch(async (e) => {
+      await deleteExport(ctx, out.key).catch(() => undefined);
+      throw e;
+    });
     const kept = patchRun(ctx, id, { status: "done", progress: null, finished_at: nowIso(),
-      result: { key: out.key, filename: out.filename, size: out.bytes, encrypted: false,
+      result: { key: out.key, filename: out.filename, size: out.bytes + (more?.parts.reduce((n, p) => n + p.bytes, 0) ?? 0), encrypted: false,
+        ...(more ? { name: more.name, own_size: out.bytes, parts: more.parts } : {}),
         expires_at: new Date(Date.now() + DOWNLOAD_HOURS * 3600_000).toISOString() } });
-    if (!kept) await deleteExport(ctx, out.key); // its run was removed meanwhile
+    if (!kept) await deleteAll(ctx, [out.key, ...(more?.parts.map((p) => p.key) ?? [])]); // its run was removed meanwhile
     // The original's worker dropped a download within seconds of its expiry; here a job does, at that moment, so the
     // file doesn't wait for someone to open the backups page.
     else enqueue(ctx, EXPIRE_JOB, { run_id: id }, { delay: DOWNLOAD_HOURS * 3600 + 1 });
@@ -102,22 +126,22 @@ export function downloadRoutes(router: Hono<HonoEnv>, superadmin: (c: Context<Ho
     const ctx = c.get("ctx");
     superadmin(c);
     const id = runId(c);
-    const key = ctx.db.tx(() => {
+    const keys = ctx.db.tx(() => {
       const list = runs(ctx);
       const run = list.find((r) => r.id === id);
       if (!run) throw new NotFound("Run not found");
       if (run.status === "pending") {
         saveRuns(ctx, list.filter((r) => r !== run));
-        return null;
+        return [];
       }
       if (run.kind === "download" && run.status === "done") {
-        const k = (run.result?.key as string | null) ?? null;
+        const k = keysOf(run);
         saveRuns(ctx, list.filter((r) => r !== run));
         return k;
       }
       throw new Conflict(run.status === "running" ? "It has already started" : "There's nothing to cancel");
     });
-    if (key) await deleteExport(ctx, key);
+    await deleteAll(ctx, keys);
     return c.body(null, 204);
   });
 
@@ -125,11 +149,17 @@ export function downloadRoutes(router: Hono<HonoEnv>, superadmin: (c: Context<Ho
     const ctx = c.get("ctx");
     superadmin(c);
     const run = expire(ctx).find((r) => r.id === runId(c));
-    const key = run?.result?.key as string | undefined;
-    if (!run || run.kind !== "download" || run.status !== "done" || !key || !key.startsWith(EXPORTS)) throw new NotFound("That download isn't available");
+    const own = run?.result?.key as string | undefined;
+    if (!run || run.kind !== "download" || run.status !== "done" || !own) throw new NotFound("That download isn't available");
+    // `?part=<n>`: one of the other archives of a customer with several databases (1 is the first of `result.parts`).
+    const n = c.req.query("part");
+    const part = n === undefined ? null : /^[1-9]\d{0,3}$/.test(n) ? partsOf(run)[Number(n) - 1] : undefined;
+    if (part === undefined) throw new NotFound("That download isn't available");
+    const key = part ? part.key : own;
+    if (typeof key !== "string" || !key.startsWith(EXPORTS)) throw new NotFound("That download isn't available");
     const obj = await ctx.env.FILES.get(r2Key(ctx, key));
     if (!obj) throw new NotFound("That download isn't available");
-    const filename = String(run.result.filename ?? "plugboard-export.tar").replace(/[^A-Za-z0-9._-]/g, "_");
+    const filename = String((part ? part.filename : run.result.filename) ?? "plugboard-export.tar").replace(/[^A-Za-z0-9._-]/g, "_");
     return new Response(obj.body, {
       headers: { "Content-Type": "application/x-tar", "Content-Disposition": `attachment; filename="${filename}"`, "Cache-Control": "no-store",
         "Content-Length": String(obj.size) },

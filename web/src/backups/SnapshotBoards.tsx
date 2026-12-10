@@ -1,5 +1,6 @@
-/** A card for a backups page: pick a workspace and a backup, see the boards in it, and restore one (the dialog of
- *  RestoreBoardDialog.tsx, opened through restoreRequest.ts). */
+/** A card for a backups page: pick a backup, see the boards in it, and restore one (the dialog of
+ *  RestoreBoardDialog.tsx, opened through restoreRequest.ts). With `workspaceId` it is that workspace's card (the
+ *  workspace settings); without it, the person picks one of their workspaces. */
 import { useState } from "react";
 import { Field, Pill, Select, Spinner } from "../components/ui/primitives";
 import { errorMessage } from "../lib/api";
@@ -12,11 +13,11 @@ import { firstSnapshot, snapshotKind, useSnapshotBoards, useSnapshots } from "./
 
 const STATE: Record<string, string> = { trashed: "In the trash now", gone: "Deleted since" };
 
-export function SnapshotBoardsCard({ title = "Restore a board", description }: { title?: string; description: string }) {
+export function SnapshotBoardsCard({ title = "Restore a board", description, workspaceId: only }: { title?: string; description: string; workspaceId?: string }) {
   const me = useMe();
-  const workspaces = me.data?.workspaces ?? [];
+  const workspaces = only ? [] : me.data?.workspaces ?? [];
   const [ws, setWs] = useState<string | null>(null);
-  const workspaceId = ws ?? workspaces[0]?.id ?? null;
+  const workspaceId = only ?? ws ?? workspaces[0]?.id ?? null;
   const list = useSnapshots(workspaceId);
   const [picked, setPicked] = useState<string | null>(null);
   const snapshots = list.data?.snapshots ?? [];

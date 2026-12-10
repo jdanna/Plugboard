@@ -28,6 +28,14 @@ export interface OAuthApps {
   account(ctx: Ctx, conn: { id: string; provider: string; account_id: string | null }, on: boolean): void;
 }
 
+/** One more archive of a download: a storage key under `exports/` of the customer's prefix. */
+export interface ExportPart {
+  name: string;
+  key: string;
+  filename: string;
+  bytes: number;
+}
+
 export interface Edition {
   /** Routes and middleware added to the API app when it is built, before the auth handler and the REST routes. */
   mount: ((api: Hono<HonoEnv>) => void)[];
@@ -46,6 +54,10 @@ export interface Edition {
   /** What the customer's other objects use, for the limits of files and automation runs (the hosted service, when a
    *  customer has one object per workspace). Undefined: this object holds everything. */
   usageElsewhere?: (db: Db) => { storage_bytes: number; automation_runs: number } | undefined;
+  /** "Download everything" (src/backups/downloads.ts): the archives of the customer's other objects, written now (the
+   *  hosted service, when a customer has one object per workspace). `name` says what this object's own archive holds.
+   *  Undefined: this object holds everything. On a failure it deletes what it wrote, then throws. */
+  exportParts?: (ctx: Ctx, opts: { includeFiles: boolean }) => Promise<{ name: string; parts: ExportPart[] } | undefined>;
   /** True when other databases write under this customer's prefix of the files bucket (the hosted service, when a
    *  customer has one object per workspace). A pass that deletes what "no row names" must then keep to its own. */
   sharedBucket?: (db: Db) => boolean;
