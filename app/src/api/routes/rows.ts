@@ -29,7 +29,7 @@ import { type Placement, mergeItems, moveItems } from "../../services/moves";
 import { tokens } from "../../services/refs";
 import { RowService } from "../../services/rows";
 import type { HonoEnv } from "../app";
-import { actorOf } from "../deps";
+import { actorOf, noteItemsRead } from "../deps";
 import { boardDetail, commentCounts, subitemCounts } from "../serializers";
 import { RequestInvalid, body, query, uuidParam } from "../validate";
 import { CACHE_HEADER, serveWholeBoard } from "../../boardCache/index";
@@ -320,6 +320,16 @@ export function isWholeBoardQuery(q: z.infer<typeof RowQuery>): boolean {
  *  (boardCache/index.ts). `cache.refuse`: the Worker could not read the copy. */
 function queryPayload(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: Actor,
   cache?: { refuse: boolean }): { payload: Record<string, unknown>; key?: string } {
+  const answer = queryAnswer(ctx, board, q, act, cache);
+  // The items the client gets: an answer from the cached copy holds only the changed rows, and the Worker adds the rest.
+  noteItemsRead(ctx, () => (answer.key
+    ? Number(ctx.db.value('SELECT count(*) FROM "row" WHERE board_id = ? AND deleted_at IS NULL', board.id) ?? 0)
+    : (answer.payload.rows as unknown[]).length));
+  return answer;
+}
+
+function queryAnswer(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: Actor,
+  cache?: { refuse: boolean }): { payload: Record<string, unknown>; key?: string } {
   const gate = rowGate(ctx, board, act);
   if (gate === null && isWholeBoardQuery(q)) {
     if (cache) {
@@ -382,6 +392,7 @@ router.post("/boards/:board_id/rows/order", async (c) => {
   const q = await body(c, RowQuery);
   const board = requireBoard(ctx, boardId, act);
   const [found, total] = queryRowIds(ctx, board, q, rowGate(ctx, board, act));
+  noteItemsRead(ctx, found.length);
   return c.json({ ids: found, total });
 });
 
@@ -619,6 +630,7 @@ router.get("/rows/:row_id/subitems", (c) => {
     `SELECT ${ROW_COLUMNS} FROM "row" WHERE board_id = ? AND parent_row_id = ? AND deleted_at IS NULL ORDER BY position, number`, sub.id, row.id);
   // The parent row passed requireRow, so its subitems are visible; no row gate needed here.
   const viewer = getMembership(ctx, sub.workspace_id, act.user_id);
+  noteItemsRead(ctx, rows.length);
   return c.json({ board: boardDetail(ctx, sub, null, viewer, act), ...rowsPayload(ctx, sub, rows, c.req.query("format") ?? "values") });
 });
 

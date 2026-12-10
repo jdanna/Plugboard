@@ -33,8 +33,10 @@ export interface Entitlements {
   seats: number;
   storage_bytes: number;
   automation_runs_per_month: number;
-  /** Requests a minute for each API key. */
+  /** Requests a minute, all API keys together. */
   api_requests_per_minute: number;
+  /** Items that API answers return a minute, all keys together. Absent or 0: no limit. */
+  api_items_per_minute?: number;
   /** Requests that API keys make in a UTC month, all keys together. Absent or 0: no limit. */
   api_requests_per_month?: number;
   /** The most workspaces. Absent or 0: no limit. */

@@ -12,8 +12,10 @@ export interface PlanLimits {
   automation_runs: Used;
   /** Requests that API keys made this month, all keys together. */
   api_requests: Used;
-  /** For each API key. */
+  /** All API keys together. */
   api_requests_per_minute: number | null;
+  /** Items that API answers return a minute, all keys together. Absent from an older server. */
+  api_items_per_minute?: number | null;
   /** The longest time the trash and deleted files are kept. Null: no maximum. */
   retention_days: number | null;
   snapshot_days: number;

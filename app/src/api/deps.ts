@@ -121,6 +121,16 @@ export function userFromCookie(ctx: Ctx, cookies: Record<string, string>): User 
 /** The bearer token's hash, set by the request middleware before the handler runs (hashing is async in Workers). */
 export const API_KEY_HASH = "apiKeyHash";
 
+/** The items that an API key's request returned (`noteItemsRead`). The hosted edition limits them a minute. */
+export const API_ITEMS_READ = "apiItemsRead";
+
+/** Note the items that an answer returns, for a request of an API key (a browser's requests are not counted).
+ *  `n` is a function, so a count that costs a query runs only for API keys. */
+export function noteItemsRead(ctx: Ctx, n: number | (() => number)): void {
+  if (!ctx.info.has(API_KEY_HASH)) return;
+  ctx.info.set(API_ITEMS_READ, ((ctx.info.get(API_ITEMS_READ) as number | undefined) ?? 0) + (typeof n === "function" ? n() : n));
+}
+
 export function userFromApiKey(ctx: Ctx, keyHash: string): { user: User; key: { id: string; name: string; read_only: boolean; workspace_id: string | null; last_used_at: string | null } } | undefined {
   const key = ctx.db.one<{ id: string; user_id: string; name: string; read_only: boolean; workspace_id: string | null; last_used_at: string | null }>("api_key",
     `SELECT k.id, k.user_id, k.name, k.read_only, k.workspace_id, k.last_used_at FROM api_key k

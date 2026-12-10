@@ -39,14 +39,38 @@ export class Limiter {
    *  when the request may go ahead (always, if `perMinute` <= 0). */
   hit(key: string, perMinute: number): number | null {
     if (perMinute <= 0) return null;
-    const now = Date.now() / 1000, rate = perMinute / 60;
-    let [tokens, at] = this.buckets.get(key) ?? [perMinute, now];
-    this.buckets.delete(key);
-    tokens = Math.min(perMinute, tokens + Math.max(0, now - at) * rate);
+    const tokens = this.fill(key, perMinute);
     const allowed = tokens >= 1;
-    this.buckets.set(key, [allowed ? tokens - 1 : tokens, now]);
+    this.put(key, allowed ? tokens - 1 : tokens);
+    return allowed ? null : (1 - tokens) / (perMinute / 60);
+  }
+
+  /** For a cost that is known only after the work (the items an answer returns): the seconds until the bucket is above
+   *  zero again, or null when it is. Takes nothing; `take` charges the cost later. */
+  owing(key: string, perMinute: number): number | null {
+    if (perMinute <= 0) return null;
+    const tokens = this.fill(key, perMinute);
+    this.put(key, tokens);
+    return tokens > 0 ? null : (1e-6 - tokens) / (perMinute / 60);
+  }
+
+  /** Take `n` tokens. The bucket can go below zero: the requests after it then wait until it fills up again. */
+  take(key: string, perMinute: number, n: number): void {
+    if (perMinute <= 0 || n <= 0) return;
+    this.put(key, this.fill(key, perMinute) - n);
+  }
+
+  /** The key's tokens now (a full bucket holds `perMinute`). */
+  private fill(key: string, perMinute: number): number {
+    const now = Date.now() / 1000;
+    const [tokens, at] = this.buckets.get(key) ?? [perMinute, now];
+    return Math.min(perMinute, tokens + Math.max(0, now - at) * (perMinute / 60));
+  }
+
+  private put(key: string, tokens: number): void {
+    this.buckets.delete(key);
+    this.buckets.set(key, [tokens, Date.now() / 1000]);
     while (this.buckets.size > MAX_KEYS) this.buckets.delete(this.buckets.keys().next().value!);
-    return allowed ? null : (1 - tokens) / rate;
   }
 
   reset(): void {
@@ -60,10 +84,21 @@ export function clientIp(request: Request): string {
   return request.headers.get("cf-connecting-ip") || "unknown";
 }
 
-/** Throws RateLimited (429 with Retry-After) when the key's bucket is empty. */
-export function check(ctx: Ctx, key: string, perMinute: number): void {
+/** Throws RateLimited (429 with Retry-After) when the key's bucket is empty. `message` replaces the general text. */
+export function check(ctx: Ctx, key: string, perMinute: number, message?: (seconds: number) => string): void {
   const wait = limiter.hit(`${ctx.tenant.id}:${key}`, perMinute);
-  if (wait !== null) throw new RateLimited("Too many requests. Try again shortly.", wait);
+  if (wait !== null) throw new RateLimited(message ? message(Math.max(1, Math.ceil(wait))) : "Too many requests. Try again shortly.", wait);
+}
+
+/** `check` for a cost that is known only after the work: throws while the bucket is below zero. Charge the cost with
+ *  `charge` after the work. */
+export function checkOwing(ctx: Ctx, key: string, perMinute: number, message: (seconds: number) => string): void {
+  const wait = limiter.owing(`${ctx.tenant.id}:${key}`, perMinute);
+  if (wait !== null) throw new RateLimited(message(Math.max(1, Math.ceil(wait))), wait);
+}
+
+export function charge(ctx: Ctx, key: string, perMinute: number, n: number): void {
+  limiter.take(`${ctx.tenant.id}:${key}`, perMinute, n);
 }
 
 // ── kept limits ──
