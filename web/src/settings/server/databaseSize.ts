@@ -73,6 +73,15 @@ export function itemsText(b: Pick<DbSizeBoard, "rows" | "subitems">): string {
 }
 
 /** Why Refresh is off, or null when it works: a scan runs, or the last one started less than 10 minutes ago. */
+/** One database of an organization whose workspaces have their own databases (`DbSizeStatus.databases`). */
+export type DbSizePart = DbSizeStatus & { name: string };
+
+/** The databases of a status, the fullest first. Empty for an organization with one database. */
+export function databasesOf(s: DbSizeStatus & { databases?: DbSizePart[] }): DbSizePart[] {
+  const list = s.databases ?? [];
+  return list.length > 1 ? [...list].sort((a, b) => b.size_bytes - a.size_bytes) : [];
+}
+
 export function refreshBlocked(s: Pick<DbSizeStatus, "scanning" | "next_scan_at">, now = Date.now()): string | null {
   if (s.scanning) return "Measuring now.";
   if (!s.next_scan_at) return null;

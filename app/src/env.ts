@@ -64,5 +64,5 @@ export interface TenantInfo {
 export const TENANT_HEADERS = {
   id: "x-tsaas-tenant", slug: "x-tsaas-slug", status: "x-tsaas-status", origin: "x-tsaas-origin", noBoardCache: "x-tsaas-no-board-cache",
   identity: "x-tsaas-identity", entity: "x-tsaas-entity", accountVersion: "x-tsaas-account-v",
-  notHere: "x-tsaas-not-here", membersVersion: "x-tsaas-members-v", itemsRead: "x-tsaas-items-read",
+  notHere: "x-tsaas-not-here", membersVersion: "x-tsaas-members-v", itemsRead: "x-tsaas-items-read", auditMark: "x-tsaas-audit",
 } as const;

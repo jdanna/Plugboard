@@ -3,6 +3,7 @@
  *  from a scan that runs in the background (polled here while it runs). */
 import { ReloadIcon } from "@radix-ui/react-icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Link } from "react-router";
 import { Spinner } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/api";
@@ -10,8 +11,8 @@ import { useApiAction } from "../../lib/hooks";
 import { timeAgo } from "../../lib/util";
 import { SettingsCard, SettingsSection } from "../Section";
 import {
-  STATUS_KEY, breakdownText, formatPercent, formatSize, itemsText, milestoneMarks, progressText, refreshBlocked, share,
-  sortBoards, sortCategories, usageBar, type DbSizeBoard, type DbSizeStatus,
+  STATUS_KEY, breakdownText, databasesOf, formatPercent, formatSize, itemsText, milestoneMarks, progressText, refreshBlocked, share,
+  sortBoards, sortCategories, usageBar, type DbSizeBoard, type DbSizePart, type DbSizeStatus,
 } from "./databaseSize";
 
 export function DatabaseSection() {
@@ -19,11 +20,14 @@ export function DatabaseSection() {
   const run = useApiAction();
   const status = useQuery({
     queryKey: STATUS_KEY,
-    queryFn: () => api.get<DbSizeStatus>("/instance/database"),
-    refetchInterval: (q) => (q.state.data?.scanning ? 2000 : false),
+    queryFn: () => api.get<DbSizeStatus & { databases?: DbSizePart[] }>("/instance/database"),
+    refetchInterval: (q) => (q.state.data?.scanning || q.state.data?.databases?.some((d) => d.scanning) ? 2000 : false),
   });
   const s = status.data;
   const blocked = s ? refreshBlocked(s) : null;
+  const [picked, setPicked] = useState<string | null>(null);
+  const databases = s ? databasesOf(s) : [];
+  const shown = databases.find((d) => d.name === picked) ?? databases[0] ?? s;
   const refresh = () => run(async () => qc.setQueryData(STATUS_KEY, await api.post<DbSizeStatus>("/instance/database/scan")),
     { failed: "Couldn't refresh the measurement", invalidate: [STATUS_KEY] });
   return (
@@ -36,8 +40,33 @@ export function DatabaseSection() {
       )}>
       {status.isPending ? <SettingsCard><Spinner /></SettingsCard>
         : status.isError ? <SettingsCard><p className="error-text">Couldn't load the database size. {errorMessage(status.error)}</p></SettingsCard>
-        : <DatabaseBody s={status.data} blocked={blocked} />}
+        : (
+          <>
+            {databases.length > 0 && <Databases list={databases} shown={shown!.name as string} onPick={setPicked} />}
+            <DatabaseBody s={shown!} blocked={blocked} />
+          </>
+        )}
     </SettingsSection>
+  );
+}
+
+/** An organization whose workspaces have their own databases: each has its own room, so each has its own line. */
+function Databases({ list, shown, onPick }: { list: DbSizePart[]; shown: string; onPick: (name: string) => void }) {
+  return (
+    <SettingsCard title="Databases"
+      description="Each workspace that was added to your organization has its own database, with its own room of 10 GB. Select one to see what uses its space.">
+      <div className="db-list">
+        {list.map((d) => (
+          <button key={d.name} type="button" className="db-line" aria-pressed={d.name === shown} onClick={() => onPick(d.name)}
+            style={{ textAlign: "left", background: d.name === shown ? "var(--hover, rgba(127,127,127,.12))" : "none", border: 0, width: "100%", cursor: "pointer", font: "inherit", color: "inherit" }}>
+            <div className="db-line-main">
+              <div className="db-line-title strong">{d.name}</div>
+            </div>
+            <Share bytes={d.size_bytes} whole={d.limit_bytes} />
+          </button>
+        ))}
+      </div>
+    </SettingsCard>
   );
 }
 
