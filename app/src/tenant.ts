@@ -105,12 +105,6 @@ export class TenantDO extends DurableObject<Env> {
     return false;
   }
 
-  /** The first run of a new installation: the owner gets the first workspace. An edition can make it elsewhere. */
-  protected async firstWorkspace(userId: string, name?: string): Promise<void> {
-    const { setupOwner } = await import("./services/onboarding");
-    setupOwner(this.requestCtx(), userId, name);
-  }
-
   /** An answer that stops a request before the API sees it (a 503 during a move), else null. */
   protected gate(_request: Request): Response | null {
     return null;
@@ -333,7 +327,8 @@ export class TenantDO extends DurableObject<Env> {
     const auth = this.auth(opts.origin);
     let user = this.db.one<{ id: string; email: string; name: string }>("user", 'SELECT id, email, name FROM "user" WHERE email = ?', email);
     if (!user) user = await createUser(auth, email, opts.owner.name || email.split("@")[0], opts.owner.password ?? null);
-    await this.firstWorkspace(user.id, opts.company ?? undefined);
+    const { setupOwner } = await import("./services/onboarding");
+    setupOwner(this.requestCtx(), user.id, opts.company ?? undefined);
     // The starter workspace's jobs and the first passes run now, not when someone first visits.
     this.alarmAt = undefined;
     await this.schedule();
