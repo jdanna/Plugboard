@@ -169,11 +169,27 @@ export function tarName(name: string): string {
   return stem + ext;
 }
 
+/** Where an export is, in numbers and with no name of the customer's: for a watcher that must not see names (the
+ *  staff's page). `bytes` is what the archive holds so far. */
+export interface ExportDetail {
+  stage: "database" | "boards" | "files" | "finishing";
+  /** The workspace that is written now (from 1), and how many there are. */
+  workspace: number;
+  workspaces: number;
+  /** The files of this workspace that are written, and how many it has. */
+  files_done: number;
+  files: number;
+  bytes: number;
+}
+
 export interface ExportOptions {
   /** The files themselves, not only their records (default true). */
   includeFiles?: boolean;
   /** Called between steps with what's being written. */
   progress?: (text: string) => void;
+  /** Called at each workspace and at each file with the place in numbers. It may throw to stop the export: the upload
+   *  is then aborted and nothing is kept. */
+  detail?: (d: ExportDetail) => void;
   /** Where under the customer's prefix it goes (default `exports/`; must start with it). */
   folder?: string;
   /** Only these boards (and their subitems boards), with their workspaces' records and file lists: the copy kept before
@@ -281,14 +297,18 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
     let database: { schema_version: number; rows: number } | null = null;
     if (opts.tables && !only) {
       say("Writing the database");
+      opts.detail?.({ stage: "database", workspace: 0, workspaces: workspaces.length, files_done: 0, files: 0, bytes: tar.bytes });
       const dump = dumpTables(ctx.db);
       await tar.addJson(DUMP_INFO, dump.info, mtime);
       for (const [path, data] of dump.chunks) await tar.addBytes(path, data, mtime);
       database = { schema_version: dump.info.schema_version, rows: dump.info.tables.reduce((n, t) => n + t.rows, 0) };
     }
     await json("users.json", ctx.db.raw('SELECT id, name, email, image, createdAt AS created_at FROM "user" ORDER BY createdAt'));
+    let wsIndex = 0;
     for (const ws of workspaces) {
+      wsIndex++;
       say(`Writing ${ws.name}`);
+      opts.detail?.({ stage: "boards", workspace: wsIndex, workspaces: workspaces.length, files_done: 0, files: 0, bytes: tar.bytes });
       const base = `workspaces/${ws.id}`;
       const members = ctx.db.all<Record<string, unknown>>("workspace_member", "SELECT * FROM workspace_member WHERE workspace_id = ? ORDER BY created_at", ws.id);
       const access = ctx.db.all<Record<string, unknown>>("member_access",
@@ -323,6 +343,7 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
         for (const f of files) {
           if (f.remote) continue; // kept in a connected service: its record says where
           if (n++ % 25 === 0) say(`Writing ${ws.name}: files (${n} of ${files.length})`);
+          opts.detail?.({ stage: "files", workspace: wsIndex, workspaces: workspaces.length, files_done: n - 1, files: files.length, bytes: tar.bytes });
           const obj = await ctx.env.FILES.get(objectKey(ctx, f.storage_key));
           if (!obj) {
             missing.push(f.id);
@@ -352,6 +373,7 @@ export async function writeFullExport(ctx: Ctx, opts: ExportOptions = {}): Promi
       ...(database ? { database } : {}) };
     await tar.addJson("manifest.json", manifest, mtime);
     say("Finishing");
+    opts.detail?.({ stage: "finishing", workspace: workspaces.length, workspaces: workspaces.length, files_done: 0, files: 0, bytes: tar.bytes });
     await tar.finish();
     // The index goes last: an archive without one is still whole, and is read by its headers.
     await ctx.env.FILES.put(r2Key(ctx, key + INDEX_SUFFIX), JSON.stringify({ format: FORMAT, version, bytes: tar.bytes, manifest, entries: tar.entries }),
