@@ -83,6 +83,9 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   return data as T;
 }
 
+/** The window event of a 403 answer with a `code` (its `detail` is the code). */
+export const REFUSED_EVENT = "plugboard:refused";
+
 /** The message of a failed answer: the server's `detail`, else the status text, else the status. HTTP/2 sends no status
  *  text, and a proxy's error page is not JSON, so without the last fallback the message was empty. */
 export function failureDetail(res: { status: number; statusText: string }, data: unknown): string {
@@ -94,6 +97,11 @@ function failure(res: { status: number; statusText: string }, data: unknown): Ap
   const detail = failureDetail(res, data);
   const fields = (data as any)?.errors?.fields ?? {};
   if (res.status === 503 && (data as any)?.code === "maintenance") noteMaintenance(detail);
+  // A refusal with a code (the hosted rule "Require two-step verification": `totp_required`). The edition listens
+  // (src/edition.tsx `useEditionGate`).
+  if (res.status === 403 && typeof (data as any)?.code === "string" && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(REFUSED_EVENT, { detail: (data as any).code }));
+  }
   // Not while following a restore: it signs everyone out, and its screen says so when it's done.
   if (res.status === 401 && !publicLink && !restoreToken() && !location.pathname.startsWith("/sign")) {
     location.href = `/signin?next=${encodeURIComponent(location.pathname + location.search)}`;

@@ -3,9 +3,13 @@ export class ServiceError extends Error {
   status = 400;
   details: Record<string, unknown>;
   headers?: Record<string, string>;
-  constructor(message: string, opts: { details?: Record<string, unknown> } = {}) {
+  /** A short word that a client can test (the answer's `code`: `{detail, code}`), for a refusal that it handles on
+   *  its own. */
+  answerCode?: string;
+  constructor(message: string, opts: { details?: Record<string, unknown>; code?: string } = {}) {
     super(message);
     this.details = opts.details ?? {};
+    if (opts.code) this.answerCode = opts.code;
   }
 }
 export class NotFound extends ServiceError {

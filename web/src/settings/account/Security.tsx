@@ -4,10 +4,13 @@ import { Field, Spinner } from "../../components/ui/primitives";
 import { useToast } from "../../components/ui/toast";
 import { api, errorMessage } from "../../lib/api";
 import { authClient } from "../../lib/auth";
+import { useMe } from "../../lib/hooks";
+import { PasskeysCard, TwoStepCard } from "./TwoStep";
 import { SettingsCard, SettingsSection } from "../Section";
 
 export function SecuritySection() {
   const toast = useToast();
+  const me = useMe();
   const accounts = useQuery({
     queryKey: ["auth-accounts"],
     queryFn: async () => {
@@ -78,6 +81,10 @@ export function SecuritySection() {
           </form>
         )}
       </SettingsCard>
+      {me.data && !accounts.isLoading && <TwoStepCard me={me.data} hasPassword={!!hasPassword} />}
+      {me.data && !accounts.isLoading && (
+        <PasskeysCard hasPassword={!!hasPassword} />
+      )}
     </SettingsSection>
   );
 }

@@ -15,6 +15,11 @@ src/lib/realtime.ts    WebSocket → batched cache invalidation, per-row refetch
                        invalidates every query)
 src/lib/types.ts       API types: re-exports and narrows api-types.ts (generated from the backend's response models:
                        `npm run gen:api` from `shared-cases/openapi.json`, never edited by hand)
+src/board/searchGroups.ts  during a search a group without a matching item hides, in every view with groups (the views
+                       get the text as `search`); group reordering and "Add group" are off; a shown group opens
+                       without a change of its saved collapsed state. Column filters do not hide groups.
+src/pages/WorkspaceImport.tsx  Import → Another workspace (logic in workspaceImport.ts); the import page shows it only
+                       when `["workspace-import-sources", wsId]` is not empty
 src/board/             table view: Grid.tsx (BoardGrid, SubitemsSection) → GroupSection (rows, virtualization, fixed height,
                        AddRow) → GroupHeader, HeaderRow (column menus, resize, reorder), GridRow → CellEditor (bulk edits of
                        selected rows; CellEditProvider holds the writes once per grid, panel or Kanban); gridShared.ts (selection

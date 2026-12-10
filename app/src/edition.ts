@@ -12,6 +12,7 @@ import type { Ctx } from "./ctx";
 import type { Db } from "./db/sql";
 import type { User } from "./models";
 import type { PublicApp } from "./services/entitlements";
+import type { WorkspaceSource } from "./services/workspaceImport/source";
 
 /** The server's own OAuth apps, whose client secrets stay outside this customer's data (the hosted platform's apps).
  *  src/integrations/ uses them for a connection with `settings.app === "platform"`. */
@@ -46,6 +47,10 @@ export interface Edition {
    *  session cookie or the API key itself (src/api/deps.ts `authenticate`). It throws for a request that it must
    *  refuse. */
   identity?: (ctx: Ctx, req: Request) => Auth | undefined;
+  /** A rule of the organization for people who sign in in a browser (the hosted rule "require two-step
+   *  verification"). It runs when a session cookie has named the person (src/api/deps.ts `authenticate`), and for the
+   *  live feed (`req` null; src/realtime.ts). It throws for a request that it stops. API keys do not come here. */
+  sessionRule?: (ctx: Ctx, user: User, req: Request | null) => void;
   /** The live feed of an object that holds no sessions (a hosted workspace's cell). `liveKeep`: what a new socket keeps
    *  in place of the session cookies. `liveUser`: the account of what a socket kept, or null when it is no longer
    *  valid. Both give undefined in an object that checks the session cookie itself. */
@@ -68,6 +73,9 @@ export interface Edition {
   /** Where a board is restored from (api/routes/restores.ts): the hosted nightly exports, or a self-hosted server's own
    *  snapshots. None: nothing to restore from. */
   snapshotSources?: (ctx: Ctx) => SnapshotSource[];
+  /** Import → Another workspace (src/services/workspaceImport/): the source workspace when another database holds it
+   *  (the hosted service, when a customer has one object per workspace). Undefined: this database holds it. */
+  workspaceSource?: (ctx: Ctx, workspaceId: string) => WorkspaceSource | undefined;
   /** OAuth apps that the server holds for every customer (the hosted platform's). None: each connection uses its own
    *  app keys, or the Worker's variables. */
   oauthApps?: OAuthApps;

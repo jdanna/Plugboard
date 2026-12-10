@@ -11,6 +11,8 @@ export interface User {
   image: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Two-step verification with an authenticator app is on (migration 11). Null in rows written before it. */
+  twoFactorEnabled?: boolean | null;
 }
 
 export interface UserSetting {

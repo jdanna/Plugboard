@@ -1,7 +1,9 @@
 /** Import (from the user menu): a CSV, XLSX or XLS file into a new board or an existing one. The server reads the file
  *  (`/import/preview`, nothing stored), the page shows its rows and where each column goes (importMapping.ts), and the
  *  import sends the rows back with that mapping. Values a column won't take are left out and listed. The monday.com tab
- *  (`?from=monday`, MondayImport.tsx) brings whole boards over instead. */
+ *  (`?from=monday`, MondayImport.tsx) brings whole boards over instead. "Another workspace" (`?from=workspace`,
+ *  WorkspaceImport.tsx) copies pages from another workspace of the organization; it shows only when the person is a member
+ *  of one. */
 import { ArrowRightIcon, UploadIcon } from "@radix-ui/react-icons";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -22,12 +24,14 @@ import { SettingsCard } from "../settings/Section";
 import { defaultMapping, mappingProblems, type Target } from "./importMapping";
 import { IntegrationImport } from "./IntegrationImport";
 import { MondayImport } from "./MondayImport";
+import { WorkspaceImport, useImportSources } from "./WorkspaceImport";
 
 const ACCEPT = ".csv,.tsv,.txt,.xlsx,.xlsm,.xls";
 const PREVIEW_ROWS = 8;
 const NO_FOLDER = "__none";
 const DESTINATIONS = [{ value: "new", label: "A new board" }, { value: "existing", label: "An existing board" }] as const;
 const SOURCES = [{ value: "file", label: "Spreadsheet" }, { value: "monday", label: "monday.com" }];
+const WORKSPACE = { value: "workspace", label: "Another workspace" };
 const INTEGRATION = "integration:";
 const MAX_TABS = 4; // more sources than this pick from a list
 
@@ -38,9 +42,12 @@ export function ImportPage() {
   const connections = useConnections(ws?.id);
   // Connections the person may build on whose provider offers imports.
   const importable = (connections.data ?? []).filter((c) => c.usable && !!providerOf(meta.data, c.provider)?.imports.length);
-  const sources = [...SOURCES, ...importable.map((c) => ({ value: INTEGRATION + c.id, label: c.name }))];
+  // The other workspaces the person is a member of: none, and this source is not offered.
+  const others = useImportSources(ws?.id, canEditRole(ws?.role));
+  const hasOthers = (others.data ?? []).length > 0;
+  const sources = [...SOURCES, ...(hasOthers ? [WORKSPACE] : []), ...importable.map((c) => ({ value: INTEGRATION + c.id, label: c.name }))];
   const from = params.get("from") ?? "file";
-  const source = from === "monday" || from.startsWith(INTEGRATION) ? from : "file";
+  const source = from === "monday" || from.startsWith(INTEGRATION) || (from === WORKSPACE.value && hasOthers) ? from : "file";
   const connection = source.startsWith(INTEGRATION) ? importable.find((c) => c.id === source.slice(INTEGRATION.length)) : undefined;
   const provider = providerOf(meta.data, connection?.provider);
   const setSource = (v: string) => setParams((p) => { if (v !== "file") p.set("from", v); else p.delete("from"); return p; }, { replace: true });
@@ -78,11 +85,14 @@ export function ImportPage() {
           : <Segmented label="Import from" value={source} onChange={setSource} options={sources} />}</div>
         <p className="muted transfer-lead">{source === "monday"
           ? "Bring boards over from monday.com: each one comes in as a new board, with its groups, items, subitems, columns, files and updates."
+          : source === WORKSPACE.value ? "Copy boards, notebooks and panes from another workspace that you are a member of. The copies come into this workspace; the pages there do not change."
           : connection ? `Make a board from ${provider?.label ?? "the service"}'s records in “${connection.name}”: an item per record, linked to it, so its columns stay current. Nothing in ${provider?.label ?? "the service"} changes.`
           : source !== "file" ? ""
           : "Bring rows from a spreadsheet (CSV, Excel .xlsx or .xls) into a new board or one you already have. The first row holds the column names."}</p>
         {!canEditRole(ws?.role) ? <div className="empty">Viewers can't import. Ask a workspace admin to make you a member.</div> : source === "monday" ? (
           ws && <MondayImport workspaceId={ws.id} />
+        ) : source === WORKSPACE.value ? (
+          ws && <WorkspaceImport key={ws.id} workspaceId={ws.id} sources={others.data ?? []} />
         ) : source !== "file" ? (
           connection && ws ? <IntegrationImport key={connection.id} workspaceId={ws.id} connection={connection} />
             : connections.isLoading ? <Spinner />

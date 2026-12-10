@@ -5,6 +5,7 @@ import { memo, useMemo, useRef, useState, type ReactNode } from "react";
 import { BOARD_FULL_HINT, useBoardCtx } from "../board/context";
 import { CellEditProvider, CellEditor } from "../board/CellEditor";
 import { useStableFn } from "../board/gridShared";
+import { isSearching, noMatchText } from "../board/searchGroups";
 import { HoverScroll, PopoverBox } from "../components/ui/HoverScroll";
 import { Checkbox, Select, SwitchRow } from "../components/ui/primitives";
 import { TypeIcon } from "../fields/icons";
@@ -27,7 +28,9 @@ function moveBeside(list: string[], id: string, target: string, after: boolean):
   return rest;
 }
 
-export function KanbanView({ board, rows, config, setConfig }: { board: Board; rows: Row[]; config: ViewConfig; setConfig: (c: ViewConfig) => void }) {
+/** `search`: the search text that `rows` already match. The columns stay during a search (they are the values a card can
+ *  move to, not the board's groups); only a search without a match shows a note in their place. */
+export function KanbanView({ board, rows, config, setConfig, search }: { board: Board; rows: Row[]; config: ViewConfig; setConfig: (c: ViewConfig) => void; search?: string }) {
   const ctx = useBoardCtx();
   const update = useUpdateRow();
   // A column's New item starts with that column's value, filled in first and created on confirm.
@@ -70,6 +73,8 @@ export function KanbanView({ board, rows, config, setConfig }: { board: Board; r
       </div>
     );
   }
+
+  if (isSearching(search) && !rows.length) return <div className="empty" role="status" style={{ margin: 24 }}>{noMatchText(search!)}</div>;
 
   const drop = (col: string) => {
     const id = dragId;

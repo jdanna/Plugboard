@@ -18,6 +18,10 @@ export interface InstanceWorkspace { id: string; name: string; image: string | n
 export interface InstanceUser {
   id: string; name: string; email: string; image: string | null; created_at: string | null; superadmin: boolean; deactivated_at: string | null;
   workspaces: { workspace_id: string; workspace_name: string; role: string }[];
+  /** Two-step verification with an authenticator app is on. */
+  two_factor?: boolean;
+  /** The number of passkeys. */
+  passkeys?: number;
 }
 export interface ServerInvite { id: string; email: string; role: string; expires_at: string; expired: boolean; workspace_id: string; workspace_name: string }
 

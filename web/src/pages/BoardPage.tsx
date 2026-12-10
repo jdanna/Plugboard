@@ -285,7 +285,7 @@ export function BoardPage() {
             ]}>
             <div className={cx("board-body", `view-${type.key}`)}>
               {partial ? type.render({ board: { ...b, groups: partial.groups }, rows: partial.rows, config, setConfig, viewId: view?.id })
-                : rows.isLoading ? <Skeleton rows={10} /> : type.render({ board: b, rows: rows.data?.rows ?? [], config, setConfig, viewId: view?.id })}
+                : rows.isLoading ? <Skeleton rows={10} /> : type.render({ board: b, rows: rows.data?.rows ?? [], config, setConfig, viewId: view?.id, search })}
             </div>
             </WithContextMenu>
             {creating && (

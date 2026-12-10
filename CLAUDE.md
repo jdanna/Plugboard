@@ -84,6 +84,14 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 - First account: `POST /__setup/owner` (Bearer `SETUP_TOKEN`, only while there is no user), called by
   `scripts/create-owner.sh` inside the container. Caddy answers 404 for `/__setup/*` and `/__backup/*`.
 - There are no public sign-ups. Accounts come from the owner setup, invites and Settings → Users.
+- Two-step verification: Better Auth's `twoFactor` (TOTP, backup codes) and `@better-auth/passkey` plugins
+  (`auth/auth.ts`, tables `twoFactor` and `passkey`). A passkey sign-in counts as both steps. A passkey is bound to the
+  host of `PUBLIC_URL`: a new address makes the passkeys useless. A new passkey needs a grant of the session first
+  (`POST /me/passkey-grant`: the password; 5 minutes, used once; `auth/passkeyGrant.ts`). An account without a password
+  has no TOTP and no new passkey: 409 `password_required` (`api/app.ts` `authRequest`, `auth/auth.ts` `hasPassword`).
+  While TOTP is on, the password cannot be unlinked (409 `totp_on`). A TOTP code works once (`auth/totp.ts`, `_meta.totp_steps`). An owner's reset
+  (`DELETE /instance/users/:id/two-factor`) turns TOTP off and removes the person's passkeys. The person gets an email
+  for a passkey added and for TOTP on or off (`auth/notices.ts`). A snapshot holds both tables, as it holds passwords.
 - Backups: destinations (`s3.ts`, `sftp.ts`; `encrypt.ts` seals the objects when the owner gives a passphrase) are a list in
   `_meta.backup_destinations` (secrets sealed with the server's own secret, `_meta.secret`). `runner.ts` writes a
   full export with every table, copies it to each destination that is on, and removes what `settings.ts` `keep` no
@@ -94,7 +102,8 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
   `ON DELETE CASCADE` references leads to it: give a new table that hangs off a workspace such a reference.
 - A Durable Object refuses `PRAGMA foreign_key_check` and any statement that names a runtime table (`_cf_…`). The Node
   tests do not show this: try such SQL under `wrangler dev` or in the Docker stack.
-- A new table that holds a board's content must go into `boardExport` (`backups/export.ts`) and into `backups/restore.ts`.
+- A new table that holds a board's content must go into `boardExport` (`backups/export.ts`), into `backups/restore.ts` and into
+  `services/workspaceImport/` (Import → Another workspace).
 
 ## Rules for code in `app/`
 

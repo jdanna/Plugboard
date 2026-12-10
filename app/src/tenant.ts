@@ -24,6 +24,7 @@ import "./services/retention";
 import "./boardCache/index";
 import "./services/dbSize";
 import "./starter";
+import "./services/workspaceImport/importer";
 import { lifecycleStatus } from "./services/entitlements";
 
 /** The original dev stack's accounts and password (its dev/seed.py), for TenantDO.devSeed. */

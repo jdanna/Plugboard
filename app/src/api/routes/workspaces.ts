@@ -2,6 +2,8 @@
  *  their members and per-member access, and the workspace search. */
 import { Hono, type Context } from "hono";
 import { z } from "zod";
+import { PASSWORD_REQUIRED, hasPassword } from "../../auth/auth";
+import { giveGrant } from "../../auth/passkeyGrant";
 import { r2Key } from "../../storage";
 import { edition } from "../../edition";
 import type { Ctx } from "../../ctx";
@@ -12,7 +14,7 @@ import * as audit from "../../services/audit";
 import { Visibility, memberAccess, normalizeAccess, requireWorkspace, scopeOf, setAccess } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import * as authAdmin from "../../services/authAdmin";
-import { Forbidden, Invalid, NotFound } from "../../services/errors";
+import { Conflict, Forbidden, Invalid, NotFound } from "../../services/errors";
 import { checkWorkspaces } from "../../services/entitlements";
 import { DataGraph } from "../../services/graph";
 import { MAX_WORKSPACE_NAME, ROLES, cleanDisplayName, isSuperadmin } from "../../services/instance";
@@ -20,12 +22,13 @@ import * as mail from "../../services/mail";
 import { forgetMemberships, requireMember } from "../../services/memberships";
 import * as nav from "../../services/nav";
 import * as notifications from "../../services/notifications";
+import * as ratelimit from "../../services/ratelimit";
 import { searchTitles } from "../../services/search";
 import * as startPages from "../../services/startPages";
 import { likePattern } from "../../services/validation";
 import { addMember, createWorkspace, ensureMembership } from "../../services/workspaces";
 import type { HonoEnv } from "../app";
-import { accountUser, actorOf, currentUser } from "../deps";
+import { accountUser, actorOf, currentUser, parseCookies, sessionFromCookie } from "../deps";
 import { boardSummary, members, userDict, workspaceOut } from "../serializers";
 import { body, query, uuidParam } from "../validate";
 import { sendInvite } from "./invites";
@@ -49,6 +52,8 @@ router.get("/me", (c) => {
     // What the web app offers: a self-hosted server has its own backups; the hosted service has billing.
     edition: ctx.env.MODE === "selfhost" ? "selfhost" : "hosted",
     appearance: appearance.get(ctx, user.id),
+    // Two-step verification with an authenticator app (TOTP) is on for this person (Settings → Account → Security).
+    two_factor: !!user.twoFactorEnabled,
     workspaces: rows.map((w) => ({ ...workspaceOut(w), role: w.role, start_page: startPages.get(ctx, members.get(w.id)!, actor) })),
     // The edition's fields (src/edition.ts): the hosted subscription state.
     ...edition.meExtras?.(ctx, user.id),
@@ -193,6 +198,29 @@ router.patch("/me", async (c) => {
     ctx.db.run('UPDATE "user" SET name = ?, updatedAt = ? WHERE id = ?', next, nowIso(), user.id);
   });
   return c.json(userDict(getUser(ctx, user.id)!));
+});
+
+const PasskeyGrantIn = z.object({ password: z.string().max(1000).optional() });
+/** Tries of the passkey grant per person: 5 an hour (a wrong password counts too). */
+const GRANT_TRIES: [number, number] = [5, 3600];
+
+/** A grant to add a passkey (auth/passkeyGrant.ts), for this browser session, valid for 5 minutes. The proof is the
+ *  password. A person without a password (sign-in links, a social account) sets one first: 409 `password_required`. */
+router.post("/me/passkey-grant", async (c) => {
+  const ctx = c.get("ctx");
+  const { user, actor } = accountUser(c);
+  const session = actor.type === "user" ? sessionFromCookie(ctx, parseCookies(c.req.header("cookie"))) : undefined;
+  if (!session || session.user.id !== user.id) throw new Forbidden("Only a browser session can add a passkey.");
+  const b = await body(c, PasskeyGrantIn);
+  if (!hasPassword(ctx.db, user.id)) {
+    throw new Conflict("Set a password first (Settings → Account → Security). Then you can add a passkey.", { code: PASSWORD_REQUIRED });
+  }
+  ratelimit.checkKept(ctx, `passkey_grant:${user.id}`, ...GRANT_TRIES);
+  if ((await authAdmin.verifyPassword(ctx, user.id, b.password ?? "")) !== true) {
+    throw new Invalid("The password is not correct.", { details: { fields: { password: "The password is not correct." } }, code: "INVALID_PASSWORD" });
+  }
+  const end = ctx.db.tx(() => giveGrant(ctx.db, session.sessionId));
+  return c.json({ expires_at: new Date(end).toISOString() });
 });
 
 /** Notification choices per channel: email is off until the user opts in, in-app on until they opt out. */

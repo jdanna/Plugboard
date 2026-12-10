@@ -8,6 +8,7 @@ import { BrandMark } from "../components/ui/BrandMark";
 import { Field, Spinner } from "../components/ui/primitives";
 import { api, errorMessage } from "../lib/api";
 import { authClient } from "../lib/auth";
+import { needsSecondStep } from "../lib/twoStep";
 import type { PasswordResetAvailability, PasswordResetLink } from "../lib/types";
 
 function AuthCard({ title, children }: { title: string; children: ReactNode }) {
@@ -113,7 +114,8 @@ export function ResetPassword() {
         return;
       }
       qc.clear();
-      navigate("/", { replace: true });
+      // Two-step verification is on for this account: the sign-in page asks for the code.
+      navigate(needsSecondStep(res.data) ? "/signin?step=code" : "/", { replace: true });
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -184,7 +186,8 @@ export function Activate() {
         return;
       }
       qc.clear();
-      navigate("/", { replace: true });
+      // Two-step verification is on for this account: the sign-in page asks for the code.
+      navigate(needsSecondStep(res.data) ? "/signin?step=code" : "/", { replace: true });
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);

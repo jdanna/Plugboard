@@ -280,8 +280,15 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
   const stored = useCollapsed(group?.id ?? `${board.id}:${parentRowId}`);
   // Groups in a view follow the view's saved collapse state.
   const viewControlled = !!group && !!props.setGroupCollapsed;
-  const collapsed = viewControlled ? props.collapsedGroups?.includes(group!.id) ?? stored[0] : stored[0];
-  const setCollapsed = viewControlled ? (v: boolean) => props.setGroupCollapsed!(group!.id, v) : stored[1];
+  const savedCollapsed = viewControlled ? props.collapsedGroups?.includes(group!.id) ?? stored[0] : stored[0];
+  const saveCollapsed = viewControlled ? (v: boolean) => props.setGroupCollapsed!(group!.id, v) : stored[1];
+  // During a search, a group that shows has a matching item (the others hide, searchGroups.ts): it opens, so that the
+  // found item is in sight. A person can still close it. Neither changes the saved state, which returns after the search.
+  const searching = !!props.reorderBlocked && !parentRowId;
+  const [searchCollapsed, setSearchCollapsed] = useState(false);
+  useEffect(() => { if (!searching) setSearchCollapsed(false); }, [searching]);
+  const collapsed = searching ? searchCollapsed : savedCollapsed;
+  const setCollapsed = searching ? setSearchCollapsed : saveCollapsed;
   // Subitem tables take the color of the group they open in (inherited --c); top-level groups set their own.
   const color = group?.color ?? board.color ?? "teal";
   const tint = parentRowId ? undefined : colorStyle(color);
@@ -454,7 +461,7 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
       {group && (
         <GroupHeader board={board} group={group} count={groupRows.length} collapsed={collapsed} setCollapsed={setCollapsed}
           fixedRows={savedRows} setFixedRows={setRows} dropTarget={isGroupTarget} dropProps={groupDropProps} byValue={!!valueGroup}
-          onAdd={targets?.length ? goToAdd : undefined} />
+          onAdd={targets?.length ? goToAdd : undefined} reorderBlocked={props.reorderBlocked} />
       )}
       {/* Every group shows collapsed while one is being dragged, so drop targets stay short. A top-level table doesn't
           scroll sideways itself: the board does, for all its groups together (BoardGrid), so the column header can stick

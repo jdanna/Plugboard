@@ -2,6 +2,7 @@ import { MixerVerticalIcon } from "@radix-ui/react-icons";
 import { Popover } from "radix-ui";
 import { useMemo, useState } from "react";
 import { useBoardCtx } from "../board/context";
+import { isSearching, noMatchText, searchedGroups } from "../board/searchGroups";
 import { boardLookup, valueGroupFields, valueGrouping } from "../board/valueGroups";
 import { PopoverBox } from "../components/ui/HoverScroll";
 import { Field as FormField, Select } from "../components/ui/primitives";
@@ -29,14 +30,18 @@ function viewSections(board: Board, rows: Row[], columns: GanttColumns, groupBy:
   return board.groups.map((g) => section(g.id, g.name, g.color ?? null, grouped.get(g.id) ?? []));
 }
 
-/** A board's items as bars over time. Search, filters and sort come from the toolbar (sort orders items within a group). */
-export function GanttView({ board, rows, config, setConfig }: { board: Board; rows: Row[]; config: ViewConfig; setConfig: (c: ViewConfig) => void }) {
+/** A board's items as bars over time. Search, filters and sort come from the toolbar (sort orders items within a group).
+ *  `search`: the search text that `rows` already match. While it is set, a group without a matching item hides. */
+export function GanttView({ board, rows, config, setConfig, search }: { board: Board; rows: Row[]; config: ViewConfig; setConfig: (c: ViewConfig) => void; search?: string }) {
   const ctx = useBoardCtx();
   const g = config.gantt ?? UNSET;
   const columns = useMemo(() => ganttColumns(board, g), [board, g]);
   const groupBy = valueGroupFields(board).find((f) => f.id === g.group_by);
-  const sections = useMemo(() => (columns ? viewSections(board, rows, columns, groupBy, ctx.members, ctx.canEdit) : []),
-    [board, rows, columns, groupBy, ctx.members, ctx.canEdit]);
+  const sections = useMemo(() => {
+    const all = columns ? viewSections(board, rows, columns, groupBy, ctx.members, ctx.canEdit) : [];
+    const by = new Map(all.map((x) => [x.id, x]));
+    return searchedGroups(all, (id) => by.get(id ?? "")?.items.length ?? 0, search);
+  }, [board, rows, columns, groupBy, ctx.members, ctx.canEdit, search]);
   const legend = useMemo(() => (columns ? colorLegend([columns], [rows]) : []), [columns, rows]);
   // Saved with the view by those who can (setConfig); kept here too, for places that don't save (a board view widget).
   const [own, setOwn] = useState<GanttScale | null>(null);
@@ -49,6 +54,7 @@ export function GanttView({ board, rows, config, setConfig }: { board: Board; ro
       </div>
     );
   }
+  if (isSearching(search) && !sections.length) return <div className="empty" role="status" style={{ margin: 24 }}>{noMatchText(search!)}</div>;
   return (
     <div className="gantt-view">
       <Gantt sections={sections} scale={own ?? g.scale ?? "week"} shift={g.shift ?? "push"} openRow={ctx.openRow} legend={legend}

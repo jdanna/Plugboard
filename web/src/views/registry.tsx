@@ -31,6 +31,9 @@ export interface ViewRenderProps {
   /** Which view this is: switching between two of a type keeps their component, and with it what it holds, unless told. */
   viewId?: string;
   setConfig: (c: ViewConfig) => void;
+  /** The search text that `rows` already match (empty or unset: no search). Views with groups hide the groups without a
+   *  match while it is set (board/searchGroups.ts). */
+  search?: string;
 }
 
 /** A way to lay out a board's rows. Filters, sort and search come from the shared toolbar.
@@ -64,10 +67,10 @@ const groupedBy = (board: Board, id: string | null | undefined) => {
 };
 
 /** A table: rows and columns, or on a phone a tree of items (MobileTable) so nothing scrolls sideways. */
-function TableView({ board, rows, config, setConfig }: ViewRenderProps) {
+function TableView({ board, rows, config, setConfig, search }: ViewRenderProps) {
   const phone = useMediaQuery(PHONE);
   const groups = {
-    board, rows, hidden: config.hidden, manualOrder: !config.sort?.length, visibleGroupIds: visibleGroups(board, config.filters), layout: config.table,
+    board, rows, search, hidden: config.hidden, manualOrder: !config.sort?.length, visibleGroupIds: visibleGroups(board, config.filters), layout: config.table,
     collapsedGroups: config.collapsed, onCollapsedGroupsChange: (ids: string[]) => setConfig({ ...config, collapsed: ids }),
   };
   if (phone) return <MobileTable {...groups} />;
@@ -101,8 +104,8 @@ export const VIEW_TYPES: ViewType[] = [
     description: "Cards in columns by a status-style column; drag to change it",
     icon: <ViewVerticalIcon />,
     columns: kanbanColumns,
-    render: ({ board, rows, config, setConfig }) => (
-      <Suspense fallback={<Skeleton rows={10} />}><KanbanView board={board} rows={rows} config={config} setConfig={setConfig} /></Suspense>
+    render: ({ board, rows, config, setConfig, search }) => (
+      <Suspense fallback={<Skeleton rows={10} />}><KanbanView board={board} rows={rows} config={config} setConfig={setConfig} search={search} /></Suspense>
     ),
     toolbar: (p) => <Suspense fallback={null}><KanbanCustomize {...p} /></Suspense>,
     initialConfig: (board) => ({ kanban: { field_id: groupableFields(board)[0]?.id } }),

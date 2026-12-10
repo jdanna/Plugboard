@@ -66,8 +66,8 @@ export function BoardViewWidgetView({ widget }: { widget: BoardViewWidget }) {
               collapsedGroups={collapsed ?? config.collapsed} onCollapsedGroupsChange={setCollapsed}
               groupHeights={widget.group_heights ?? config.heights}
               onGroupHeightsChange={editable ? (heights) => onChange({ group_heights: heights }, true) : undefined}
-              layout={config.table} />
-          ) : viewType(view?.type).render({ board: ctx.board, rows: rows.data?.rows ?? [], config, setConfig: () => {}, viewId: `${widget.id}:${view?.id}` })}
+              layout={config.table} search={search.q} />
+          ) : viewType(view?.type).render({ board: ctx.board, rows: rows.data?.rows ?? [], config, setConfig: () => {}, viewId: `${widget.id}:${view?.id}`, search: search.q })}
           {more > 0 && (
             <button className="btn ghost sm widget-more" disabled={rows.isFetching} onClick={() => setPages((p) => p + 1)}>
               Show more ({more} not shown)

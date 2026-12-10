@@ -229,6 +229,8 @@ export interface SectionProps {
   groupBy?: Field | null;
   /** Shade every other row. */
   striped?: boolean;
+  /** Why groups cannot move now (a search hides some of them), or null when they can. */
+  reorderBlocked?: string | null;
 }
 
 export const storedCollapsed = (key: string) => readLocal(`collapsed:${key}`) === "1";

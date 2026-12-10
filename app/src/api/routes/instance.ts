@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { Ctx } from "../../ctx";
 import { ids, nowIso } from "../../db/sql";
 import type { Invite, User, Workspace, WorkspaceMember } from "../../models";
+import * as notices from "../../auth/notices";
 import * as accounts from "../../services/accounts";
 import * as audit from "../../services/audit";
 import * as authAdmin from "../../services/authAdmin";
@@ -205,6 +206,28 @@ router.post("/instance/users/:user_id/reset-link", async (c) => {
   return c.json({ ok: true, email: user.email });
 });
 
+/** Turn off another person's two-step verification and remove their passkeys (a lost phone and lost backup codes, or a
+ *  take-over that someone suspects). It signs them out everywhere. Where the organization requires two-step
+ *  verification, they set it up again at the next sign-in. */
+router.delete("/instance/users/:user_id/two-factor", (c) => {
+  const ctx = c.get("ctx");
+  const me = superadmin(c);
+  const userId = c.req.param("user_id");
+  const user = getUser(ctx, userId);
+  if (userId === me.id) throw new Invalid("Turn off your own two-step verification in Settings → Account → Security.");
+  const passkeys = Number(ctx.db.value("SELECT count(*) FROM passkey WHERE userId = ?", userId) ?? 0);
+  if (!user.twoFactorEnabled && !passkeys) throw new Invalid(`${user.name || user.email} has no two-step verification or passkey to remove.`);
+  ctx.db.tx(() => {
+    ctx.db.run("DELETE FROM twoFactor WHERE userId = ?", userId);
+    ctx.db.run("DELETE FROM passkey WHERE userId = ?", userId);
+    ctx.db.run('UPDATE "user" SET twoFactorEnabled = 0, updatedAt = ? WHERE id = ?', nowIso(), userId);
+    ctx.db.run("DELETE FROM session WHERE userId = ?", userId);
+    audit.record(ctx, audit.byUser(me), "user.totp_reset", audit.userTarget(ctx, userId), { passkeys_removed: passkeys });
+    notices.notify(ctx, user, "totp_reset", { passkeys });
+  });
+  return c.json({ ok: true, passkeys_removed: passkeys });
+});
+
 /** Where a stored file's previews live in the bucket (storage/keys.py). */
 function previewKeys(storageKey: string): string[] {
   const [workspace, fileId] = storageKey.split("/");
@@ -262,9 +285,14 @@ router.get("/instance/users", (c) => {
   const supers = superadminIds(ctx);
   const off = new Map(ctx.db.raw<{ user_id: string; deactivated_at: string }>(
     "SELECT user_id, deactivated_at FROM user_setting WHERE deactivated_at IS NOT NULL").map((r) => [r.user_id, r.deactivated_at]));
+  const passkeys = new Map(ctx.db.raw<{ userId: string; n: number }>("SELECT userId, count(*) AS n FROM passkey GROUP BY userId").map((r) => [r.userId, Number(r.n)]));
   return c.json(ctx.db.all<User>("user", 'SELECT * FROM "user" ORDER BY createdAt').map((u) => ({
     id: u.id, name: u.name, email: u.email, image: u.image, superadmin: supers.has(u.id), created_at: u.createdAt ?? null,
     deactivated_at: off.get(u.id) ?? null, workspaces: byUser.get(u.id) ?? [],
+    // Two-step verification with an authenticator app is on (owners see who has none).
+    two_factor: !!u.twoFactorEnabled,
+    // The number of passkeys.
+    passkeys: passkeys.get(u.id) ?? 0,
   })));
 });
 

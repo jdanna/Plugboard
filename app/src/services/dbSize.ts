@@ -160,6 +160,8 @@ export const TABLE_RULES: Record<string, TableRule> = {
   user_setting: { category: "accounts" },
   api_key: { category: "accounts" },
   password_reset: { category: "accounts" },
+  twoFactor: { category: "accounts" },
+  passkey: { category: "accounts" },
   job: { category: "jobs" },
   instance_setting: { category: "other" },
   seq: { category: "other" },

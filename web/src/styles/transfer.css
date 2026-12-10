@@ -108,3 +108,8 @@
 .import-related { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
 .import-dest-hint { grid-column: 1 / -1; margin: 0; }
 .import-name { max-width: 320px; margin-bottom: 12px; }
+
+/* Import → Another workspace (pages/WorkspaceImport.tsx). */
+.ws-import-groups { display: flex; flex-direction: column; gap: 12px; max-height: 520px; overflow: auto; }
+.ws-import-group { display: flex; flex-direction: column; gap: 4px; }
+.ws-import-folder { gap: 10px; cursor: pointer; padding: 2px 0; }

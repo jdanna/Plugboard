@@ -108,7 +108,7 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
       ) : (
         <BoardContext.Provider value={ctx}>
           <BoardGrid board={ctx.board} rows={rows} hidden={view.hidden} manualOrder={false} collapsedGroups={collapsed} onCollapsedGroupsChange={setCollapsed}
-            groupHeights={view.heights} onGroupHeightsChange={editable ? (heights) => setView({ heights }) : undefined} layout={view.table}
+            groupHeights={view.heights} onGroupHeightsChange={editable ? (heights) => setView({ heights }) : undefined} layout={view.table} search={search.q}
             onSort={editable ? (fid, dir) => setView({ sort: [{ field_id: fid, dir }] }) : undefined}
             onHide={editable ? (fid) => setView({ hidden: [...(view.hidden ?? []), fid] }) : undefined} />
         </BoardContext.Provider>

@@ -11,6 +11,7 @@ import { api } from "../../lib/api";
 import { useApiAction, useMe } from "../../lib/hooks";
 import { ADD_ROLE_OPTIONS, addRole, roleLabel } from "../../lib/types";
 import { colorStyle, formatDate } from "../../lib/util";
+import { passkeyCount, resetTwoStepText } from "../../lib/twoStep";
 import { SettingsCard, SettingsSection } from "../Section";
 import { ACCESS_KEYS, useEmailStatus, useInstanceInvites, useInstanceUsers, useInstanceWorkspaces, type InstanceUser } from "./shared";
 
@@ -68,6 +69,11 @@ function UserList() {
       description: `${u.email} gets a link to choose a new password. Their current password keeps working until they do.` }))) return;
     run(() => api.post(`/instance/users/${u.id}/reset-link`), { failed: "Couldn't send the link", ok: `Reset link sent to ${u.email}` });
   };
+  const resetTwoStep = async (u: InstanceUser) => {
+    const text = resetTwoStepText(u.name, !!u.two_factor, u.passkeys ?? 0);
+    if (!text || !(await confirm({ title: text.title, confirm: u.two_factor ? "Turn off" : "Remove", danger: true, description: text.description }))) return;
+    run(() => api.del(`/instance/users/${u.id}/two-factor`), { failed: "Couldn't turn off two-step verification", ok: `Two-step verification is off for ${u.name}`, invalidate: [["instance", "users"]] });
+  };
   const setDeactivated = async (u: InstanceUser, on: boolean) => {
     if (on && !(await confirm({ title: `Deactivate ${u.name}?`, confirm: "Deactivate", danger: true,
       description: "They're signed out everywhere and can't sign in or use their API keys until you reactivate them. Their links, forms and webhooks keep working, and everything they made stays as it is." }))) return;
@@ -90,6 +96,8 @@ function UserList() {
             <div className="list-row-end">
               {u.deactivated_at && <span className="pill" title={`Deactivated ${formatDate(u.deactivated_at)}`}>Deactivated</span>}
               {u.superadmin && <span className="pill solid" style={colorStyle("violet")}>Owner</span>}
+              {u.two_factor && <span className="pill" title="Two-step verification with an authenticator app is on">Two-step</span>}
+              {!!u.passkeys && <span className="pill" title="Passkeys sign in without the password and the code">{passkeyCount(u.passkeys)}</span>}
               <span className="hint" title={u.workspaces.map((w) => `${w.workspace_name} (${w.role})`).join(", ")}>
                 {u.workspaces.length ? `${u.workspaces.length} ${u.workspaces.length === 1 ? "workspace" : "workspaces"}` : "No workspaces"}
               </span>
@@ -98,6 +106,8 @@ function UserList() {
                 { label: "Set password…", icon: <Pencil1Icon />, onSelect: () => setPassword(u) },
                 ...(email.data?.configured && !u.deactivated_at
                   ? [{ label: "Send password reset link…", icon: <EnvelopeClosedIcon />, onSelect: () => sendResetLink(u) }] : []),
+                ...((u.two_factor || !!u.passkeys) && u.id !== me.data?.user.id
+                  ? [{ label: resetTwoStepText(u.name, !!u.two_factor, u.passkeys ?? 0)!.label, icon: <LockOpen1Icon />, onSelect: () => resetTwoStep(u) }] : []),
                 ...(u.id === me.data?.user.id ? [] : [
                   { kind: "separator" } as const,
                   u.deactivated_at

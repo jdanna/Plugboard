@@ -181,7 +181,7 @@ function PublicView({ boardId, viewId, name }: { boardId: string; viewId: string
       <div className={`board-body view-${viewType(view.type).key}`}>
         {rows.isLoading ? <Skeleton rows={8} /> : (
           <BoardContext.Provider value={ctx}>
-            {viewType(view.type).render({ board: board.data, rows: rows.data?.rows ?? [], config, viewId: view.id, setConfig: (c) => setLocal({ ...c, filters: view.config.filters }) })}
+            {viewType(view.type).render({ board: board.data, rows: rows.data?.rows ?? [], config, viewId: view.id, search: q, setConfig: (c) => setLocal({ ...c, filters: view.config.filters }) })}
           </BoardContext.Provider>
         )}
       </div>

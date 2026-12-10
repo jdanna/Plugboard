@@ -24,7 +24,7 @@ function usePatchGroup(board: Board) {
   });
 }
 
-export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixedRows, setFixedRows, dropTarget, dropProps, byValue, onAdd }: {
+export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixedRows, setFixedRows, dropTarget, dropProps, byValue, onAdd, reorderBlocked = null }: {
   board: Board; group: Group; count: number; collapsed: boolean; setCollapsed: (v: boolean) => void;
   fixedRows: number | null; setFixedRows?: (rows: number | null) => void; dropTarget: boolean;
   dropProps: React.HTMLAttributes<HTMLDivElement>;
@@ -32,6 +32,8 @@ export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixe
   byValue?: boolean;
   /** Set where a table can't add items through the group's menu (a combine widget's): a + that goes to its add row. */
   onAdd?: () => void;
+  /** Why the group cannot move now (a search hides some groups), or null when it can: no grip, and Move up and down are off. */
+  reorderBlocked?: string | null;
 }) {
   const [editing, setEditing] = useState(false);
   const qc = useQueryClient();
@@ -56,8 +58,10 @@ export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixe
     canEdit && { label: "Rename", icon: <Pencil1Icon />, onSelect: () => setEditing(true) },
     canEdit && { kind: "colors", label: "Color", value: group.color, onSelect: (c) => patch.mutate({ id: group.id, color: c }) },
     !!setFixedRows && { kind: "check", label: "Fixed height", checked: !!fixedRows, onChange: (v) => setFixedRows(v ? DEFAULT_MAX_ROWS : null) },
-    canMove && { label: "Move up", icon: <ArrowUpIcon />, disabled: index <= 0, onSelect: () => dnd.moveGroup(group.id, board.groups[index - 1].id, false) },
-    canMove && { label: "Move down", icon: <ArrowDownIcon />, disabled: index >= board.groups.length - 1, onSelect: () => dnd.moveGroup(group.id, board.groups[index + 1].id, true) },
+    canMove && { label: "Move up", icon: <ArrowUpIcon />, disabled: index <= 0 || !!reorderBlocked, title: reorderBlocked ?? undefined,
+      onSelect: () => dnd.moveGroup(group.id, board.groups[index - 1].id, false) },
+    canMove && { label: "Move down", icon: <ArrowDownIcon />, disabled: index >= board.groups.length - 1 || !!reorderBlocked, title: reorderBlocked ?? undefined,
+      onSelect: () => dnd.moveGroup(group.id, board.groups[index + 1].id, true) },
     canEdit && { kind: "separator" },
     canEdit && {
       label: "Delete group", icon: <TrashIcon />, danger: true, disabled: board.groups.length <= 1,
@@ -69,7 +73,7 @@ export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixe
   return (
     <WithContextMenu items={items}>
       <div ref={head} className={cx("group-head", dropTarget && "drop-target")} {...dropProps}>
-        {canMove && (
+        {canMove && !reorderBlocked && (
           <span className="group-grip" draggable aria-label="Drag to reorder group" title="Drag to reorder"
             onDragStart={(e) => {
               e.dataTransfer.effectAllowed = "move";

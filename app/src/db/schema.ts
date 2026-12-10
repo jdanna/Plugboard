@@ -576,6 +576,36 @@ END;
 END;
 `,
   },
+  {
+    // Two-step verification and passkeys (Better Auth's twoFactor and passkey plugins, src/auth/auth.ts). The tables
+    // and columns keep the plugins' camelCase names, as the other Better Auth tables do.
+    // - user.twoFactorEnabled: the person turned on an authenticator app (TOTP). Not a secret: a cell's copy of the
+    //   accounts holds it too.
+    // - twoFactor: the person's TOTP secret and backup codes, both encrypted with the customer's secret, and the count
+    //   of failed codes. Only the object that holds the sessions has rows (a customer's home, src/saas/cells/account.ts).
+    // - passkey: the person's passkeys (WebAuthn public keys). Bound to the address of the organization (the relying
+    //   party id is its host name).
+    // Both reference "user", an earlier table, so a channel move loads them after it. Deleting a person deletes both.
+    version: 11,
+    name: "two_step_and_passkeys",
+    sql: `
+ALTER TABLE "user" ADD COLUMN twoFactorEnabled INTEGER DEFAULT 0;
+CREATE TABLE twoFactor (
+  id TEXT PRIMARY KEY, secret TEXT NOT NULL, backupCodes TEXT NOT NULL,
+  userId TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  verified INTEGER DEFAULT 1, failedVerificationCount INTEGER DEFAULT 0, lockedUntil TEXT
+);
+CREATE INDEX ix_twoFactor_userId ON twoFactor(userId);
+CREATE TABLE passkey (
+  id TEXT PRIMARY KEY, name TEXT, publicKey TEXT NOT NULL,
+  userId TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  credentialID TEXT NOT NULL, counter INTEGER NOT NULL, deviceType TEXT NOT NULL, backedUp INTEGER NOT NULL,
+  transports TEXT, createdAt TEXT, aaguid TEXT
+);
+CREATE INDEX ix_passkey_userId ON passkey(userId);
+CREATE UNIQUE INDEX ix_passkey_credentialID ON passkey(credentialID);
+`,
+  },
 ];
 
 function bump(key: string): string {
@@ -616,7 +646,9 @@ export const JSON_COLUMNS: Record<string, readonly string[]> = {
 
 /** Columns that hold booleans (INTEGER 0/1), per table. */
 export const BOOL_COLUMNS: Record<string, readonly string[]> = {
-  user: ["emailVerified"],
+  user: ["emailVerified", "twoFactorEnabled"],
+  twoFactor: ["verified"],
+  passkey: ["backedUp"],
   user_setting: ["superadmin", "onboarded"],
   api_key: ["read_only"],
   workspace: ["link_previews"],

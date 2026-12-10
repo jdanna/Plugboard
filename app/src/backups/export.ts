@@ -207,16 +207,22 @@ export interface ExportResult {
   skipped?: boolean;
 }
 
-function boardExport(ctx: Ctx, board: Board): Record<string, unknown> {
+/** One board as an archive holds it (`workspaces/<id>/boards/<board id>.json`). `named: false` leaves out each item's
+ *  readable values (`fields`): a copy of the board (services/workspaceImport/) needs only the stored ones, and the
+ *  readable ones cost a computation of every value. */
+export function boardExport(ctx: Ctx, board: Board, opts: { named?: boolean } = {}): Record<string, unknown> {
   const all = (table: string, where: string, ...params: string[]) => ctx.db.all<Record<string, unknown>>(table, `SELECT * FROM ${table} WHERE ${where}`, ...params);
   const fields: Field[] = boardFields(ctx, board.id);
   const rows = ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS} FROM "row" WHERE board_id = ? ORDER BY position, number`, board.id);
+  const readable = opts.named ?? true;
   const g = new DataGraph(ctx);
-  g.loadBoards([board.id]);
-  g.load(rows.filter((r) => r.deleted_at === null));
+  if (readable) {
+    g.loadBoards([board.id]);
+    g.load(rows.filter((r) => r.deleted_at === null));
+  }
   const items = rows.map((r) => {
     let named: unknown = null;
-    if (r.deleted_at === null) {
+    if (r.deleted_at === null && readable) {
       try {
         named = (g.rowDict(r, { named: true, values: false }) as { fields?: unknown }).fields ?? null;
       } catch {

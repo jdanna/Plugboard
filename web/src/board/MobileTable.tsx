@@ -13,6 +13,7 @@ import { CellEditProvider } from "./CellEditor";
 import { findField, useBoardCtx } from "./context";
 import { orderedFields, storedCollapsed, useStableFn } from "./gridShared";
 import { ItemNode, SubitemTree } from "./SubitemTree";
+import { isSearching, noMatchText, searchedGroups } from "./searchGroups";
 import { valueGrouping } from "./valueGroups";
 
 /** Items a group lists before "Show more". */
@@ -20,16 +21,18 @@ const PAGE = 50;
 
 interface Section { group: Group | null; rows: Row[]; value?: boolean }
 
-export function MobileTable({ board, rows, hidden, manualOrder = true, visibleGroupIds = null, layout, collapsedGroups, onCollapsedGroupsChange }: {
+export function MobileTable({ board, rows, hidden, manualOrder = true, visibleGroupIds = null, layout, collapsedGroups, onCollapsedGroupsChange, search }: {
   board: Board; rows: Row[]; hidden?: string[]; manualOrder?: boolean; visibleGroupIds?: string[] | null; layout?: TableConfig;
   collapsedGroups?: string[]; onCollapsedGroupsChange?: (ids: string[]) => void;
+  /** The search text that the rows already match: while it is set, a group without a matching item hides (as in BoardGrid). */
+  search?: string;
 }) {
   const ctx = useBoardCtx();
   const fields = useMemo(() => orderedFields(board, hidden), [board, hidden]);
   const flat = !!layout?.flat;
   const groupField = !flat && layout?.group_by ? board.fields.find((f) => f.id === layout.group_by && canGroupBy(f, (id) => findField(ctx, id))) : undefined;
   // The same sections as the table: value groups, one flat list, or the board's groups (the filters' visible ones).
-  const sections = useMemo((): Section[] => {
+  const all = useMemo((): Section[] => {
     if (groupField) {
       const g = valueGrouping(groupField, rows, ctx.members, (id) => findField(ctx, id));
       return g.groups.map((group) => ({ group, rows: g.rows.get(group.id)!, value: true }));
@@ -40,6 +43,11 @@ export function MobileTable({ board, rows, hidden, manualOrder = true, visibleGr
     if (manualOrder) for (const list of by.values()) list.sort((a, b) => a.position - b.position || a.number - b.number);
     return all.filter((g) => !g || !visibleGroupIds || visibleGroupIds.includes(g.id)).map((group) => ({ group, rows: by.get(group?.id ?? null)! }));
   }, [groupField, rows, ctx, flat, board, manualOrder, visibleGroupIds]);
+  // During a search, only the sections with a matching item show (searchGroups.ts).
+  const sections = useMemo(() => {
+    const by = new Map(all.map((s) => [s.group?.id ?? null, s]));
+    return searchedGroups(all.map((s) => s.group), (id) => by.get(id)?.rows.length ?? 0, search).map((g) => by.get(g?.id ?? null)!);
+  }, [all, search]);
 
   // Groups fold as the view remembers (or this browser, as the table does); items start folded to their names.
   const [localFolded, setLocalFolded] = useState(() => new Set(board.groups.filter((g) => storedCollapsed(g.id)).map((g) => g.id)));
@@ -86,6 +94,7 @@ export function MobileTable({ board, rows, hidden, manualOrder = true, visibleGr
               </ItemNode>
             )} />
         ))}
+        {isSearching(search) && !sections.length && <div className="empty" role="status">{noMatchText(search!)}</div>}
       </div>
     </CellEditProvider>
   );

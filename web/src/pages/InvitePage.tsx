@@ -7,6 +7,7 @@ import { Field, Spinner } from "../components/ui/primitives";
 import { storeWorkspaceId } from "../layout/workspace";
 import { api, errorMessage } from "../lib/api";
 import { authClient } from "../lib/auth";
+import { needsSecondStep } from "../lib/twoStep";
 
 interface InviteInfo { email: string; workspace: string; invited_by: string | null; account_exists: boolean }
 
@@ -35,7 +36,8 @@ export function InvitePage() {
       const res = await authClient.signIn.email({ email: info.data.email, password });
       if (res.error) throw new Error(res.error.message ?? "Couldn't sign in");
       qc.clear();
-      navigate("/", { replace: true });
+      // Two-step verification is on for this account: the sign-in page asks for the code.
+      navigate(needsSecondStep(res.data) ? "/signin?step=code" : "/", { replace: true });
     } catch (err) {
       setError(errorMessage(err));
     } finally {

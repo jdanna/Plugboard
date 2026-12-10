@@ -17,6 +17,9 @@ export function noteResponse(_res: Response) {}
 /** Which build serves the workspace (the hosted beta channel): always the one build. */
 export const useChannel = () => "stable";
 
+/** A page in place of the whole app (the hosted rule "Require two-step verification"): none. */
+export const useEditionGate = (_me: Me | undefined): null => null;
+
 const BackupsSection = lazyNamed(() => import("./settings/server/Backups"), "BackupsSection");
 
 export const editionSections: { first: SettingsSectionDef[]; last: SettingsSectionDef[] } = {

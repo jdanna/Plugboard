@@ -104,6 +104,11 @@ export function verifiedToken(secret: string | undefined, raw: string): string |
  *  (from a copy of the database, for example) does not sign anyone in. The check is synchronous (`node:crypto`), so the
  *  live feed (realtime.ts `Hub.authorize`) uses it as it is. */
 export function userFromCookie(ctx: Ctx, cookies: Record<string, string>): User | undefined {
+  return sessionFromCookie(ctx, cookies)?.user;
+}
+
+/** The account and the session id of a session cookie (`userFromCookie`), for a rule that is bound to one session. */
+export function sessionFromCookie(ctx: Ctx, cookies: Record<string, string>): { user: User; sessionId: string } | undefined {
   let secret: string | undefined;
   for (const name of SESSION_COOKIE_NAMES) {
     const raw = cookies[name];
@@ -111,10 +116,13 @@ export function userFromCookie(ctx: Ctx, cookies: Record<string, string>): User 
     secret ??= ctx.db.meta<string>("secret");
     const token = verifiedToken(secret, raw);
     if (!token) continue;
-    const user = ctx.db.one<User>("user",
-      `SELECT u.* FROM "user" u JOIN session s ON s.userId = u.id LEFT JOIN user_setting us ON us.user_id = u.id
+    const user = ctx.db.one<User & { _session_id: string }>("user",
+      `SELECT u.*, s.id AS _session_id FROM "user" u JOIN session s ON s.userId = u.id LEFT JOIN user_setting us ON us.user_id = u.id
        WHERE s.token = ? AND s.expiresAt > ? AND us.deactivated_at IS NULL`, token, nowIso());
-    if (user) return user;
+    if (user) {
+      const { _session_id: sessionId, ...rest } = user;
+      return { user: rest as User, sessionId };
+    }
   }
   return undefined;
 }
@@ -167,6 +175,8 @@ export function authenticate(ctx: Ctx, req: Request): Auth {
   if (!SAFE_METHODS.has(method) && !ownWrite(req.headers, ctx.tenant.origin, ctx.env)) {
     throw new Forbidden("Cross-origin request rejected");
   }
+  // The edition's rule for browser sessions (src/edition.ts `sessionRule`): it throws for a request that it stops.
+  edition.sessionRule?.(ctx, user, req);
   return { user, actor: makeActor({ type: "user", user_id: user.id, label: user.name || user.email }) };
 }
 

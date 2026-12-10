@@ -4,7 +4,7 @@ import {
 } from "@radix-ui/react-icons";
 import { useFolders } from "../board/actions";
 import { BrandMark } from "../components/ui/BrandMark";
-import { EditionBanner, useChannel } from "../edition";
+import { EditionBanner, useChannel, useEditionGate } from "../edition";
 import { useConfirm } from "../components/ui/confirm";
 import { HoverScroll } from "../components/ui/HoverScroll";
 import { ActionMenu, WithContextMenu, type MenuEntry } from "../components/ui/menu";
@@ -49,6 +49,8 @@ const PdfHost = lazyNamed(() => import("../pdf/PdfMaker"), "PdfHost");
 
 export function AppShell() {
   const me = useMe();
+  // A page of the edition in place of the app (the hosted rule "Require two-step verification").
+  const gate = useEditionGate(me.data);
   // Cells read column-type facts from /meta (fields/types.ts), so boards wait for it.
   const meta = useMeta();
   const publicLinksUsed = useOpenedOnce(!!usePublicLinksRequest());
@@ -114,7 +116,9 @@ export function AppShell() {
   const touch = useMediaQuery(`${PHONE}, (hover: none) and (pointer: coarse)`);
   useEffect(() => (snap && !touch ? installSnapScroll() : undefined), [snap, touch]);
 
-  if (me.isLoading || meta.isLoading) return <div className="auth-wrap"><Spinner /></div>;
+  if (me.isLoading) return <div className="auth-wrap"><Spinner /></div>;
+  if (gate) return gate;
+  if (meta.isLoading) return <div className="auth-wrap"><Spinner /></div>;
   if (me.error || !me.data) return <div className="auth-wrap"><div className="empty">Couldn't load your account. {errorMessage(me.error)}</div></div>;
 
   return (

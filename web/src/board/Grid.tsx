@@ -24,6 +24,7 @@ import { GroupSection, useHoverToggleKeys } from "./GroupSection";
 import { sortRows } from "../fields/sort";
 import { FieldDialog } from "./lazy";
 import { valueGrouping } from "./valueGroups";
+import { groupReorderBlocked, isSearching, noMatchText, searchedGroups } from "./searchGroups";
 
 interface GridProps {
   board: Board;
@@ -54,12 +55,15 @@ interface GridProps {
   onGroupHeightsChange?: (heights: Record<string, number>) => void;
   /** The view's layout: group by a column's values, one flat list, row shading. Top-level tables only. */
   layout?: TableConfig;
+  /** The search text that the rows already match (top-level tables). While it is set, a group without a matching item
+   *  hides, groups cannot move, and a search without a match shows a note in place of the groups. */
+  search?: string;
 }
 
 const NO_HIDDEN: string[] = [];
 
 export function BoardGrid({ board, rows, parentRowId, hidden = NO_HIDDEN, depth = 0, sortable = true, manualOrder = true, visibleGroupIds = null, onSort, onHide,
-  sorted = null, onClearSort, subitemSort, onSubitemSortChange, collapsedGroups, onCollapsedGroupsChange, groupHeights, onGroupHeightsChange, layout }: GridProps) {
+  sorted = null, onClearSort, subitemSort, onSubitemSortChange, collapsedGroups, onCollapsedGroupsChange, groupHeights, onGroupHeightsChange, layout, search }: GridProps) {
   const ctx = useBoardCtx();
   useHoverToggleKeys();
   const [widths, setWidths] = useState<Record<string, number>>({});
@@ -112,7 +116,10 @@ export function BoardGrid({ board, rows, parentRowId, hidden = NO_HIDDEN, depth 
   }, [groupField, rows, ctx]);
   const allGroups = useMemo<(Group | null)[]>(() => (parentRowId || board.kind === "subitems" || !board.groups.length || flat ? [null]
     : grouping ? grouping.groups : board.groups), [parentRowId, board, flat, grouping]);
-  const groups = grouping || flat ? allGroups : allGroups.filter((g) => !g || !visibleGroupIds || visibleGroupIds.includes(g.id));
+  const filtered = grouping || flat ? allGroups : allGroups.filter((g) => !g || !visibleGroupIds || visibleGroupIds.includes(g.id));
+  // Subitem tables are never searched: only a top-level table hides groups for a search.
+  const searchText = parentRowId ? undefined : search;
+  const searching = isSearching(searchText);
 
   // Fitted widths are remembered per column and recomputed only when its values (or the column) change,
   // so a live edit to one cell doesn't re-measure every fitted column of a big board.
@@ -168,6 +175,9 @@ export function BoardGrid({ board, rows, parentRowId, hidden = NO_HIDDEN, depth 
     lastByGroup.current = m;
     return m;
   }, [rows, allGroups, grouping, manualOrder]);
+  // During a search, only the groups with a matching item show (searchGroups.ts).
+  const groups = searchedGroups(filtered, (id) => byGroup.get(id)?.length ?? 0, searchText);
+  const reorderBlocked = groupReorderBlocked(searchText);
   // The group a row is dragged out of: with groups by tags or people, a row shows in several.
   const dragFrom = useRef<string | null>(null);
 
@@ -354,7 +364,7 @@ export function BoardGrid({ board, rows, parentRowId, hidden = NO_HIDDEN, depth 
     sorted, onClearSort: onClearSort && clearSortFn,
     allRows, expanded, collapsedGroups, setGroupCollapsed: onCollapsedGroupsChange && collapseFn,
     groupHeights: grouping ? undefined : groupHeights, setGroupHeight: !grouping && onGroupHeightsChange ? heightFn : undefined,
-    groupBy: grouping?.field ?? null, striped: !parentRowId && !!layout?.striped, fill: flat && !!layout?.fill, openField,
+    groupBy: grouping?.field ?? null, striped: !parentRowId && !!layout?.striped, fill: flat && !!layout?.fill, openField, reorderBlocked,
   };
   const rowActions = useRowActions(board, { openRow: ctx.openRow, full: ctx.full });
   const toggleFn = useStableFn(toggleExpanded);
@@ -384,7 +394,9 @@ export function BoardGrid({ board, rows, parentRowId, hidden = NO_HIDDEN, depth 
         {groups.map((g) => (
           <GroupSection key={g?.id ?? "all"} group={g} groupRows={byGroup.get(g?.id ?? null) ?? []} {...shared} />
         ))}
-        {!parentRowId && board.kind === "board" && !visibleGroupIds && !grouping && !flat && <AddGroupButton board={board} />}
+        {searching && !groups.length && <div className="empty search-empty" role="status" style={{ width: "var(--view-w, auto)" }}>{noMatchText(searchText!)}</div>}
+        {/* A new group has no item, so a search would hide it at once. */}
+        {!parentRowId && board.kind === "board" && !visibleGroupIds && !grouping && !flat && !searching && <AddGroupButton board={board} />}
       </div>
       {fieldDialogUsed && (
         <Suspense fallback={null}>

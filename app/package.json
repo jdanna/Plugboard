@@ -10,6 +10,7 @@
     "load": "node bench/load/run.mjs"
   },
   "dependencies": {
+    "@better-auth/passkey": "^1.7.29",
     "aws4fetch": "^1.0.20",
     "better-auth": "^1.7.29",
     "decimal.js": "^10.6.0",

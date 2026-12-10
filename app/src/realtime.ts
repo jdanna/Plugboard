@@ -163,7 +163,15 @@ export class Hub {
     if (other !== undefined) return other ? { userId: other.id, cookies, boards: round.boards(other.id), client: ctx.client } : null;
     const kept = Object.fromEntries(SESSION_COOKIE_NAMES.filter((n) => cookies[n]).map((n) => [n, cookies[n]]));
     const user = userFromCookie(ctx, kept);
-    return user ? { userId: user.id, cookies: kept, boards: round.boards(user.id), client: ctx.client } : null;
+    if (!user) return null;
+    // The edition's rule for browser sessions (src/edition.ts `sessionRule`): a person that it stops gets no socket,
+    // and an open socket closes at its next check.
+    try {
+      edition.sessionRule?.(ctx, user, null);
+    } catch {
+      return null;
+    }
+    return { userId: user.id, cookies: kept, boards: round.boards(user.id), client: ctx.client };
   }
 
   /** Take a new socket for an authorized session; returns the client's end. */
@@ -241,6 +249,24 @@ export class Hub {
     } catch {
       // already closed
     }
+  }
+
+  /** Close every socket of these people now (a socket's tag is its person's id). Their browsers open a new one, which
+   *  is checked as any new socket. Returns the number closed. */
+  closeUsers(userIds: Iterable<string>, code = 4401, reason = "Signed out"): number {
+    let n = 0;
+    for (const id of new Set(userIds)) {
+      for (const ws of this.state.getWebSockets(id.slice(0, 256))) {
+        this.remove(ws);
+        try {
+          ws.close(code, reason);
+        } catch {
+          // already closed
+        }
+        n++;
+      }
+    }
+    return n;
   }
 
   /** Forget a socket (it closed or failed). */
