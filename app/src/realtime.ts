@@ -23,6 +23,7 @@
  *  messages its own requests caused, and no client learns the id of another. The id decides nothing about access. */
 import { SESSION_COOKIE_NAMES, userFromCookie } from "./api/deps";
 import { type Ctx, clientId } from "./ctx";
+import { edition } from "./edition";
 import { workspaceVisibility } from "./services/access";
 import { EVENT_TYPES } from "./services/events";
 
@@ -157,6 +158,9 @@ export class Hub {
    *  `round`: the round of checks this one belongs to, when more sockets are checked in the same stretch.
    *  `client` is the client id of the request (`ctx.client`), which `accept` keeps for the socket. */
   static authorize(ctx: Ctx, cookies: Record<string, string>, round = new Round(ctx)): LiveAuth | null {
+    // An object without sessions (src/edition.ts `liveUser`): what the socket kept names the account.
+    const other = edition.liveUser?.(ctx, cookies);
+    if (other !== undefined) return other ? { userId: other.id, cookies, boards: round.boards(other.id), client: ctx.client } : null;
     const kept = Object.fromEntries(SESSION_COOKIE_NAMES.filter((n) => cookies[n]).map((n) => [n, cookies[n]]));
     const user = userFromCookie(ctx, kept);
     return user ? { userId: user.id, cookies: kept, boards: round.boards(user.id), client: ctx.client } : null;

@@ -19,7 +19,10 @@ export const router = new Hono<HonoEnv>();
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const Uuid = z.string().regex(UUID, "Input should be a valid UUID").transform((s) => s.toLowerCase());
-const InboxQuery = z.object({ before: Uuid.optional(), limit: z.coerce.number().int().min(1).max(100).default(30) });
+/** `before`: the id of the last notification of the page before, as `next` gave it. It can also be a place that is
+ *  not a row here, `<created_at>~<id>`: the hosted service gives that when it merges the inboxes of several databases. */
+const PLACE = /^\d{4}-\d{2}-\d{2}T[\d:.]{8,15}Z~[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const InboxQuery = z.object({ before: z.union([Uuid, z.string().regex(PLACE)]).optional(), limit: z.coerce.number().int().min(1).max(100).default(30) });
 const InboxReadIn = z.object({ ids: z.array(Uuid).max(500).default([]), all: z.boolean().default(false) });
 
 function unread(ctx: Ctx, userId: string): number {
@@ -75,7 +78,8 @@ router.get("/me/inbox", (c) => {
   let where = "user_id = ?";
   const params: (string | number)[] = [user.id];
   if (before) {
-    const mark = ctx.db.get<Notification>("notification", before);
+    const [at, id] = before.includes("~") ? before.split("~") : [null, before];
+    const mark = at ? { created_at: at, id, user_id: user.id } : ctx.db.get<Notification>("notification", id);
     if (mark && mark.user_id === user.id) {
       where += " AND (created_at < ? OR (created_at = ? AND id < ?))";
       params.push(mark.created_at, mark.created_at, mark.id);

@@ -10,6 +10,8 @@ import { tenantPrefix } from "./storage";
 export interface Route {
   id: string;
   status: string;
+  /** The name of the object that answers for the tenant, when it is not the id. */
+  object?: string;
 }
 
 export interface Found {
@@ -127,7 +129,7 @@ export function makeWorker(router: Router): ExportedHandler<Env> {
       headers.set(TENANT_HEADERS.slug, slug);
       headers.set(TENANT_HEADERS.status, route.status);
       headers.set(TENANT_HEADERS.origin, origin);
-      const stub = env.TENANT.get(env.TENANT.idFromName(route.id));
+      const stub = env.TENANT.get(env.TENANT.idFromName(route.object ?? route.id));
       let res: Response;
       if (mergeable(request.method, url.pathname)) {
         // A whole-board load can come back as a cached copy's key and the changed rows (src/boardCache/). The body is

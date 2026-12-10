@@ -1,6 +1,7 @@
 /** api/routes/realtime.py, mounted at /api: the live change feed's WebSocket. The hub is src/realtime.ts. */
 import { Hono } from "hono";
 import type { HonoEnv } from "../app";
+import { edition } from "../../edition";
 import { parseCookies, sameOrigin } from "../deps";
 
 export const router = new Hono<HonoEnv>();
@@ -16,5 +17,5 @@ router.get("/ws", (c) => {
   if ((c.req.header("upgrade") ?? "").toLowerCase() !== "websocket") return c.json({ detail: "Expected a WebSocket upgrade" }, 426);
   const ctx = c.get("ctx");
   if (!sameOrigin(c.req.header("origin"), c.req.header("host"), ctx.tenant.origin, ctx.env)) return c.body(null, 403);
-  return c.env.tenant.acceptLive(ctx, parseCookies(c.req.header("cookie")));
+  return c.env.tenant.acceptLive(ctx, edition.liveKeep?.(ctx, c.req.raw) ?? parseCookies(c.req.header("cookie")));
 });

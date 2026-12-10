@@ -354,6 +354,25 @@ describe("the builder", () => {
     expect(finishBuild(ctx, second, "t/t/board-cache/x/4.ndjson")).toBe(true);
   });
 
+  it("the sweep keeps to its own boards when other databases share the customer's prefix", async () => {
+    const { edition } = await import("../src/edition");
+    const w = seed(120);
+    await cached(w);
+    const old = new Date(Date.now() - 2 * 86_400_000);
+    files.objects.set(`t/t/board-cache/${w.main.id}/stale.ndjson`, { text: "", meta: {}, uploaded: old });
+    files.objects.set("t/t/board-cache/11111111-2222-3333-4444-555555555555/theirs.ndjson", { text: "", meta: {}, uploaded: old });
+    edition.sharedBucket = () => true;
+    try {
+      expect(await sweep(ctx)).toBe(1);
+    } finally {
+      delete edition.sharedBucket;
+    }
+    expect(files.objects.has(`t/t/board-cache/${w.main.id}/stale.ndjson`)).toBe(false);
+    expect(files.objects.has("t/t/board-cache/11111111-2222-3333-4444-555555555555/theirs.ndjson")).toBe(true);
+    // Alone under the prefix, the same sweep deletes it.
+    expect(await sweep(ctx)).toBe(1);
+  });
+
   it("deletes a replaced copy after the delay, and the sweep deletes copies no row names", async () => {
     const w = seed(120);
     await cached(w);

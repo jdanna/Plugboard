@@ -103,6 +103,12 @@ export function storageBytes(db: Db): number {
   return Number(db.value("SELECT coalesce(sum(size), 0) FROM stored_file") ?? 0);
 }
 
+/** The bytes of all the customer's files: this object's, and what its other objects hold (src/edition.ts
+ *  `usageElsewhere`; nothing on a server with one database). The plan's limit counts this. */
+export function storageUsed(db: Db): number {
+  return storageBytes(db) + (edition.usageElsewhere?.(db)?.storage_bytes ?? 0);
+}
+
 // ── plan limits (entitlements), checked where each is used ──
 /** Whether `userId` already holds a seat (active member of some workspace). */
 function holdsSeat(db: Db, userId: string): boolean {
@@ -123,7 +129,7 @@ export function checkSeat(ctx: Pick<Ctx, "db">, userId: string): void {
 export function checkStorage(ctx: Pick<Ctx, "db">, addBytes: number): void {
   const e = entitlements(ctx.db);
   if (!e || !e.storage_bytes) return;
-  if (storageBytes(ctx.db) + addBytes > e.storage_bytes) {
+  if (storageUsed(ctx.db) + addBytes > e.storage_bytes) {
     const gb = (e.storage_bytes / 1024 ** 3).toFixed(e.storage_bytes >= 10 * 1024 ** 3 ? 0 : 1);
     throw new LimitReached(edition.limitText.storage(gb), "storage");
   }
@@ -155,6 +161,11 @@ const thisMonth = () => new Date().toISOString().slice(0, 7);
 /** Runs this UTC month that were not skipped. A counter in `_meta`, so a check reads one row: the first read of a month
  *  counts the month's runs once (and drops older counters). Deleted runs (retention) still count. */
 export function automationRunsUsed(db: Db): number {
+  return automationRunsLocal(db) + (edition.usageElsewhere?.(db)?.automation_runs ?? 0);
+}
+
+/** The runs of this object alone. The limit counts `automationRunsUsed`. */
+export function automationRunsLocal(db: Db): number {
   const key = RUNS + thisMonth();
   const n = db.meta<number>(key);
   if (typeof n === "number") return n;
@@ -166,7 +177,7 @@ export function automationRunsUsed(db: Db): number {
 
 /** Count one run that was not skipped. */
 export function countAutomationRun(db: Db): void {
-  db.setMeta(RUNS + thisMonth(), automationRunsUsed(db) + 1);
+  db.setMeta(RUNS + thisMonth(), automationRunsLocal(db) + 1);
 }
 
 export interface AutomationRunUsage {

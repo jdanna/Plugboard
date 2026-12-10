@@ -166,7 +166,7 @@ export class TenantDO extends DurableObject<Env> {
    *  request queued a job or wrote anything (a new schedule, a connection to sync: src/jobs.ts `Pass.due`). Setting it
    *  costs a write only when the time changes. */
   afterRequest(ctx: Ctx): void {
-    this.hub.broadcast(ctx.live.splice(0));
+    this.emit(ctx.live.splice(0));
     settle(ctx); // kept row values (services/computed.ts): the rows this request's writes touched, and what shows them
     const wrote = ctx.db.writes !== ctx.writesAtStart;
     if (ctx.jobsQueued || wrote || this.alarmAt === undefined || this.scheduledUnder !== lifecycleStatus(ctx)) {
@@ -222,7 +222,7 @@ export class TenantDO extends DurableObject<Env> {
         this.hub.warm();
         await runDue({ ctx: () => this.requestCtx(), after: (ctx) => {
           settle(ctx);
-          this.hub.broadcast(ctx.live.splice(0));
+          this.emit(ctx.live.splice(0));
         } });
       }
     } catch (e) {
@@ -240,6 +240,11 @@ export class TenantDO extends DurableObject<Env> {
   }
 
   // ── Live feed (hibernating WebSockets) ──
+
+  /** Send the live messages of a finished request or job to this object's sockets. */
+  protected emit(messages: Record<string, unknown>[]): void {
+    this.hub.broadcast(messages);
+  }
 
   /** Open the live feed for a request whose origin was checked: 101 with the client's socket, or 403 (what the original's
    *  close-before-accept gives a browser) when its cookies hold no valid session. */

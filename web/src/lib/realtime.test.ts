@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../edition", () => ({ noteResponse: () => {} }));
 const { CLIENT_ID } = await import("./api");
 const { registerEventTypes } = await import("./events");
-const { UPDATE_ROW_KEY, connectRealtime, heardTooLate, ownRowEdits, reconnectDelay, rowEditEvent } = await import("./realtime");
+const { UPDATE_ROW_KEY, connectRealtime, feedPath, heardTooLate, ownRowEdits, reconnectDelay, rowEditEvent } = await import("./realtime");
 
 /** A WebSocket that the test opens, answers and drops by hand. */
 class FakeSocket {
@@ -321,5 +321,41 @@ describe("ownRowEdits", () => {
     const hooks = readFileSync("src/lib/hooks.ts", "utf8"); // Vitest runs in `web/`
     expect(hooks).toContain(`const UPDATE_ROW = ["${UPDATE_ROW_KEY}"];`);
     expect(hooks).toMatch(/export function useUpdateRow\(\) \{[\s\S]{0,200}mutationKey: UPDATE_ROW,/);
+  });
+});
+
+describe("the socket of a workspace whose data is kept apart", () => {
+  const me = (feeds?: string[]) => ({ workspaces: [{ id: "w1" }, { id: "w2" }], ...(feeds ? { feeds } : {}) }) as never;
+
+  it("is for the shown workspace only when /me names it in feeds", () => {
+    expect(feedPath(me(), "w2")).toBeNull();
+    expect(feedPath(undefined, "w2")).toBeNull();
+    expect(feedPath(me(["w2"]), "w1")).toBeNull();
+    expect(feedPath(me(["w2"]), "w2")).toBe(`/api/ws?w=w2&client=${CLIENT_ID}`);
+    // Without a stored workspace, or with one that is gone, the page shows the first of the list.
+    expect(feedPath(me(["w1"]), null)).toBe(`/api/ws?w=w1&client=${CLIENT_ID}`);
+    expect(feedPath(me(["w1"]), "gone")).toBe(`/api/ws?w=w1&client=${CLIENT_ID}`);
+  });
+
+  it("opens next to the main socket, follows the workspace and gets the subscription", async () => {
+    const qc = new QueryClient();
+    localStorage.setItem("plugboard:workspace", "w2");
+    qc.setQueryData(["me"], { workspaces: [{ id: "w1" }, { id: "w2" }], feeds: ["w2"] });
+    FakeSocket.all = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const stop = connectRealtime(qc);
+    expect(FakeSocket.all.map((s) => s.url.replace(/^.*\/api/, "/api"))).toEqual([`/api/ws?client=${CLIENT_ID}`, `/api/ws?w=w2&client=${CLIENT_ID}`]);
+    FakeSocket.all[1].open();
+    expect(FakeSocket.all[1].sent).toEqual([JSON.stringify({ subscribe: [] })]);
+    // The page changes to a workspace that the main socket carries: the second socket closes.
+    localStorage.setItem("plugboard:workspace", "w1");
+    qc.setQueryData(["me"], { workspaces: [{ id: "w1" }, { id: "w2" }], feeds: ["w2"] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(FakeSocket.all[1].closed).toBe(true);
+    expect(FakeSocket.all.length).toBe(2);
+    stop();
+    localStorage.removeItem("plugboard:workspace");
+    vi.unstubAllGlobals();
   });
 });

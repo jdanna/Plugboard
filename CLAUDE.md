@@ -150,7 +150,12 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
   only for a `drive.file` connection.
 - `edition.oauthApps` is a hook for a server that supplies the OAuth app. A self-hosted server leaves it empty.
 - `edition.identity` is a hook for a server that passes a checked request from one object to another. A self-hosted
-  server leaves it empty, and `authenticate` then checks the cookie or the API key as before.
+  server leaves it empty, and `authenticate` then checks the cookie or the API key as before. The hooks `liveKeep`,
+  `liveUser` (the live feed's socket), `usageElsewhere` (the limits) and `sharedBucket` (several databases under one
+  prefix of the files store) are for the same kind of server and are also empty here.
+- The web app sends the shown workspace in the header `X-Plugboard-Workspace`. It is a hint for a server that keeps
+  each workspace's data apart. It gives no access, and this server ignores it. `/me` can name workspaces with a live
+  socket of their own in `feeds`; this server names none.
 - Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
 - Do not put secrets in the repository. `.env` is git-ignored.
 

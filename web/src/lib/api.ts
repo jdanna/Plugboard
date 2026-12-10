@@ -1,4 +1,5 @@
 import { noteResponse } from "../edition";
+import { storedWorkspaceId } from "./storage";
 import { noteMaintenance, restoreToken } from "./maintenance";
 
 export class ApiError extends Error {
@@ -19,6 +20,8 @@ export class ApiError extends Error {
  *  it (`X-Client-Id`), and so does the live feed's socket (realtime.ts). The server returns the id on the live messages
  *  that this tab's own requests caused, so the tab does not fetch again what it already holds. It gives no access.
  *  `crypto.randomUUID` is not available on a page without HTTPS (a self-hosted server on a local network). */
+/** The header that names the workspace this browser shows (a hint for the server, see `request`). */
+export const WORKSPACE_HEADER = "X-Plugboard-Workspace";
 export const CLIENT_ID = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 const CLIENT_HEADER = "X-Client-Id";
 
@@ -53,6 +56,10 @@ export async function publicPicture(path: string): Promise<string> {
 /** `signal`: aborting it closes the request, so the server stops working on it (a row query checks between chunks of rows). */
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const init: RequestInit = { method, credentials: "same-origin", headers: { [CLIENT_HEADER]: CLIENT_ID }, signal };
+  // The workspace that this browser shows. It is a hint only: a server that keeps each workspace's data apart looks
+  // there first. It gives no access, and a server with one database ignores it.
+  const shown = publicLink ? null : storedWorkspaceId();
+  if (shown && /^[0-9a-f-]{36}$/i.test(shown)) (init.headers as Record<string, string>)[WORKSPACE_HEADER] = shown;
   if (publicLink) {
     if (path.startsWith("/api/") || (method !== "GET" && !(method === "POST" && PUBLIC_POSTS.test(path)))) {
       throw new ApiError(403, "Not available on a public page");

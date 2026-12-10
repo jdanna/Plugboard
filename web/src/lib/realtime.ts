@@ -3,7 +3,8 @@ import { CLIENT_ID, api } from "./api";
 import { isComputed, linksBoards } from "../fields/types";
 import { eventType, eventTypesKnown } from "./events";
 import { ensureMeta, insertRow, keepPending, mergeServerRow, pendingEdits, refetchBoardLists, refetchOrderedLists, removeRow, subitemsOf } from "./hooks";
-import type { Board, EventTypeMeta, NotebookRefs, Row, RowsPage } from "./types";
+import { storedWorkspaceId } from "./storage";
+import type { Board, EventTypeMeta, Me, NotebookRefs, Row, RowsPage } from "./types";
 
 /** `to`: sent to this user only (their notifications changed), with no workspace, board or row.
  *  `o`: the client id of the tab whose request caused the message. The server sends it only to that tab, so a message
@@ -170,33 +171,59 @@ const embeds = (b: string) => (q: Query) => {
   return !!d && (d.subitems_board?.id === b || d.linked_boards?.some((l) => l.id === b));
 };
 
+/** One socket of the live feed and what belongs to it. `at`: the path it connects to, or null for none. */
+interface Link {
+  sock: WebSocket | null;
+  at: string | null;
+  retry: number;
+  /** A later open is a reconnect. */
+  opened: boolean;
+  /** The board ids last sent as the subscription. */
+  sent: string[] | null;
+  ping?: number;
+  pong?: number;
+  reconnect?: number;
+}
+
+/** The path of the shown workspace's own socket, or null when the main socket carries its events. The shown workspace
+ *  is the stored one, or the first of the list (as layout/AppShell.tsx chooses it). `feeds` of /me names the workspaces
+ *  that have a socket of their own; a server that keeps everything in one database gives none. */
+export function feedPath(me: Me | undefined, stored: string | null): string | null {
+  const feeds = (me as { feeds?: string[] } | undefined)?.feeds;
+  if (!feeds?.length) return null;
+  const list = me?.workspaces ?? [];
+  const shown = (list.find((w) => w.id === stored) ?? list[0])?.id;
+  return shown && feeds.includes(shown) ? `/api/ws?w=${shown}&client=${CLIENT_ID}` : null;
+}
+
 /** Live updates: the API relays Postgres NOTIFY messages over a WebSocket. We batch
  *  incoming events and invalidate the affected React Query caches. */
 export function connectRealtime(qc: QueryClient): () => void {
-  let ws: WebSocket | null = null;
   let closed = false;
-  let retry = 0;
-  let opened = false; // a later open is a reconnect
   let timer: number | undefined;
-  let ping: number | undefined;
   let subTimer: number | undefined;
-  let sent: string[] | null = null;
+  // The main socket, for everything this server sends. `feed`: the socket of the shown workspace, when the server keeps
+  // that workspace's data apart and names it in `feeds` of /me (the hosted service). A self-hosted server names none.
+  const main: Link = { sock: null, at: `/api/ws?client=${CLIENT_ID}`, retry: 0, opened: false, sent: null };
+  const feed: Link = { sock: null, at: null, retry: 0, opened: false, sent: null };
+  const links = [main, feed];
   const pending = new Map<string, Msg>();
   let deadline: number | undefined; // when the batch being gathered flushes at the latest
   const ownEdits = ownRowEdits(qc);
 
-  const sendSubscription = () => {
-    if (ws?.readyState !== 1) return;
+  const subscribeOn = (l: Link) => {
+    if (l.sock?.readyState !== 1) return;
     const boards = shownBoards(qc);
-    if (sent && boards.join() === sent.join()) return;
-    ws.send(JSON.stringify({ subscribe: boards }));
-    sent = boards;
+    if (l.sent && boards.join() === l.sent.join()) return;
+    l.sock.send(JSON.stringify({ subscribe: boards }));
+    l.sent = boards;
   };
+  const sendSubscription = () => links.forEach(subscribeOn);
   // A newly shown board subscribes at once, so its events aren't missed while it loads; dropping boards can wait.
   const resubscribe = () => {
     window.clearTimeout(subTimer);
     const boards = shownBoards(qc);
-    if (sent && boards.some((b) => !sent!.includes(b))) sendSubscription();
+    if (links.some((l) => l.sent && boards.some((b) => !l.sent!.includes(b)))) sendSubscription();
     else subTimer = window.setTimeout(sendSubscription, 2000);
   };
   // Cache events come in bursts (a page mounting, a flush setting many lists): look at the cache once per burst.
@@ -205,7 +232,7 @@ export function connectRealtime(qc: QueryClient): () => void {
     if (queued || !(e.type === "observerAdded" || e.type === "observerRemoved" || e.type === "removed"
       || (e.type === "updated" && e.action.type === "success"))) return;
     queued = true;
-    queueMicrotask(() => { queued = false; resubscribe(); });
+    queueMicrotask(() => { queued = false; resubscribe(); follow(); });
   });
 
   const refetchLists = (b: string) => refetchBoardLists(qc, b);
@@ -362,35 +389,36 @@ export function connectRealtime(qc: QueryClient): () => void {
     flush();
   };
 
-  let reconnect: number | undefined;
   let catchUp: number | undefined;
-  let pong: number | undefined;
 
-  /** Forget a socket: no more of its events, and its timers stop. */
-  const drop = (sock: WebSocket) => {
-    window.clearInterval(ping);
-    window.clearTimeout(pong);
+  /** Forget a link's socket: no more of its events, and its timers stop. */
+  const drop = (l: Link) => {
+    const sock = l.sock;
+    window.clearInterval(l.ping);
+    window.clearTimeout(l.pong);
+    l.sock = null;
+    if (!sock) return;
     sock.onopen = sock.onmessage = sock.onclose = null;
-    if (ws === sock) ws = null;
     try {
       sock.close();
     } catch {
       /* already closed */
     }
   };
-  const retryLater = () => {
+  const retryLater = (l: Link) => {
     if (closed) return;
-    retry = Math.min(retry + 1, 6);
-    window.clearTimeout(reconnect);
-    reconnect = window.setTimeout(connect, reconnectDelay(retry));
+    l.retry = Math.min(l.retry + 1, 6);
+    window.clearTimeout(l.reconnect);
+    l.reconnect = window.setTimeout(() => connect(l), reconnectDelay(l.retry));
   };
 
-  const connect = () => {
+  const connect = (l: Link) => {
+    if (!l.at) return;
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const sock = new WebSocket(`${proto}://${location.host}/api/ws?client=${CLIENT_ID}`);
-    ws = sock;
+    const sock = new WebSocket(`${proto}://${location.host}${l.at}`);
+    l.sock = sock;
     sock.onopen = () => {
-      if (opened) {
+      if (l.opened) {
         // Back after a drop (sleep, a deploy, a network change): whatever happened meanwhile wasn't heard, so everything
         // shown refetches, /meta included (the server may have been updated). Boards and rows rely on this: they don't
         // refetch on tab focus (lib/hooks.ts). A random delay spreads the tabs' refetches.
@@ -400,24 +428,24 @@ export function connectRealtime(qc: QueryClient): () => void {
         // The first open: what the page fetched before it may have missed edits made in between.
         for (const q of heardTooLate(qc, Date.now())) void qc.invalidateQueries({ queryKey: q.queryKey, exact: true });
       }
-      opened = true;
-      retry = 0;
-      sent = null;
-      sendSubscription();
-      window.clearInterval(ping);
-      ping = window.setInterval(() => {
+      l.opened = true;
+      l.retry = 0;
+      l.sent = null;
+      subscribeOn(l);
+      window.clearInterval(l.ping);
+      l.ping = window.setInterval(() => {
         if (sock.readyState !== 1) return;
         sock.send("ping");
-        window.clearTimeout(pong);
-        pong = window.setTimeout(() => {
-          drop(sock);
-          retryLater();
+        window.clearTimeout(l.pong);
+        l.pong = window.setTimeout(() => {
+          drop(l);
+          retryLater(l);
         }, PONG_MS);
       }, PING_MS);
     };
     sock.onmessage = (e) => {
       // Any message shows the connection is alive.
-      window.clearTimeout(pong);
+      window.clearTimeout(l.pong);
       if (e.data === "pong") return;
       try {
         const m = JSON.parse(e.data) as Msg;
@@ -435,19 +463,38 @@ export function connectRealtime(qc: QueryClient): () => void {
       }
     };
     sock.onclose = () => {
-      drop(sock);
-      retryLater();
+      drop(l);
+      retryLater(l);
     };
   };
-  connect();
+
+  /** Keep the second socket on the workspace that the page shows. Called after each burst of cache events: a change of
+   *  workspace and a new /me both cause one. */
+  function follow() {
+    if (closed) return;
+    const want = feedPath(qc.getQueryData<Me>(["me"]), storedWorkspaceId());
+    if (want === feed.at) return;
+    drop(feed);
+    window.clearTimeout(feed.reconnect);
+    feed.at = want;
+    feed.retry = 0;
+    feed.opened = false;
+    feed.sent = null;
+    connect(feed);
+  }
+
+  connect(main);
+  follow();
   return () => {
     closed = true;
     unwatch();
     ownEdits.stop();
     window.clearTimeout(subTimer);
-    window.clearTimeout(reconnect);
     window.clearTimeout(catchUp);
     window.clearTimeout(timer);
-    if (ws) drop(ws);
+    for (const l of links) {
+      window.clearTimeout(l.reconnect);
+      drop(l);
+    }
   };
 }

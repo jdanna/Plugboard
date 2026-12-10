@@ -9,6 +9,8 @@ import type { HonoEnv } from "./api/app";
 import type { Auth } from "./api/deps";
 import type { SnapshotSource } from "./backups/sources";
 import type { Ctx } from "./ctx";
+import type { Db } from "./db/sql";
+import type { User } from "./models";
 import type { PublicApp } from "./services/entitlements";
 
 /** The server's own OAuth apps, whose client secrets stay outside this customer's data (the hosted platform's apps).
@@ -36,6 +38,17 @@ export interface Edition {
    *  session cookie or the API key itself (src/api/deps.ts `authenticate`). It throws for a request that it must
    *  refuse. */
   identity?: (ctx: Ctx, req: Request) => Auth | undefined;
+  /** The live feed of an object that holds no sessions (a hosted workspace's cell). `liveKeep`: what a new socket keeps
+   *  in place of the session cookies. `liveUser`: the account of what a socket kept, or null when it is no longer
+   *  valid. Both give undefined in an object that checks the session cookie itself. */
+  liveKeep?: (ctx: Ctx, req: Request) => Record<string, string> | undefined;
+  liveUser?: (ctx: Ctx, kept: Record<string, string>) => User | null | undefined;
+  /** What the customer's other objects use, for the limits of files and automation runs (the hosted service, when a
+   *  customer has one object per workspace). Undefined: this object holds everything. */
+  usageElsewhere?: (db: Db) => { storage_bytes: number; automation_runs: number } | undefined;
+  /** True when other databases write under this customer's prefix of the files bucket (the hosted service, when a
+   *  customer has one object per workspace). A pass that deletes what "no row names" must then keep to its own. */
+  sharedBucket?: (db: Db) => boolean;
   /** Extra fields of GET /me (the hosted subscription state). */
   meExtras?: (ctx: Ctx, userId: string) => Record<string, unknown>;
   /** An automation run was refused because this month's allowance is used up (the hosted owners' email). */

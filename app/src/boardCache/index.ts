@@ -19,6 +19,7 @@
  *  On for every server, unless the platform turned it off for one customer (`Entitlements.flags.board_cache` = false). */
 import type { Ctx } from "../ctx";
 import { type Db, nowIso, uuid } from "../db/sql";
+import { edition } from "../edition";
 import { registerJob, registerPass } from "../jobs";
 import type { Board } from "../models";
 import { enqueue } from "../services/events";
@@ -256,9 +257,14 @@ export async function sweep(ctx: Ctx, now = Date.now()): Promise<number> {
   const old: string[] = [];
   let left = 0;
   let cursor: string | undefined;
+  // Other databases write copies under the same prefix (src/edition.ts `sharedBucket`): then only the copies of this
+  // database's boards are this sweep's. A copy of a board that no database knows stays until the customer is deleted.
+  const prefix = objectPrefix(ctx);
+  const mine = edition.sharedBucket?.(ctx.db) ? new Set(ctx.db.raw<{ id: string }>("SELECT id FROM board").map((b) => b.id)) : null;
   do {
-    const page = await ctx.env.FILES.list({ prefix: objectPrefix(ctx), cursor });
+    const page = await ctx.env.FILES.list({ prefix, cursor });
     for (const o of page.objects) {
+      if (mine && !mine.has(o.key.slice(prefix.length).split("/")[0])) continue;
       if (named.has(o.key)) left++;
       else if (now - o.uploaded.getTime() > SWEEP_AGE_MS) old.push(o.key);
       else left++;
