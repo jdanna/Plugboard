@@ -4,8 +4,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 export const BASE = (process.env.BASE ?? "http://localhost:8797").replace(/\/+$/, "");
 export const ORIGIN = new URL(BASE).origin;
 export const PASSWORD = process.env.PASSWORD ?? "plugboard-dev";
-/** The seeded accounts (TenantDO.devSeed). The first one is the owner of the first workspace. */
-export const USERS = ["dev@plugboard.local", "alex@plugboard.local", "sam@plugboard.local", "priya@plugboard.local"];
+/** The accounts: the seeded ones (TenantDO.devSeed), or `USERS` (comma-separated, for a hosted test customer). The first
+ *  one is the owner of the first workspace. One account is enough: the scenarios share the accounts they have. */
+export const USERS = process.env.USERS ? process.env.USERS.split(",").map((u) => u.trim()).filter(Boolean)
+  : ["dev@plugboard.local", "alex@plugboard.local", "sam@plugboard.local", "priya@plugboard.local"];
 
 /** Generated files of one target: `state/<host>_<port>/` (git-ignored). */
 const STATE = new URL(`./state/${new URL(BASE).host.replace(/[^a-zA-Z0-9.-]/g, "_")}/`, import.meta.url);
