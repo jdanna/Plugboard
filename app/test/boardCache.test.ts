@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rowQuery, rowsPayload } from "../src/api/routes/rows";
 import {
-  CACHE_HEADER, CLEANUP_JOB, FORMAT, SOURCE_HEADER, SWEEP_KEY, buildBoardCache, cacheOn, currentSeq, dropBoardCache, finishBuild,
+  CACHE_HEADER, CLEANUP_JOB, FORMAT, copyText, SOURCE_HEADER, SWEEP_KEY, buildBoardCache, cacheOn, currentSeq, dropBoardCache, finishBuild,
   forgetAllCopies, limits, prepareBuild, queueBuild, serveWholeBoard, sweep, type Prepared,
 } from "../src/boardCache/index";
 import { mergeAnswer, mergeStream, mergeable } from "../src/boardCache/merge";
@@ -81,7 +81,7 @@ async function load(b: Board, refuse = false): Promise<{ source: "cache" | "rows
   if (a.kind === "rows") return { source: "rows", rows: a.rows, total: a.rows.length };
   const obj = await files.get(a.key);
   if (!obj) return load(b, true);
-  const text = await new Response(mergeStream(obj.body, { skip: a.skip, rows: a.rows, limit: 10_000, offset: 0 })).text();
+  const text = await new Response(mergeStream(obj.body, { skip: a.skip, rows: a.rows, total: a.total, limit: 10_000, offset: 0 })).text();
   const out = JSON.parse(text) as { rows: Record<string, unknown>[]; total: number; limit: number; offset: number };
   expect(out.limit).toBe(10_000);
   expect(out.offset).toBe(0);
@@ -329,7 +329,7 @@ describe("the builder", () => {
     db.update("row", { data: { [w.f.name]: "During the build" } }, "id = ?", w.rows[0]);
     db.insert("row_comment", { id: uid(), row_id: w.rows[1], body: "c", created_at: T0, updated_at: T0 });
     const key = `t/t/board-cache/${w.main.id}/one.ndjson`;
-    await files.put(key, p.lines.join("\n"), { customMetadata: { format: FORMAT } });
+    await files.put(key, copyText(p.lines), { customMetadata: { format: FORMAT } });
     expect(finishBuild(ctx, p, key)).toBe(true);
     expect(changes(w.main.id)).toEqual([w.rows[0], w.rows[1]].sort());
     expect(await check(w.main)).toBe("cache");
@@ -391,29 +391,59 @@ describe("the builder", () => {
 describe("the Worker merge", () => {
   const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
   const line = (n: number) => JSON.stringify({ id: id(n), title: `row ${n}`, values: { a: "x\ny" } });
-  async function merged(text: string, skip: number[], rows: unknown[], chunk = 7): Promise<{ rows: { id: string }[]; total: number }> {
+  /** The merge of `text` (a copy's content) through a stream of `chunk`-byte pieces: a plain stream, or a byte stream
+   *  (`bytes`, which the merge reads with BYOB reads, as in Workers). `total`: the TenantDO's count. */
+  async function merged(text: string, skip: number[], rows: unknown[], chunk = 7, opts: { bytes?: boolean; total?: number } = {}):
+    Promise<{ rows: { id: string }[]; total: number }> {
     const bytes = new TextEncoder().encode(text);
-    const stream = new ReadableStream<Uint8Array>({
-      start(c) {
-        for (let i = 0; i < bytes.length; i += chunk) c.enqueue(bytes.subarray(i, i + chunk));
-        c.close();
-      },
-    });
-    return JSON.parse(await new Response(mergeStream(stream, { skip: skip.map(id), rows, limit: 10_000, offset: 0 })).text());
+    const stream = opts.bytes
+      ? new ReadableStream({
+        type: "bytes",
+        start(c) {
+          for (let i = 0; i < bytes.length; i += chunk) c.enqueue(bytes.slice(i, i + chunk));
+          c.close();
+        },
+      }) as ReadableStream<Uint8Array>
+      : new ReadableStream<Uint8Array>({
+        start(c) {
+          for (let i = 0; i < bytes.length; i += chunk) c.enqueue(bytes.subarray(i, i + chunk));
+          c.close();
+        },
+      });
+    return JSON.parse(await new Response(mergeStream(stream, { skip: skip.map(id), rows, total: opts.total, limit: 10_000, offset: 0 })).text());
   }
+  const copy = (ns: number[]) => copyText(ns.map(line));
 
-  it("drops skipped lines, adds the rows, and counts them, for any chunk size", async () => {
-    const text = [1, 2, 3, 4].map(line).join("\n") + "\n";
-    for (const chunk of [1, 3, 7, 64, 10_000]) {
-      const out = await merged(text, [2, 9], [{ id: id(2), title: "new" }, { id: id(9) }], chunk);
-      expect(out.rows.map((r) => r.id)).toEqual([id(1), id(3), id(4), id(2), id(9)]);
-      expect(out.total).toBe(5);
-      expect((out.rows[0] as unknown as { values: { a: string } }).values.a).toBe("x\ny");
+  it("drops skipped lines, adds the rows, and counts them, for any piece size and either kind of stream", async () => {
+    for (const bytes of [false, true]) {
+      for (const chunk of [1, 3, 7, 64, 10_000]) {
+        const out = await merged(copy([1, 2, 3, 4]), [2, 9], [{ id: id(2), title: "new" }, { id: id(9) }], chunk, { bytes });
+        expect(out.rows.map((r) => r.id)).toEqual([id(1), id(3), id(4), id(2), id(9)]);
+        expect(out.total).toBe(5);
+        expect((out.rows[0] as unknown as { values: { a: string } }).values.a).toBe("x\ny");
+      }
     }
   });
 
-  it("reads a last line without a newline, an empty copy, and Unicode cut between chunks", async () => {
-    expect((await merged([1, 2].map(line).join("\n"), [], [])).total).toBe(2);
+  it("drops the comma of the first kept line when the first lines are skipped, and the last line", async () => {
+    for (const chunk of [1, 5, 10_000]) {
+      expect((await merged(copy([1, 2, 3]), [1], [], chunk)).rows.map((r) => r.id)).toEqual([id(2), id(3)]);
+      expect((await merged(copy([1, 2, 3]), [1, 2], [], chunk)).rows.map((r) => r.id)).toEqual([id(3)]);
+      expect((await merged(copy([1, 2, 3]), [3], [], chunk)).rows.map((r) => r.id)).toEqual([id(1), id(2)]);
+      expect(await merged(copy([1, 2]), [1, 2], [{ id: id(5) }], chunk)).toMatchObject({ rows: [{ id: id(5) }], total: 1 });
+      expect(await merged(copy([1, 2]), [1, 2], [], chunk)).toMatchObject({ rows: [], total: 0 });
+    }
+  });
+
+  it("streams the copy unchanged when nothing changed and the total is known", async () => {
+    for (const bytes of [false, true]) {
+      const out = await merged(copy([1, 2, 3]), [], [], 4, { bytes, total: 3 });
+      expect(out).toEqual({ rows: [1, 2, 3].map((n) => JSON.parse(line(n))), total: 3, limit: 10_000, offset: 0 });
+    }
+  });
+
+  it("reads a last line without a newline, an empty copy, and Unicode cut between pieces", async () => {
+    expect((await merged([1, 2].map(line).join("\n,"), [], [])).total).toBe(2);
     expect(await merged("", [], [])).toEqual({ rows: [], total: 0, limit: 10_000, offset: 0 });
     expect(await merged("", [], [{ id: id(1) }])).toMatchObject({ total: 1 });
     const uni = JSON.stringify({ id: id(1), title: "Ünïcode café 😀" });
@@ -436,7 +466,7 @@ describe("the Worker merge", () => {
 
   it("merges a TenantDO answer, refuses a key of another tenant, and retries without the copy when it is gone", async () => {
     const key = "t/t/board-cache/b/1.ndjson";
-    await files.put(key, [1, 2].map(line).join("\n") + "\n", { customMetadata: { format: FORMAT } });
+    await files.put(key, copyText([1, 2].map(line)), { customMetadata: { format: FORMAT } });
     const answer = (k: string) => new Response(JSON.stringify({ skip: [id(1)], rows: [{ id: id(3) }], limit: 10_000, offset: 0 }),
       { headers: { [CACHE_HEADER]: k, "content-type": "application/json", "cache-control": "no-store", "content-length": "99" } });
     let retries = 0;
@@ -457,7 +487,7 @@ describe("the Worker merge", () => {
     expect(up.status).toBe(500);
     expect(retries).toBe(0);
     expect(await (await mergeAnswer(answer("t/t/board-cache/b/gone.ndjson"), bucket, "t/t/board-cache/", retry)).json()).toEqual({ rows: [], total: 0 });
-    await files.put("t/t/board-cache/b/v2.ndjson", "", { customMetadata: { format: "2" } });
+    await files.put("t/t/board-cache/b/v2.ndjson", "", { customMetadata: { format: "1" } });
     await mergeAnswer(answer("t/t/board-cache/b/v2.ndjson"), bucket, "t/t/board-cache/", retry);
     expect(retries).toBe(2);
   });
@@ -561,7 +591,7 @@ describe("equivalence under random writes", () => {
         const p = racing;
         racing = null;
         const key = `t/t/board-cache/${w.main.id}/race-${i}.ndjson`;
-        await files.put(key, p.lines.join("\n") + "\n", { customMetadata: { format: FORMAT } });
+        await files.put(key, copyText(p.lines), { customMetadata: { format: FORMAT } });
         finishBuild(ctx, p, key);
       }
       if (r() < 0.7) {

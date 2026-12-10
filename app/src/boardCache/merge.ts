@@ -6,10 +6,11 @@
  *  and reads only a key under the tenant's own `board-cache/` prefix. */
 import { CACHE_HEADER, FORMAT, SOURCE_HEADER } from "./index";
 
-/** The TenantDO's answer when it names a copy. */
+/** The TenantDO's answer when it names a copy. `total`: the rows of the merged answer (absent from an older TenantDO). */
 export interface Delta {
   skip: string[];
   rows: unknown[];
+  total?: number;
   limit: number;
   offset: number;
 }
@@ -25,9 +26,13 @@ export function mergeable(method: string, pathname: string): boolean {
 
 const PREFIX = new TextEncoder().encode('{"id":"');
 const NEWLINE = 0x0a, QUOTE = 0x22, COMMA = 0x2c;
+/** The size of the pieces the merge reads the copy in. Each piece costs a little JavaScript, so fewer is cheaper. */
+const PIECE = 1 << 20;
 
-/** The id of the line `bytes[from, to)`: each line starts with `{"id":"<id>"`. Ids are ASCII (UUIDs). */
+/** The id of the line `bytes[from, to)`: each line starts with `{"id":"<id>"`, after the comma of every line but the
+ *  first (copyText). Ids are ASCII (UUIDs). */
 function lineId(bytes: Uint8Array, from: number, to: number): string {
+  if (bytes[from] === COMMA) from++;
   if (to - from < PREFIX.length) throw new Error("board cache: a line without an id");
   for (let i = 0; i < PREFIX.length; i++) if (bytes[from + i] !== PREFIX[i]) throw new Error("board cache: a line without an id");
   const start = from + PREFIX.length;
@@ -37,25 +42,85 @@ function lineId(bytes: Uint8Array, from: number, to: number): string {
   return String.fromCharCode(...bytes.subarray(start, end));
 }
 
+/** A reader of the copy in pieces of about PIECE bytes: the runtime's `readAtLeast` (Workers, workerd) or a BYOB read
+ *  where the stream has them, else small reads joined together. */
+function pieces(copy: ReadableStream<Uint8Array>): { next(): Promise<Uint8Array | null>; cancel(reason?: unknown): Promise<void> } {
+  let byob: (ReadableStreamBYOBReader & { readAtLeast?: (min: number, view: Uint8Array) => Promise<ReadableStreamReadResult<Uint8Array>> }) | null = null;
+  try {
+    byob = copy.getReader({ mode: "byob" });
+  } catch {
+    byob = null;
+  }
+  if (byob) {
+    const r = byob;
+    return {
+      async next() {
+        if (r.readAtLeast) {
+          const { value, done } = await r.readAtLeast(PIECE, new Uint8Array(PIECE));
+          return value && value.length ? value : done ? null : new Uint8Array(0);
+        }
+        const { value, done } = await r.read(new Uint8Array(PIECE));
+        return value && value.length ? value : done ? null : new Uint8Array(0);
+      },
+      cancel: (reason) => r.cancel(reason),
+    };
+  }
+  const r = copy.getReader();
+  return {
+    async next() {
+      const parts: Uint8Array[] = [];
+      let size = 0;
+      while (size < PIECE) {
+        const { value, done } = await r.read();
+        if (done) break;
+        parts.push(value);
+        size += value.length;
+      }
+      if (!parts.length) return null;
+      if (parts.length === 1) return parts[0];
+      const out = new Uint8Array(size);
+      let at = 0;
+      for (const p of parts) {
+        out.set(p, at);
+        at += p.length;
+      }
+      return out;
+    },
+    cancel: (reason) => r.cancel(reason),
+  };
+}
+
 /** The merged answer as a stream of bytes: the lines of `copy` whose ids are not in `delta.skip`, then `delta.rows`.
- *  It works on the bytes: a line is copied as it is, with a comma in place of its newline. Text decoding and encoding of
- *  the whole copy would cost more CPU than the rest (a self-hosted server runs this on the TenantDO's thread). */
+ *  The copy is a JSON array's content already (copyText: a comma before every line but the first), so kept lines pass on
+ *  as they are.
+ *  - Nothing to skip and a known total: the runtime streams the copy itself (`pipeTo`); no JavaScript touches its bytes.
+ *  - Else the copy is read in large pieces, and each run of kept lines goes out as one slice of a piece. Only the first
+ *    kept line can need a change: the comma in front of it goes. */
 export function mergeStream(copy: ReadableStream<Uint8Array>, delta: Delta): ReadableStream<Uint8Array> {
-  const skip = new Set(delta.skip);
   const enc = new TextEncoder();
-  const reader = copy.getReader();
-  /** The start of a line that the last chunk did not end. */
+  const rowsText = delta.rows.map((r) => JSON.stringify(r)).join(",");
+  const end = (total: number, after: boolean) =>
+    enc.encode(`${rowsText ? (after ? "," : "") + rowsText : ""}],"total":${total},"limit":${delta.limit},"offset":${delta.offset}}`);
+  if (!delta.skip.length && !delta.rows.length && delta.total !== undefined) return piped(copy, enc.encode('{"rows":['), end(delta.total, false));
+
+  const skip = new Set(delta.skip);
+  const reader = pieces(copy);
+  /** The start of a line that the last piece did not end. */
   let rest: Uint8Array = new Uint8Array(0);
   let count = 0;
   let started = false;
   let done = false;
 
-  /** The whole lines of `bytes`, without the skipped ones, as one array; the part after the last newline goes to
-   *  `rest`. `last`: the end of the copy, where a line needs no newline. */
-  const lines = (bytes: Uint8Array, last: boolean): Uint8Array | null => {
-    const out = new Uint8Array(bytes.length + 1);
-    let n = 0;
+  /** The runs of kept lines of `bytes` (whole lines only; the part after the last newline goes to `rest`). `last`: the
+   *  end of the copy, where a line needs no newline. */
+  const runs = (bytes: Uint8Array, last: boolean): Uint8Array[] => {
+    const out: Uint8Array[] = [];
+    let run = -1;
     let from = 0;
+    const close = (to: number) => {
+      if (run >= 0 && to > run) out.push(bytes.subarray(run, to));
+      run = -1;
+    };
     for (;;) {
       let to = bytes.indexOf(NEWLINE, from);
       if (to < 0) {
@@ -63,17 +128,22 @@ export function mergeStream(copy: ReadableStream<Uint8Array>, delta: Delta): Rea
         to = bytes.length;
       }
       if (to > from) {
-        if (!skip.has(lineId(bytes, from, to))) {
-          if (count++) out[n++] = COMMA;
-          out.set(bytes.subarray(from, to), n);
-          n += to - from;
+        if (skip.has(lineId(bytes, from, to))) close(from);
+        else {
+          if (run < 0) {
+            run = from;
+            // The first kept line of the answer must not keep the comma that a skipped first line needed.
+            if (count === 0 && bytes[from] === COMMA) run++;
+          }
+          count++;
         }
       }
-      from = to + 1;
+      from = Math.min(to + 1, bytes.length);
       if (from >= bytes.length) break;
     }
+    close(from);
     rest = from < bytes.length ? bytes.slice(from) : new Uint8Array(0);
-    return n ? out.subarray(0, n) : null;
+    return out;
   };
 
   return new ReadableStream<Uint8Array>({
@@ -87,24 +157,22 @@ export function mergeStream(copy: ReadableStream<Uint8Array>, delta: Delta): Rea
         // A pull must enqueue something (or close): else the stream does not pull again and the reader waits for ever.
         let sent = false;
         while (!done && !sent) {
-          const { value, done: end } = await reader.read();
-          if (end) {
-            const tail = rest.length ? lines(rest, true) : null;
-            if (tail) controller.enqueue(tail);
-            const more = delta.rows.map((r) => (count++ ? "," : "") + JSON.stringify(r)).join("");
-            controller.enqueue(enc.encode(`${more}],"total":${count},"limit":${delta.limit},"offset":${delta.offset}}`));
+          const piece = await reader.next();
+          if (!piece) {
+            for (const r of rest.length ? runs(rest, true) : []) controller.enqueue(r);
+            controller.enqueue(end(delta.total ?? count + delta.rows.length, count > 0));
             done = true;
             break;
           }
-          let bytes = value;
+          if (!piece.length) continue;
+          let bytes = piece;
           if (rest.length) {
-            bytes = new Uint8Array(rest.length + value.length);
+            bytes = new Uint8Array(rest.length + piece.length);
             bytes.set(rest);
-            bytes.set(value, rest.length);
+            bytes.set(piece, rest.length);
           }
-          const out = lines(bytes, false);
-          if (out) {
-            controller.enqueue(out);
+          for (const r of runs(bytes, false)) {
+            controller.enqueue(r);
             sent = true;
           }
         }
@@ -119,6 +187,27 @@ export function mergeStream(copy: ReadableStream<Uint8Array>, delta: Delta): Rea
       await reader.cancel(reason).catch(() => undefined);
     },
   });
+}
+
+/** `head`, the whole of `body`, then `tail`, streamed by the runtime: in Workers both ends are the runtime's own streams,
+ *  so `pipeTo` moves the bytes without JavaScript. */
+function piped(body: ReadableStream<Uint8Array>, head: Uint8Array, tail: Uint8Array): ReadableStream<Uint8Array> {
+  const Identity = (globalThis as { IdentityTransformStream?: typeof TransformStream }).IdentityTransformStream ?? TransformStream;
+  const { readable, writable } = new Identity() as TransformStream<Uint8Array, Uint8Array>;
+  void (async () => {
+    try {
+      let w = writable.getWriter();
+      await w.write(head);
+      w.releaseLock();
+      await body.pipeTo(writable, { preventClose: true });
+      w = writable.getWriter();
+      await w.write(tail);
+      await w.close();
+    } catch (e) {
+      await writable.abort(e).catch(() => undefined);
+    }
+  })();
+  return readable;
 }
 
 /** The merged answer for a TenantDO answer `res` with CACHE_HEADER, or the answer of `retry` (the TenantDO again, told

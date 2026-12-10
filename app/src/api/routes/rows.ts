@@ -333,7 +333,7 @@ function queryAnswer(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: A
   if (gate === null && isWholeBoardQuery(q)) {
     if (cache) {
       const a = serveWholeBoard(ctx, board, { refuse: cache.refuse });
-      if (a?.kind === "cached") return { payload: { skip: a.skip, rows: a.rows, limit: MAX_ROWS_PAGE, offset: 0 }, key: a.key };
+      if (a?.kind === "cached") return { payload: { skip: a.skip, rows: a.rows, total: a.total, limit: MAX_ROWS_PAGE, offset: 0 }, key: a.key };
       if (a && a.rows.length <= MAX_ROWS_PAGE) return { payload: { rows: a.rows, total: a.rows.length, limit: MAX_ROWS_PAGE, offset: 0 } };
     } else {
       const whole = wholeBoardRows(ctx, board);

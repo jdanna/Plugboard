@@ -1,7 +1,8 @@
 /** The board cache: a copy of a big board's rows in the files bucket (R2, or S3 on a self-hosted server), so that a
  *  whole-board load costs the TenantDO only the rows that changed since the copy.
  *
- *  - A copy is one object: one JSON line per live row (boardCache/lines.ts), in board order. Its key is new for each
+ *  - A copy is one object: one JSON line per live row (boardCache/lines.ts), in board order, each but the first with a
+ *    comma in front (`copyText`). Its key is new for each
  *    build (`board-cache/<board id>/<uuid>.ndjson`), so an object never changes.
  *  - `board_cache` names a board's copy. Triggers (migration 9) log in `board_change` each row of such a board whose
  *    answer can change: its own columns, its kept values, its comment count, its subitem count.
@@ -31,7 +32,13 @@ export const CACHE_HEADER = "x-tsaas-board-cache";
 /** The header of the app Worker's merged answer (for the load test and for debugging). Its value is `cache`. */
 export const SOURCE_HEADER = "x-plugboard-rows";
 /** The format of a copy, in its `customMetadata.format`. */
-export const FORMAT = "1";
+export const FORMAT = "2";
+
+/** The content of a copy: one JSON line per row, with a comma in front of every line but the first, so that any run of
+ *  lines is a JSON array's content as it is (boardCache/merge.ts passes runs on unchanged). Format 1 had no commas. */
+export function copyText(lines: string[]): string {
+  return lines.length ? lines.join("\n,") + "\n" : "";
+}
 
 /** The thresholds. Tests lower them; nothing else changes them.
  *  - `minRows`: a board with fewer live rows gets no copy (the TenantDO builds its answer fast enough);
@@ -125,7 +132,7 @@ export function queueBuild(ctx: Ctx, boardId: string, now = Date.now()): boolean
  *  - null: the board needs every value computed (`rowsPayload`).
  *  `refuse`: the app Worker could not read the copy (it retries with `x-tsaas-no-board-cache`). */
 export type WholeBoardAnswer =
-  | { kind: "cached"; key: string; skip: string[]; rows: Record<string, unknown>[] }
+  | { kind: "cached"; key: string; skip: string[]; rows: Record<string, unknown>[]; total: number }
   | { kind: "rows"; rows: Record<string, unknown>[] };
 
 export function serveWholeBoard(ctx: Ctx, board: Board, opts: { refuse?: boolean } = {}): WholeBoardAnswer | null {
@@ -149,7 +156,9 @@ export function serveWholeBoard(ctx: Ctx, board: Board, opts: { refuse?: boolean
         ? rowsOf(ctx, g, board, cols, selectRows(ctx, board, changed))
         : [];
       if (changed.length > limits.rebuildAt) queueBuild(ctx, board.id);
-      return { kind: "cached", key: row.object_key, skip: changed, rows };
+      // The merged answer's rows: the Worker then needs not count the copy's lines.
+      const total = Number(ctx.db.value('SELECT count(*) FROM "row" WHERE board_id = ? AND deleted_at IS NULL', board.id) ?? 0);
+      return { kind: "cached", key: row.object_key, skip: changed, rows, total };
     }
   }
   const rows = rowsOf(ctx, g, board, cols, selectRows(ctx, board));
@@ -220,7 +229,7 @@ export async function buildBoardCache(ctx: Ctx, boardId: string): Promise<boolea
   const p = prepareBuild(ctx, boardId);
   if (!p) return false;
   const key = r2Key(ctx, `board-cache/${boardId}/${uuid()}.ndjson`);
-  await ctx.env.FILES.put(key, p.lines.join("\n") + "\n", {
+  await ctx.env.FILES.put(key, copyText(p.lines), {
     httpMetadata: { contentType: "application/x-ndjson" },
     customMetadata: { format: FORMAT, board: boardId, seq: String(p.seq), cv: String(p.computed_version), rows: String(p.lines.length) },
   });
