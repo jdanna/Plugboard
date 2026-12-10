@@ -6,6 +6,7 @@
 import type { BetterAuthPlugin } from "better-auth";
 import type { Hono, MiddlewareHandler } from "hono";
 import type { HonoEnv } from "./api/app";
+import type { Auth } from "./api/deps";
 import type { SnapshotSource } from "./backups/sources";
 import type { Ctx } from "./ctx";
 import type { PublicApp } from "./services/entitlements";
@@ -30,6 +31,11 @@ export interface Edition {
   mount: ((api: Hono<HonoEnv>) => void)[];
   /** Runs around every /api/* request, after the request's Ctx is set (the hosted lifecycle gate and usage counters). */
   gate?: MiddlewareHandler<HonoEnv>;
+  /** Who a request is from, when another object of the same customer has already checked it (the hosted edition: a
+   *  workspace's own object gets the identity from the customer's first object). Undefined: this object checks the
+   *  session cookie or the API key itself (src/api/deps.ts `authenticate`). It throws for a request that it must
+   *  refuse. */
+  identity?: (ctx: Ctx, req: Request) => Auth | undefined;
   /** Extra fields of GET /me (the hosted subscription state). */
   meExtras?: (ctx: Ctx, userId: string) => Record<string, unknown>;
   /** An automation run was refused because this month's allowance is used up (the hosted owners' email). */

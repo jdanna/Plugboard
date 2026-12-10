@@ -56,4 +56,13 @@ export interface TenantInfo {
   origin: string;
 }
 
-export const TENANT_HEADERS = { id: "x-tsaas-tenant", slug: "x-tsaas-slug", status: "x-tsaas-status", origin: "x-tsaas-origin", noBoardCache: "x-tsaas-no-board-cache" } as const;
+/** Headers that only the server sets. The Worker deletes every one of them from a client's request (src/worker.ts).
+ *  The last six are for a customer whose workspaces each have their own TenantDO (the hosted edition): `identity`,
+ *  `entity` and `accountVersion` go from the customer's first object to a workspace's object with a request;
+ *  `notHere`, `membersVersion` and `itemsRead` come back on the answer and never reach a client. A new header of this
+ *  kind must be in this list. */
+export const TENANT_HEADERS = {
+  id: "x-tsaas-tenant", slug: "x-tsaas-slug", status: "x-tsaas-status", origin: "x-tsaas-origin", noBoardCache: "x-tsaas-no-board-cache",
+  identity: "x-tsaas-identity", entity: "x-tsaas-entity", accountVersion: "x-tsaas-account-v",
+  notHere: "x-tsaas-not-here", membersVersion: "x-tsaas-members-v", itemsRead: "x-tsaas-items-read",
+} as const;

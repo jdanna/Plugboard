@@ -6,6 +6,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Context } from "hono";
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
+import { edition } from "../edition";
 import type { User } from "../models";
 import { type Actor, actor as makeActor } from "../services/actor";
 import { Forbidden, HttpError } from "../services/errors";
@@ -148,6 +149,9 @@ export function userFromApiKey(ctx: Ctx, keyHash: string): { user: User; key: { 
 
 /** Authenticate the request with its Ctx; throws 401/403. */
 export function authenticate(ctx: Ctx, req: Request): Auth {
+  // Another object of the customer checked the request already (src/edition.ts `identity`).
+  const given = edition.identity?.(ctx, req);
+  if (given) return given;
   const header = req.headers.get("authorization") ?? "";
   const method = req.method.toUpperCase();
   if (header.toLowerCase().startsWith("bearer ")) {

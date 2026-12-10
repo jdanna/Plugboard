@@ -560,7 +560,33 @@ CREATE TRIGGER tr_board_change_comment_delete AFTER DELETE ON row_comment BEGIN
 END;
 `,
   },
+  {
+    // Version numbers for data that two objects of one customer hold (the hosted edition, src/saas/cells/): the owner
+    // of the data counts its changes, and the object with the copy reads the copy again when the number is new.
+    // - `v:account` counts changes of accounts and settings (user, user_setting, instance_setting).
+    // - `v:members` counts changes of a workspace's own row, its members and their access.
+    // Triggers only: no table and no data change. A trigger adds 1 to a `_meta` row that exists. An object without
+    // the row (every self-hosted server, and every customer with one object) writes nothing.
+    version: 10,
+    name: "copy_versions",
+    sql: versionTriggers("v:account", ["user", "user_setting", "instance_setting"]) +
+      versionTriggers("v:members", ["workspace_member", "member_access"]) +
+      `CREATE TRIGGER tr_version_workspace_update AFTER UPDATE OF name, image, link_previews ON workspace BEGIN
+  ${bump("v:members")}
+END;
+`,
+  },
 ];
+
+function bump(key: string): string {
+  return `UPDATE _meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = '${key}';`;
+}
+
+/** One trigger for each kind of write to each table. Each adds 1 to the `_meta` counter `key`, if that row exists. */
+function versionTriggers(key: string, tables: string[]): string {
+  return tables.flatMap((t) => ["INSERT", "UPDATE", "DELETE"].map((op) =>
+    `CREATE TRIGGER tr_version_${t}_${op.toLowerCase()} AFTER ${op} ON "${t}" BEGIN\n  ${bump(key)}\nEND;\n`)).join("");
+}
 
 /** Columns that hold JSON text, per table: `decode` parses them and `encode` serializes them. */
 export const JSON_COLUMNS: Record<string, readonly string[]> = {

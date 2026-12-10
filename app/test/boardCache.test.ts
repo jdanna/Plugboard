@@ -123,9 +123,10 @@ async function cached(w: World): Promise<void> {
 // ── tests ──
 
 describe("migration", () => {
-  it("is the next version and adds the tables and triggers", () => {
-    const m = MIGRATIONS.find((x) => x.name === "board_cache")!;
-    expect(m.version).toBe(Math.max(...MIGRATIONS.filter((x) => x.name !== "board_cache").map((x) => x.version)) + 1);
+  it("follows the migration before it and adds the tables and triggers", () => {
+    const at = MIGRATIONS.findIndex((x) => x.name === "board_cache");
+    const m = MIGRATIONS[at];
+    expect(m.version).toBe(MIGRATIONS[at - 1].version + 1);
     const names = db.raw<{ name: string }>("SELECT name FROM sqlite_master WHERE name LIKE '%board_c%' ORDER BY name").map((r) => r.name);
     expect(names).toEqual(expect.arrayContaining(["board_cache", "board_change", "tr_board_change_row_insert", "tr_board_change_row_update",
       "tr_board_change_row_delete", "tr_board_change_comment_insert", "tr_board_change_comment_update", "tr_board_change_comment_delete"]));

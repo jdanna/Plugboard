@@ -149,6 +149,8 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
   key: the connection's fields, or `GDRIVE_APP_ID` and `GDRIVE_API_KEY`. The picker route gives the browser a token
   only for a `drive.file` connection.
 - `edition.oauthApps` is a hook for a server that supplies the OAuth app. A self-hosted server leaves it empty.
+- `edition.identity` is a hook for a server that passes a checked request from one object to another. A self-hosted
+  server leaves it empty, and `authenticate` then checks the cookie or the API key as before.
 - Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
 - Do not put secrets in the repository. `.env` is git-ignored.
 
