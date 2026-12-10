@@ -15,8 +15,7 @@
  *  `computed_version` and columns are the copy's, and it has at most limits.maxChanges changed rows.
  *  A new part of a row's answer that reads outside the row must write `board_change`, or keep the board out of here.
  *
- *  On: a server without an entitlements record (self-hosted, `MODE=dev`), and a hosted customer with the flag
- *  `board_cache` (`Entitlements.flags`). */
+ *  On for every server, unless the platform turned it off for one customer (`Entitlements.flags.board_cache` = false). */
 import type { Ctx } from "../ctx";
 import { type Db, nowIso, uuid } from "../db/sql";
 import { registerJob, registerPass } from "../jobs";
@@ -63,10 +62,10 @@ export interface BoardCacheRow {
   queued_at: string | null;
 }
 
-/** Whether this server makes and serves copies. */
+/** Whether this server makes and serves copies: always, unless the platform turned them off for this customer (the
+ *  override `flag.board_cache` = false). */
 export function cacheOn(ctx: Pick<Ctx, "db">): boolean {
-  const e = entitlements(ctx.db);
-  return !e || e.flags?.board_cache === true;
+  return entitlements(ctx.db)?.flags?.board_cache !== false;
 }
 
 export function objectPrefix(ctx: Pick<Ctx, "tenant">): string {

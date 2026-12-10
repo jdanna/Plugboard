@@ -321,10 +321,9 @@ export function isWholeBoardQuery(q: z.infer<typeof RowQuery>): boolean {
 function queryPayload(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: Actor,
   cache?: { refuse: boolean }): { payload: Record<string, unknown>; key?: string } {
   const answer = queryAnswer(ctx, board, q, act, cache);
-  // The items the client gets: an answer from the cached copy holds only the changed rows, and the Worker adds the rest.
-  noteItemsRead(ctx, () => (answer.key
-    ? Number(ctx.db.value('SELECT count(*) FROM "row" WHERE board_id = ? AND deleted_at IS NULL', board.id) ?? 0)
-    : (answer.payload.rows as unknown[]).length));
+  // The items this object built. An answer from the cached copy holds only the changed rows: the Worker adds the rest
+  // from the copy, which costs this thread nothing, so those do not count.
+  noteItemsRead(ctx, (answer.payload.rows as unknown[]).length);
   return answer;
 }
 
@@ -369,7 +368,10 @@ router.get("/boards/:board_id/rows", (c) => {
     throw new Invalid(`Bad filters/sort JSON: ${e instanceof Error ? e.message : e}`);
   }
   if (!parsed.success) throw new Invalid(`Bad filters/sort JSON: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
-  return c.json(queryPayload(ctx, board, parsed.data, act).payload);
+  // A whole board can come from its cached copy, as for `rows/query` (the app Worker merges it).
+  const refuse = c.req.header(TENANT_HEADERS.noBoardCache) !== undefined;
+  const { payload, key } = queryPayload(ctx, board, parsed.data, act, { refuse });
+  return key ? c.json(payload, 200, { [CACHE_HEADER]: key }) : c.json(payload);
 });
 
 /** Filter/sort/search rows (same as GET /rows but with a JSON body). */

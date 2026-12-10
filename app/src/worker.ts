@@ -131,8 +131,8 @@ export function makeWorker(router: Router): ExportedHandler<Env> {
       let res: Response;
       if (mergeable(request.method, url.pathname)) {
         // A whole-board load can come back as a cached copy's key and the changed rows (src/boardCache/). The body is
-        // small and read first, so that the request can go again without the copy.
-        const sent = await request.arrayBuffer();
+        // small and read first, so that the request can go again without the copy. A GET has none.
+        const sent = request.method === "GET" ? undefined : await request.arrayBuffer();
         const send = (h: Headers) => stub.fetch(new Request(url, { method: request.method, headers: h, body: sent }));
         res = await send(headers);
         if (res.status === 200 && res.headers.has(CACHE_HEADER)) {

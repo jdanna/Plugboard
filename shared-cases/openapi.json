@@ -11248,7 +11248,7 @@
   }
  },
  "info": {
-  "description": "Self-hosted work management. Authenticate with the browser session cookie or a personal API key (`Authorization: Bearer tsk_…`, create one under Settings → API keys). Row values may be keyed by column **id or name**; use `format=named` to receive values keyed by column name. On the hosted service, the plan limits all API keys of an organization together: requests a month, requests a minute, and items read a minute (each item that an answer returns). A request over a limit a minute gets 429 with `Retry-After`. To read a large board, ask for pages (`limit`, `offset`), or read only the items that changed (a filter on the modified time).",
+  "description": "Self-hosted work management. Authenticate with the browser session cookie or a personal API key (`Authorization: Bearer tsk_…`, create one under Settings → API keys). Row values may be keyed by column **id or name**; use `format=named` to receive values keyed by column name. On the hosted service, the plan limits all API keys of an organization together: requests a month, requests a minute, and items read a minute (each item that an answer returns; a whole-board read that the board's saved copy serves counts only the items that changed since the copy). A request over a limit a minute gets 429 with `Retry-After`. To read a large board, ask for pages (`limit`, `offset`), or read only the items that changed (a filter on the modified time).",
   "title": "Plugboard API",
   "version": "1.0.0"
  },

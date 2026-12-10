@@ -15,10 +15,12 @@ export interface Delta {
 }
 
 const ROWS_QUERY = /^\/api\/v1\/boards\/[0-9a-fA-F-]{36}\/rows\/query$/;
+const ROWS_LIST = /^\/api\/v1\/boards\/[0-9a-fA-F-]{36}\/rows$/;
 
-/** Whether the Worker may merge the answer of this request: `POST /api/v1/boards/<id>/rows/query`. */
+/** Whether the Worker may merge the answer of this request: `POST /api/v1/boards/<id>/rows/query` (the board page, the
+ *  API) or `GET /api/v1/boards/<id>/rows` (the API). */
 export function mergeable(method: string, pathname: string): boolean {
-  return method === "POST" && ROWS_QUERY.test(pathname);
+  return (method === "POST" && ROWS_QUERY.test(pathname)) || (method === "GET" && ROWS_LIST.test(pathname));
 }
 
 const PREFIX = new TextEncoder().encode('{"id":"');

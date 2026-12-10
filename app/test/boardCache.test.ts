@@ -252,10 +252,13 @@ describe("serving a whole board", () => {
   it("does not use a copy when the flag is off, and drops it", async () => {
     const w = seed(120);
     await cached(w);
-    db.setMeta("entitlements", { plan: "pro", flags: {}, features: {} });
+    db.setMeta("entitlements", { plan: "pro", flags: { board_cache: false }, features: {} });
     expect(cacheOn(ctx)).toBe(false);
     expect(await check(w.main)).toBe("rows");
     expect(db.value("SELECT count(*) FROM board_cache")).toBe(0);
+    // On by default: a record without the flag, or with it on.
+    db.setMeta("entitlements", { plan: "pro", flags: {}, features: {} });
+    expect(cacheOn(ctx)).toBe(true);
     db.setMeta("entitlements", { plan: "pro", flags: { board_cache: true }, features: {} });
     expect(cacheOn(ctx)).toBe(true);
     db.run("DELETE FROM _meta WHERE key = 'entitlements'");
@@ -421,8 +424,11 @@ describe("the Worker merge", () => {
     await expect(merged('{"title":"x"}\n', [], [])).rejects.toThrow();
   });
 
-  it("acts only on POST rows/query", () => {
+  it("acts only on POST rows/query and GET rows", () => {
     expect(mergeable("POST", `/api/v1/boards/${id(1)}/rows/query`)).toBe(true);
+    expect(mergeable("GET", `/api/v1/boards/${id(1)}/rows`)).toBe(true);
+    expect(mergeable("POST", `/api/v1/boards/${id(1)}/rows`)).toBe(false);
+    expect(mergeable("GET", `/api/v1/boards/${id(1)}/rows/x`)).toBe(false);
     expect(mergeable("GET", `/api/v1/boards/${id(1)}/rows/query`)).toBe(false);
     expect(mergeable("POST", `/api/v1/boards/${id(1)}/rows/order`)).toBe(false);
     expect(mergeable("POST", `/api/v1/boards/${id(1)}/rows/query/x`)).toBe(false);
