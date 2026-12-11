@@ -3519,6 +3519,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces/{workspace_id}/formulas/evaluate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Evaluate Formula Tiles
+         * @description The answers of the formula tiles of a summary widget: formulas over all items of boards of this workspace. It reads and
+         *     writes nothing. A formula that cannot run gives an error in its own result.
+         */
+        post: operations["evaluate_formula_tiles_api_v1_workspaces__workspace_id__formulas_evaluate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/public/{token}/panes/{pane_id}/widgets/{widget_id}/formulas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Public Formula Tiles
+         * @description The answers of a summary widget's formula tiles on a public pane. The formulas, the boards and the filters are the stored
+         *     ones. The page never gets a formula's text.
+         */
+        get: operations["public_formula_tiles_api_v1_public__token__panes__pane_id__widgets__widget_id__formulas_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -5988,6 +6030,11 @@ export interface components {
             field_types: components["schemas"]["FieldTypeMeta"][];
             /** Formula Functions */
             formula_functions: components["schemas"]["FormulaFunction"][];
+            /**
+             * Tile Functions
+             * @description The total functions of a formula tile of the summary widget.
+             */
+            tile_functions?: components["schemas"]["FormulaFunction"][];
             /** Integrations */
             integrations: components["schemas"]["ProviderMeta"][];
             limits: components["schemas"]["Limits"];
@@ -7982,6 +8029,70 @@ export interface components {
              * @default
              */
             code: string;
+        };
+        /** TileSourceIn */
+        TileSourceIn: {
+            /**
+             * Board Id
+             * Format: uuid
+             */
+            board_id: string;
+            /**
+             * Filters
+             * @default []
+             */
+            filters: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** TileIn */
+        TileIn: {
+            /** Expression */
+            expression: string;
+            /** Id */
+            id: string;
+        };
+        /** TilesIn */
+        TilesIn: {
+            /** Q */
+            q?: string | null;
+            /** Sources */
+            sources: components["schemas"]["TileSourceIn"][];
+            /** Tiles */
+            tiles: components["schemas"]["TileIn"][];
+            /** Tz */
+            tz?: string | null;
+        };
+        /**
+         * TileResult
+         * @description The answer of one formula tile. With `ok`, `type` and `value` hold the result, and `skipped` the number of items left out because their value is in error. Without `ok`, `error` says why the formula cannot run.
+         */
+        TileResult: {
+            /** Error */
+            error?: string;
+            /** Id */
+            id: string;
+            /** Ok */
+            ok: boolean;
+            /** Skipped */
+            skipped?: number;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type?: "blank" | "number" | "text" | "boolean" | "date" | "datetime";
+            /** Value */
+            value?: number | string | boolean | null;
+        };
+        /** TilesOut */
+        TilesOut: {
+            /** Results */
+            results: components["schemas"]["TileResult"][];
+            /**
+             * Volatile
+             * @description A formula, or a column that it reads, depends on the clock.
+             */
+            volatile: boolean;
         };
     };
     responses: never;
@@ -15306,6 +15417,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectionCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    evaluate_formula_tiles_api_v1_workspaces__workspace_id__formulas_evaluate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TilesIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TilesOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    public_formula_tiles_api_v1_public__token__panes__pane_id__widgets__widget_id__formulas_get: {
+        parameters: {
+            query?: {
+                tz?: string | null;
+            };
+            header?: never;
+            path: {
+                token: string;
+                pane_id: string;
+                widget_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TilesOut"];
                 };
             };
             /** @description Validation Error */

@@ -21,7 +21,7 @@ import { lazyNamed, useOpenedOnce } from "../lib/lazy";
 import type { ViewConfig, Workspace } from "../lib/types";
 import { colorStyle } from "../lib/util";
 import { viewType } from "../views/registry";
-import { PageSearchContext } from "../widgets/frame";
+import { PageSearchContext, PublicPaneContext } from "../widgets/frame";
 import { onTab, tabOf, type Widget } from "../widgets/types";
 import { TabStrip } from "../components/ui/TabStrip";
 import { WidgetGrid } from "../widgets/WidgetGrid";
@@ -225,7 +225,7 @@ function PublicPane({ paneId }: { paneId: string }) {
         </div>
         {widgets.length ? (
           <PageSearchContext.Provider value={search}>
-            <WidgetGrid key={tab} widgets={widgets} fill={pane.data.fill_height} onChange={noop} editable={false} lazy />
+            <PublicPaneContext.Provider value={paneId}><WidgetGrid key={tab} widgets={widgets} fill={pane.data.fill_height} onChange={noop} editable={false} lazy /></PublicPaneContext.Provider>
           </PageSearchContext.Provider>
         ) : <div className="empty">Nothing to show.</div>}
         <PublicFoot />

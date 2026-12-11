@@ -16,7 +16,7 @@ import { trustedOrigin } from "../lan";
 export const SESSION_COOKIE_NAMES = ["__Secure-better-auth.session_token", "better-auth.session_token"];
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** POSTs that only read, so read-only keys may use them. */
-const READ_POSTS = /^.*\/(boards\/[^/]+\/(rows\/(query|order)|text-files|formula\/check|export)|rows\/[^/]+\/hidden-by|workspaces\/[^/]+\/refs)$/;
+const READ_POSTS = /^.*\/(boards\/[^/]+\/(rows\/(query|order)|text-files|formula\/check|export)|rows\/[^/]+\/hidden-by|workspaces\/[^/]+\/(refs|formulas\/evaluate))$/;
 const TOUCH_EVERY_MS = 60_000;
 
 export type Auth = { user: User; actor: Actor };

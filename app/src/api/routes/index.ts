@@ -29,9 +29,10 @@ import * as workspaceImport from "./workspaceImport";
 import * as unfurl from "./unfurl";
 import * as identities from "./identities";
 import * as githubApps from "./githubApps";
+import * as tiles from "./tiles";
 
 export function mountRoutes(api: Hono<HonoEnv>): void {
-  for (const m of [workspaces, inbox, instance, database, invites, passwordReset, dashboard, folders, boards, notebooks, panes, presets, rows, files, automations, integrations, connections, recordFiles, trash, publicLinks, transfer, workspaceImport, restores, identities, githubApps]) api.route("/api/v1", m.router);
+  for (const m of [workspaces, inbox, instance, database, invites, passwordReset, dashboard, folders, boards, notebooks, panes, presets, rows, files, automations, integrations, connections, recordFiles, trash, publicLinks, transfer, workspaceImport, restores, identities, githubApps, tiles]) api.route("/api/v1", m.router);
   api.route("/api/v1", publicLinks.publicRouter);
   api.route("/api/v1", maintenance.publicRouter);
   api.route("/api", integrations.publicRouter);

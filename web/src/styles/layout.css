@@ -420,6 +420,11 @@
 .sum-tile-value > .num { min-width: 0; }
 .sum-tile-value .sum-tag { font-size: 12px; font-weight: 500; color: var(--muted); }
 .sum-tile-value .dist-bar { width: 100%; align-self: center; }
+/* A formula tile: its answer comes from the server, so it can wait, fail, or warn about items left out. */
+.sum-tile-wait { width: 64px; height: 18px; align-self: center; }
+.sum-tile-error { font-size: 12.5px; font-weight: 500; color: var(--danger); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.sum-tile-warn { display: inline-flex; align-self: center; color: var(--warning, #b7791f); }
+.formula-tiles .source-card { gap: 10px; }
 
 .chart-widget .widget-body, .calendar-widget .widget-body { display: flex; flex-direction: column; }
 .chart { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }

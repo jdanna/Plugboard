@@ -53,7 +53,11 @@ export type Bucket = "day" | "week" | "month" | "quarter" | "year";
 
 /** Summary rows: per board, the chosen columns' calculations. `show_board_header` false: no board name above each
  *  board's tiles (unset, as on older layouts: shown). */
-export interface SummaryWidget extends WidgetBase { type: "summary"; sources: Source[]; show_board_header?: boolean }
+export interface SummaryWidget extends WidgetBase { type: "summary"; sources: Source[]; show_board_header?: boolean; formulas?: FormulaTile[] }
+/** A formula tile of a summary widget: a formula over all items of the widget's boards, which the server computes
+ *  (widgets/formulaTiles.ts). The stored `expression` names columns by id; text that a person typed names them by name
+ *  until the save. A public page gets no `expression`. */
+export interface FormulaTile { id: string; label: string; expression?: string; decimals?: number | null; prefix?: string; suffix?: string }
 export type ChartKind = "bar" | "line" | "pie" | "heatmap";
 /** One chart over one or more boards: categories from each source's `x`, merged by label (dates by `bucket`). `label_splits`
  *  (bars): each bar's series is named on it, not only colored. */
@@ -87,7 +91,10 @@ export function isReady(w: Widget): boolean {
   switch (w.type) {
     case "board_view": return !!w.board_id;
     case "notebook": return !!w.notebook_id;
+    // A summary can have only formula tiles: its boards then need no column.
     case "summary":
+      return w.sources.length > 0 && (w.formulas ?? []).every((t) => !!t.expression?.trim())
+        && ((w.formulas?.length ?? 0) > 0 || w.sources.every((s) => (s.fields?.length ?? 0) > 0));
     case "combine":
     case "gantt":
     case "calendar": return w.sources.length > 0 && w.sources.every((s) => (s.fields?.length ?? 0) > 0 || (s.subitem_fields?.length ?? 0) > 0);
@@ -100,3 +107,7 @@ export function isReady(w: Widget): boolean {
 /** 12 hex characters. `getRandomValues`, not `randomUUID`: the latter exists only in secure contexts (https, localhost),
  *  and the app is also opened over plain http on a LAN. */
 export const newWidgetId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Whether a widget shows rows of this source. A summary's source without a column has only formula tiles, which the
+ *  server computes: its rows are not loaded. */
+export const readsRows = (w: Widget, s: Source): boolean => !(w.type === "summary" && !(s.fields?.length));

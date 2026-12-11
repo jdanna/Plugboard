@@ -107,6 +107,18 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 
 ## Rules for code in `app/`
 
+### Workspaces stay isolated
+
+A feature never reads, writes or combines data of two workspaces.
+
+- Workspace data: boards, items, views, panes, notebooks, automations, webhooks, connections, files, public links.
+- Customer-wide data, the only exceptions: accounts and sign-in, members and invites, settings of the organization,
+  limits, the audit log, the inbox, API keys, "Link GitHub", and usage counts.
+- A list that shows several workspaces (the sidebar, the home dashboard, search) shows each workspace's data next to
+  the others. It never computes one value from two workspaces.
+- The one way to move data between workspaces is a copy that a person starts: Import → Another workspace.
+- A new feature that needs data of two workspaces needs the user's decision first.
+
 ### Database
 
 - Database calls are synchronous. Only network calls (fetch, R2, email, WebCrypto) are async.
@@ -279,6 +291,36 @@ only the rows that changed since a copy (`app/src/boardCache/`).
   out of the cache. `app/test/boardCache.test.ts` runs random writes and compares the merged answer with `rowsPayload`:
   add the new write there.
 - Self-hosted: on (no entitlements record). The Worker reads the copy through the S3 store (`selfhostRouter.files`).
+
+### Formula tiles
+
+A summary widget can hold formula tiles (`formulas` in the widget JSON, at most 12): a formula over all items of the
+widget's boards, for example `SUM({Earnings}) / MAX(1, DAYS(LATEST({Date}), EARLIEST({Date})) + 1) * 7`. The server
+computes the answer. Both editions have it.
+
+- `formula/aggregate.ts` (pure) holds the language. A "total" function (`SUM`, `AVG`, `MEDIAN`, `MIN`, `MAX`,
+  `EARLIEST`, `LATEST`, `COUNT`, `COUNTUNIQUE`, `COUNTROWS`, `SUMIF`, `COUNTIF`, `AVGIF`) runs its arguments for each
+  item and reduces them. The outer formula then runs once. The total names live in `AGGREGATES`, never in `FUNCTIONS`:
+  formula columns and automation text must not change. `/meta` gives them as `tile_functions`.
+- The total is the first call of a total name, from the outside in, that holds a column outside any other call of a
+  total name. A column outside a total is an error. An item in error is left out and counted (`skipped`).
+- `services/tileCheck.ts` turns names into column ids and checks a save (`checkTiles`, called by `summaryWidget()` in
+  `services/layouts.ts`). `services/tiles.ts` `evaluateTiles` reads each board once for all tiles of the widget.
+- `services/layouts.ts` must not import `services/tiles.ts`: it imports a route module (`rowQuery`), and the bundled
+  Worker then fails at start with an import cycle. The Node tests do not show this: start `npm run dev` after a change
+  to these imports.
+- Reads: `scanValues` (`api/routes/rows.ts`) reads only the named columns in SQL when SQL can read them. Else the rows
+  load as in a row query. Both ways must give the same answer (`app/test/tiles.test.ts`).
+- Limits are counts, never time: `TILE_MAX_STEPS` (3,000,000 evaluation steps for one request), 20 totals in a
+  formula, 2,000 characters.
+- Answers are kept in memory for each database while `Db.writes` does not change, at most 5 minutes (a filter or a
+  formula can ask about "today").
+- Routes: `POST /workspaces/:workspace_id/formulas/evaluate` (also the editor's preview; in both `READ_POSTS` lists)
+  and `GET /public/:token/panes/:pane_id/widgets/:widget_id/formulas`. The public route reads the stored formulas,
+  boards and filters, as the link's creator. A public page never gets a formula's text (`publicWidgets`), and an
+  error there names no column.
+- A formula reads only boards of the widget, and each must be a board of the request's workspace (else 404).
+- A formula that calls `TODAY()` or `NOW()` makes the public page's version change every 5 minutes (`readsClock`).
 
 ### Live feed
 

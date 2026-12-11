@@ -6674,6 +6674,14 @@
       "title": "Formula Functions",
       "type": "array"
      },
+     "tile_functions": {
+      "description": "The total functions of a formula tile of the summary widget.",
+      "items": {
+       "$ref": "#/components/schemas/FormulaFunction"
+      },
+      "title": "Tile Functions",
+      "type": "array"
+     },
      "integrations": {
       "items": {
        "$ref": "#/components/schemas/ProviderMeta"
@@ -11687,6 +11695,178 @@
      "state"
     ],
     "title": "GithubManifestComplete",
+    "type": "object"
+   },
+   "TileSourceIn": {
+    "properties": {
+     "board_id": {
+      "format": "uuid",
+      "title": "Board Id",
+      "type": "string"
+     },
+     "filters": {
+      "default": [],
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "maxItems": 50,
+      "title": "Filters",
+      "type": "array"
+     }
+    },
+    "required": [
+     "board_id"
+    ],
+    "title": "TileSourceIn",
+    "type": "object"
+   },
+   "TileIn": {
+    "properties": {
+     "expression": {
+      "maxLength": 2000,
+      "title": "Expression",
+      "type": "string"
+     },
+     "id": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "expression"
+    ],
+    "title": "TileIn",
+    "type": "object"
+   },
+   "TilesIn": {
+    "properties": {
+     "q": {
+      "anyOf": [
+       {
+        "maxLength": 500,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Q"
+     },
+     "sources": {
+      "items": {
+       "$ref": "#/components/schemas/TileSourceIn"
+      },
+      "maxItems": 20,
+      "title": "Sources",
+      "type": "array"
+     },
+     "tiles": {
+      "items": {
+       "$ref": "#/components/schemas/TileIn"
+      },
+      "maxItems": 12,
+      "title": "Tiles",
+      "type": "array"
+     },
+     "tz": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tz"
+     }
+    },
+    "required": [
+     "sources",
+     "tiles"
+    ],
+    "title": "TilesIn",
+    "type": "object"
+   },
+   "TileResult": {
+    "description": "The answer of one formula tile. With `ok`, `type` and `value` hold the result, and `skipped` the number of items left out because their value is in error. Without `ok`, `error` says why the formula cannot run.",
+    "properties": {
+     "error": {
+      "title": "Error",
+      "type": "string"
+     },
+     "id": {
+      "title": "Id",
+      "type": "string"
+     },
+     "ok": {
+      "title": "Ok",
+      "type": "boolean"
+     },
+     "skipped": {
+      "title": "Skipped",
+      "type": "integer"
+     },
+     "type": {
+      "enum": [
+       "blank",
+       "number",
+       "text",
+       "boolean",
+       "date",
+       "datetime"
+      ],
+      "title": "Type",
+      "type": "string"
+     },
+     "value": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "string"
+       },
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Value"
+     }
+    },
+    "required": [
+     "id",
+     "ok"
+    ],
+    "title": "TileResult",
+    "type": "object"
+   },
+   "TilesOut": {
+    "properties": {
+     "results": {
+      "items": {
+       "$ref": "#/components/schemas/TileResult"
+      },
+      "title": "Results",
+      "type": "array"
+     },
+     "volatile": {
+      "description": "A formula, or a column that it reads, depends on the clock.",
+      "title": "Volatile",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "results",
+     "volatile"
+    ],
+    "title": "TilesOut",
     "type": "object"
    }
   }
@@ -22623,6 +22803,138 @@
     "summary": "Github Manifest Complete",
     "tags": [
      "integrations"
+    ]
+   }
+  },
+  "/api/v1/workspaces/{workspace_id}/formulas/evaluate": {
+   "post": {
+    "description": "The answers of the formula tiles of a summary widget: formulas over all items of boards of this workspace. It reads and\nwrites nothing. A formula that cannot run gives an error in its own result.",
+    "operationId": "evaluate_formula_tiles_api_v1_workspaces__workspace_id__formulas_evaluate_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "workspace_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Workspace Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TilesIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TilesOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Evaluate Formula Tiles",
+    "tags": [
+     "panes"
+    ]
+   }
+  },
+  "/api/v1/public/{token}/panes/{pane_id}/widgets/{widget_id}/formulas": {
+   "get": {
+    "description": "The answers of a summary widget's formula tiles on a public pane. The formulas, the boards and the filters are the stored\nones. The page never gets a formula's text.",
+    "operationId": "public_formula_tiles_api_v1_public__token__panes__pane_id__widgets__widget_id__formulas_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "token",
+      "required": true,
+      "schema": {
+       "title": "Token",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "pane_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Pane Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "path",
+      "name": "widget_id",
+      "required": true,
+      "schema": {
+       "title": "Widget Id",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "tz",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Tz"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TilesOut"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Public Formula Tiles",
+    "tags": [
+     "public links"
     ]
    }
   }

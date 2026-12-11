@@ -19,6 +19,8 @@ import { registeredTypes } from "../fields/base";
 import type { Board, Notebook, View } from "../models";
 import type { Visibility } from "./access";
 import { Conflict, Invalid } from "./errors";
+import { MAX_TILES, MAX_TILE_EXPRESSION } from "./limits";
+import { checkTiles } from "./tileCheck";
 
 // Per tab on a pane with tabs (each is a layout of its own); per layout otherwise.
 export const MAX_WIDGETS = 40;
@@ -111,6 +113,17 @@ const CombineView = z.object({
 
 const randomId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12);
 
+/** A formula tile of a summary widget: a formula over all items of the widget's boards (services/tiles.ts). The stored
+ *  `expression` names columns by id. */
+const FormulaTileIn = z.object({
+  id: z.string().min(1).max(40).default(randomId),
+  label: z.string().max(100).default(""),
+  expression: z.string().max(MAX_TILE_EXPRESSION),
+  decimals: z.number().int().min(0).max(6).nullable().default(null),
+  prefix: z.string().max(10).default(""),
+  suffix: z.string().max(10).default(""),
+});
+
 export const WidgetIn = z.object({
   id: z.string().max(40).default(randomId),
   tab: z.string().max(40).nullable().default(null),
@@ -130,6 +143,7 @@ export const WidgetIn = z.object({
   hidden_folders: z.array(z.string().regex(new RegExp(`^(${UNFILED}|${UUID})$`))).max(500).default([]),
   tile_size: z.enum(["default", "small"]).default("default"),
   sources: z.array(SourceIn).max(MAX_SOURCES).default([]),
+  formulas: z.array(FormulaTileIn).max(MAX_TILES).default([]),
   chart: z.enum(["bar", "line", "pie", "heatmap"]).default("bar"),
   horizontal: z.boolean().default(false),
   stacked: z.boolean().default(false),
@@ -177,6 +191,8 @@ export interface WidgetType {
   forgetView(w: Stored, viewId: string): Stored;
   /** Sources widgets: each source as stored. */
   store?(w: Widget): Stored[];
+  /** More to store, only when the widget has it (a layout saved before keeps its shape). */
+  storeMore?(w: Widget): Stored;
 }
 
 const base = (key: string, o: Partial<WidgetType> = {}): WidgetType => ({
@@ -326,6 +342,19 @@ function calendarWidget(): WidgetType {
   return t;
 }
 
+/** Its formula tiles read only the widget's own boards, which `check` holds to the workspace. A widget can have only
+ *  formula tiles: its sources then name no column. */
+function summaryWidget(): WidgetType {
+  const t = sourcesWidget("summary", { minW: 1, stored: ["show_board_header"], sourceFields: ["fields", "ops", "filters"], columns: ["fields", "ops", "filters"] });
+  const check = t.check;
+  t.check = (ctx, workspaceId, vis, w) => {
+    check(ctx, workspaceId, vis, w);
+    if (w.formulas.length) w.formulas = checkTiles(ctx, w.sources.map((s) => vis.boards.get(s.board_id)!), w.formulas);
+  };
+  t.storeMore = (w) => (w.formulas.length ? { formulas: w.formulas } : {});
+  return t;
+}
+
 /** A primary board, then the boards whose items show beside its own. Each of those links to the primary on its own: its
  *  `link` names a column of the primary's, so it's checked there; the widget goes with its primary. */
 function correlateWidget(): WidgetType {
@@ -376,7 +405,7 @@ export const WIDGET_TYPES: Record<string, WidgetType> = Object.fromEntries([
   base("pages", { maxPerLayout: 1, stored: ["hidden_folders", "tile_size"] }),
   boardViewWidget,
   notebookWidget,
-  sourcesWidget("summary", { minW: 1, stored: ["show_board_header"], sourceFields: ["fields", "ops", "filters"], columns: ["fields", "ops", "filters"] }),
+  summaryWidget(),
   sourcesWidget("chart", { stored: ["chart", "horizontal", "stacked", "label_splits", "bucket"], sourceFields: ["x", "y", "agg", "by", "filters"],
     columns: ["x", "y", "by", "filters"] }),
   calendarWidget(),
@@ -447,6 +476,7 @@ export function cleanWidgets(ctx: Ctx, workspaceId: string, vis: Visibility, wid
     if (w.y !== null) fields.push("y");
     const stored: Stored = Object.fromEntries(fields.map((k) => [k, w[k]]));
     if (t.store) stored.sources = t.store(w);
+    if (t.storeMore) Object.assign(stored, t.storeMore(w));
     const tab = tabOf({ tab: w.tab }, tabs ?? []);
     if (tab) stored.tab = tab;
     out.push(stored);

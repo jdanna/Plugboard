@@ -22,6 +22,7 @@ import { Forbidden, NotFound } from "./errors";
 import { matchesTypes } from "./fileKinds";
 import { boardFields } from "./fields";
 import { GROUP_TOKEN, ROW_META, activeClauses } from "./filters";
+import { readsClock } from "../formula/aggregate";
 import { DataGraph } from "./graph";
 import { type Stored, visibleWidgets } from "./layouts";
 import { getMembership } from "./memberships";
@@ -369,6 +370,14 @@ export function load(ctx: Ctx, link: PublicLink): LinkScope {
   return ls;
 }
 
+/** The widgets as a public page gets them. A formula tile goes without its formula: the page gets only the tile's
+ *  label and number format, and asks for the answer (routes/publicLinks.ts `/formulas`). */
+export function publicWidgets(widgets: Stored[]): Stored[] {
+  return widgets.map((w) => (Array.isArray(w.formulas)
+    ? { ...w, formulas: (w.formulas as Stored[]).map((t) => ({ id: t.id, label: t.label, decimals: t.decimals, prefix: t.prefix, suffix: t.suffix })) }
+    : w));
+}
+
 /** A form's title: its own, or the board's name (services/forms.ts `title`; here so `load` needs no import cycle). */
 export function formTitle(link: PublicLink, board: Board): string {
   return (link.form ?? {}).title || board.name;
@@ -491,6 +500,8 @@ export function contentVersion(ctx: Ctx, ls: LinkScope, now = Date.now()): strin
     const volatile = [...ls.boards.keys()].some((b) => g.boardFields(b).some((f) => g.ftype(f).hasValue && g.ftype(f).volatile(g)));
     if (volatile) bucket = VOLATILE_MS;
   }
+  // A formula tile that reads the clock: its answer changes with time alone.
+  if (ls.widgets.some((w) => ((w.formulas ?? []) as Stored[]).some((t) => readsClock(String(t.expression ?? ""))))) bucket = VOLATILE_MS;
   if (ls.pane) parts.push([ls.pane.id, ls.pane.name, ls.pane.color, ls.pane.updated_at, ls.pane.fill_height, ls.pane.tabs, ls.widgets]);
   for (const nb of ls.notebooks.values()) parts.push([nb.id, nb.updated_at, nb.version]);
   parts.push(Math.floor(now / bucket));

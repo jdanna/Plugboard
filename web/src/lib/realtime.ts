@@ -1,4 +1,5 @@
 import { QueryClient, type Query } from "@tanstack/react-query";
+import { formulasChanged } from "./formulaRefresh";
 import { CLIENT_ID, api } from "./api";
 import { isComputed, linksBoards } from "../fields/types";
 import { eventType, eventTypesKnown } from "./events";
@@ -273,6 +274,8 @@ export function connectRealtime(qc: QueryClient): () => void {
     pending.clear();
     // A workspace restored from a backup: anything cached may be stale, so everything refetches.
     if (msgs.some((m) => eventType(m.t).reset)) return void qc.invalidateQueries();
+    // The answers of formula tiles: any change of a board's items or columns, at most once in a few seconds.
+    for (const w of new Set(msgs.filter((m) => m.b).map((m) => m.w ?? null))) formulasChanged(qc, w);
     const boards = new Set<string>();
     const schema = new Set<string>();
     // Single-row edits: refetch just that row and patch it into the caches (cheap on big boards). New, restored and moved

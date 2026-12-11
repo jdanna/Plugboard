@@ -275,6 +275,53 @@ export function rowQuery(ctx: Ctx, board: Board, q: RowQueryIn, gate: RowsGate |
   return [page, page.map((r) => r.id), g, rows.length];
 }
 
+/** For a formula tile (services/tiles.ts): the values of `fields` of every row that the filters, the search and the
+ *  gate let through, each as the JSON text of `g.value(row, f)`, one array for each row, in board order. It reads only
+ *  those columns and builds no row. Null when SQL cannot read a value that the query asks about (a volatile column, kept
+ *  values that are not current, a gate of a subitems board): the caller then uses `rowQuery`, which gives the same rows.
+ *  `g` is the graph the caller reads the values with: its time zone is the one of the filters. */
+export function scanValues(ctx: Ctx, g: DataGraph, board: Board, q: { filters?: Filter[]; q?: string | null }, gate: RowsGate | null,
+  fields: Field[]): string[][] | null {
+  const own = gate instanceof RowGate && !gate.isSubitems && gate.root.id === board.id ? gate : null;
+  if (gate !== null && own === null) return null;
+  g.loadSchema([board.id]);
+  const exprs: string[] = [];
+  for (const f of fields) {
+    const expr = valueSql(g, f);
+    if (expr === null) return null;
+    // Each column keeps its own place, also when two columns read the same value.
+    exprs.push(expr);
+  }
+  const n = fields.length;
+  const shared: string[] = [];
+  const gated = own ? lightGate(g, board, own, shared) : undefined;
+  if (gated === null) return null;
+  const filtered = lightFilters(g, board, q.filters ?? [], shared);
+  if (filtered === null) return null;
+  const needle = (q.q || "").toLowerCase();
+  const where: Sql[] = [["r.board_id = ? AND r.deleted_at IS NULL", [board.id]]];
+  if (needle) {
+    const searched = searchSql(g, board.id, needle);
+    if (!searched) return null;
+    where.push(searched);
+  }
+  const [cond, params] = sqlAnd(where);
+  const cols = [...exprs, ...shared].map((e, i) => `, ${e} AS v${i}`).join("");
+  const out: string[][] = [];
+  for (const r of ctx.db.raw<Record<string, string>>(
+    `SELECT r.id, r.group_id${cols} FROM "row" r LEFT JOIN board_group bg ON bg.id = r.group_id WHERE ${cond}
+     ORDER BY bg.position IS NULL, bg.position, r.position, r.number`, ...(params as string[]))) {
+    if (gated || filtered) {
+      const light: LightRow = { id: r.id, group_id: r.group_id ?? null, v: shared.map((_, i) => r[`v${n + i}`]) };
+      if ((gated && !gated(light)) || (filtered && !filtered(light))) continue;
+    }
+    const v = new Array<string>(n);
+    for (let i = 0; i < n; i++) v[i] = r[`v${i}`];
+    out.push(v);
+  }
+  return out;
+}
+
 export function queryRows(ctx: Ctx, board: Board, q: RowQueryIn, gate: RowsGate | null = null): [Row[], DataGraph, number] {
   const [page, , g, total] = rowQuery(ctx, board, q, gate);
   return [page, g, total];

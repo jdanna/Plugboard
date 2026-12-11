@@ -10,6 +10,7 @@ import { ROW_COLUMNS, type Board, type Field, type Row, type View } from "../../
 import { FieldConfigError, registeredTypes, typeClass } from "../../fields/base";
 import { normalizeExpression } from "../../fields/computed";
 import { Evaluator } from "../../formula/evaluator";
+import { AGGREGATE_DOCS } from "../../formula/aggregate";
 import { DOCS } from "../../formula/functions";
 import { parse } from "../../formula/parser";
 import { FormulaError, toJson } from "../../formula/values";
@@ -67,6 +68,8 @@ function meta(ctx: Ctx): Record<string, unknown> {
   return {
     field_types: [...registeredTypes().values()].map((t) => t.describe()),
     formula_functions: Object.entries(DOCS).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, doc]) => ({ name, doc })),
+    /** The total functions of a formula tile of the summary widget (formula/aggregate.ts). */
+    tile_functions: Object.entries(AGGREGATE_DOCS).map(([name, doc]) => ({ name, doc })),
     triggers: [...TRIGGERS.values()].map((t) => t.describe()),
     /** The triggers whose runs a record of a service starts: they give the `record` tokens. */
     record_triggers: [...TRIGGERS.values()].filter((t) => t.events.some((e) => RECORD_EVENTS.includes(e))).map((t) => t.key),

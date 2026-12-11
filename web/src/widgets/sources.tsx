@@ -18,12 +18,15 @@ import type { Board, Field, Filter, RowsPage } from "../lib/types";
 import { useFrame } from "./frame";
 import type { SourceRows } from "./chartData";
 import { cx } from "../lib/util";
-import { COUNT, GROUP, isReady, type Source, type Widget } from "./types";
+import { COUNT, GROUP, isReady, readsRows, type Source, type Widget } from "./types";
 
 /** Each source's board and its rows: those its filters keep, in its order (and matching `q`, the board's own search, when
  *  given). Filters and sorts on columns deleted since are left out. `data` holds the sources that have loaded, in order;
  *  `missing` counts those that failed (deleted since, or no longer visible). */
-export function useSources(sources: Source[], q = ""): { loading: boolean; missing: number; data: SourceRows[] } {
+export function useSources(sources: Source[], q = "", wantsRows?: (s: Source) => boolean): { loading: boolean; missing: number; data: SourceRows[] } {
+  // A source whose rows the widget does not show (`wantsRows`: a summary's source with only formula tiles) loads its
+  // board alone and has no rows here.
+  const wants = sources.map((s) => wantsRows?.(s) ?? true);
   const boardSet = unique(sources.map((s) => boardQuery(s.board_id)));
   const boardResults = useQueries({ queries: boardSet.list });
   const boards = boardSet.at.map((i) => boardResults[i]);
@@ -33,13 +36,13 @@ export function useSources(sources: Source[], q = ""): { loading: boolean; missi
     a.length === b.length && b.every((s, i) => s.board_id === a[i].board_id && same(s.sort, a[i].sort)
       && (same(s.filters, a[i].filters) || onlyTyped(boards[i]?.data, activeFilters(a[i].filters), activeFilters(s.filters)))));
   // Widgets of a page that read the same rows share one query (one per key, `unique`), and so does the board page.
-  const rowSet = unique(asked.map((s, i) => sourceRowsQuery(s, boards[i]?.data, q)));
+  const rowSet = unique(asked.map((s, i) => (wants[i] ?? true ? sourceRowsQuery(s, boards[i]?.data, q) : noRowsQuery(s))));
   const rowResults = useQueries({ queries: rowSet.list });
   const rows = rowSet.at.map((i) => rowResults[i]);
-  const orderSet = unique(asked.map((s, i) => sourceOrderQuery(s, boards[i]?.data, q)));
+  const orderSet = unique(asked.map((s, i) => sourceOrderQuery(s, wants[i] ?? true ? boards[i]?.data : undefined, q)));
   const orderResults = useQueries({ queries: orderSet.list });
   const orders = orderSet.at.map((i) => orderResults[i]);
-  const ordered = asked.map((s, i) => !!sourceOrderQuery(s, boards[i]?.data, q).enabled);
+  const ordered = asked.map((s, i) => !!sourceOrderQuery(s, wants[i] ?? true ? boards[i]?.data : undefined, q).enabled);
   // A source's last rows while its query changes (each character typed into a filter): useQueries gives a new key a new
   // observer, which has no previous data for placeholderData to keep, so the source would drop out of `data` (the
   // filter popover then lost its input) and the widget blank to a skeleton.
@@ -47,7 +50,7 @@ export function useSources(sources: Source[], q = ""): { loading: boolean; missi
   const pages = rows.map((r, i) => {
     const k = `${i}:${sources[i].board_id}`;
     const order = orders[i]?.data;
-    const page = r.data && (!ordered[i] ? r.data : order ? pickRows(r.data, order) : undefined);
+    const page = wants[i] === false ? NO_ROWS : r.data && (!ordered[i] ? r.data : order ? pickRows(r.data, order) : undefined);
     if (page) kept.current.set(k, page);
     return page ?? kept.current.get(k);
   });
@@ -84,10 +87,14 @@ function unique<T extends { queryKey: readonly unknown[] }>(options: T[]): { lis
 
 /** Live updates (or a public page's polling) keep sources' rows current, so mounting a widget again (another tab of a
  *  pane, the home page again) does not fetch them again within this time. */
-const SOURCE_STALE_MS = 5 * 60_000;
+export const SOURCE_STALE_MS = 5 * 60_000;
+
+const NO_ROWS: RowsPage = { rows: [], total: 0, limit: 0, offset: 0 };
+/** In place of a source's row query when its rows are not wanted: it never runs. */
+const noRowsQuery = (s: Source) => ({ queryKey: ["no-rows", s.board_id] as const, queryFn: (): Promise<RowsPage> => Promise.resolve(NO_ROWS), enabled: false, staleTime: Infinity });
 
 /** A source's row query: its filters and sort, less those on columns deleted since, and the search `q`. */
-function sourceQuery(s: Source, board: Board | undefined, q = ""): RowQuery {
+export function sourceQuery(s: Source, board: Board | undefined, q = ""): RowQuery {
   const known = (id: string) => id === GROUP || id in ROW_META || !!board?.fields.some((f) => f.id === id);
   return { filters: activeFilters(s.filters?.filter((f) => known(f.field_id))), sort: s.sort?.filter((x) => known(x.field_id)) ?? [], ...(q && { q }) };
 }
@@ -142,6 +149,10 @@ export function prefetchSources(qc: QueryClient, widgets: Widget[]) {
     if (!("sources" in w) || !isReady(w) || !startsNear(w)) continue;
     for (const s of w.sources) {
       if (!s.board_id) continue;
+      if (!readsRows(w, s)) {
+        if (once(["board", s.board_id])) void qc.ensureQueryData(boardQuery(s.board_id)).catch(() => undefined);
+        continue;
+      }
       void qc.ensureQueryData(boardQuery(s.board_id))
         .then((board) => {
           const rows = sourceRowsQuery(s, board), order = sourceOrderQuery(s, board);

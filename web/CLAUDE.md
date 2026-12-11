@@ -162,8 +162,17 @@ logic that has to agree with the backend or that a screenshot can't show.
   column's picker), `["remote-choices", connectionId, kind]` (a step's list from a service, automations/RemoteChoice.tsx: Slack's channels; a list that depends on other settings of the step, named by the setting's `context`, adds them: `["remote-choices", connectionId, kind, {repo}]`; an import's provider filter, integrations/ImportChoiceFilter.tsx, shares the key without a context and adds the query string with one: `["remote-choices", connectionId, kind, "<query>"]`), `["identities"]` (the person's linked service accounts, settings/account/LinkedAccounts.tsx; IntegrationCallback invalidates it after "Link GitHub"), `["automations", boardId]` (refetched on any schema event: their text comes with columns' current names),
   `["trash", wsId, q]` (infinite; refetched on events with
   the registry's `trash` flag), `["inbox"]` (the bell, layout/InboxBell.tsx; infinite; refetched on the `inbox` flag), `["notifications"]`
-  (notification settings). Realtime invalidation in
+  (notification settings), `["formulas", wsId, request]` (the answers of a summary widget's formula tiles; a public
+  page: `["formulas", "public", paneId, widgetId]`). Realtime invalidation in
   `realtime.ts` depends on these shapes; change both together.
+- Formula tiles of the summary widget (`widgets/FormulaTiles.tsx`, pure parts in `widgets/formulaTiles.ts`): the server
+  computes the answers (`POST /workspaces/{id}/formulas/evaluate`; a public page: `GET
+  /panes/{id}/widgets/{id}/formulas` through its link, found with `PublicPaneContext`). The browser never evaluates a
+  formula. A stored formula names columns by id; `displayExpression` shows names, and the server stores ids at the save.
+  With one board, the tiles stand among that board's tiles; with several, in a block "Formulas". A source without a
+  column loads no rows (`readsRows`, `useSources`' `wantsRows`, `prefetchSources`). Live updates mark a workspace's
+  answers out of date at most once in 5 seconds (`lib/formulaRefresh.ts`). The text box, the column chips and the
+  function list are `board/FormulaInput.tsx`, which the Formula column's settings also use.
 - Widget layouts: a type needs a component (rendering `WidgetFrame`) in `widgets/registry.tsx` and a `WidgetType` in
   `app/src/services/layouts.ts` that checks what it points at on save and hides it from readers who can't see it. A type set
   up in the Add dialog gives its def a `Setup` form and `blank`, and its completeness goes in `isReady` (`widgets/types.ts`).

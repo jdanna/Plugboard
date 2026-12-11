@@ -34,7 +34,8 @@ import { actorOf } from "../deps";
 import { boardDetail } from "../serializers";
 import { RequestInvalid, body, query, uuidParam } from "../validate";
 import { Flag, PreviewQuery } from "./files";
-import { MAX_ROWS_PAGE, RowQuery, queryRows } from "./rows";
+import { evaluateTiles } from "../../services/tiles";
+import { MAX_ROWS_PAGE, RowQuery, queryRows, tzField } from "./rows";
 import { WORKSPACE_ICON } from "./workspaces";
 
 const PUBLIC_HIDDEN_META = ["$created_by", "$updated_by"]; // rows reach visitors without their authors
@@ -568,7 +569,26 @@ publicRouter.get("/public/:token/panes/:pane_id", (c) => {
   const ls = scopeOf(c);
   if (ls.pane === null || ls.pane.id !== paneId) throw new NotFound("Pane not found");
   return c.json({ ...paneSummary(ls.pane), created_by: null, updated_by: null, layout_locked: true, fill_height: Boolean(ls.pane.fill_height),
-    tabs: ls.pane.tabs ?? [], widgets: ls.widgets });
+    tabs: ls.pane.tabs ?? [], widgets: pl.publicWidgets(ls.widgets) });
+});
+
+/** The answers of a summary widget's formula tiles on a public pane. The formulas, the boards and the filters are the
+ *  stored ones: the page sends only its time zone. The page never gets a formula's text, and an error names no column. */
+publicRouter.get("/public/:token/panes/:pane_id/widgets/:widget_id/formulas", (c) => {
+  const ctx = c.get("ctx");
+  const paneId = uuidParam(c, "pane_id");
+  const widgetId = c.req.param("widget_id");
+  const { tz } = query(c, z.object({ tz: tzField }));
+  const ls = scopeOf(c);
+  if (ls.pane === null || ls.pane.id !== paneId) throw new NotFound("Pane not found");
+  const w = ls.widgets.find((x) => x.id === widgetId && x.type === "summary");
+  if (!w) throw new NotFound("Widget not found");
+  const tiles = ((w.formulas ?? []) as Record<string, unknown>[]).map((t) => ({ id: String(t.id), expression: String(t.expression ?? "") }));
+  const sources = ((w.sources ?? []) as Record<string, any>[]).map((s) => ({ board_id: String(s.board_id), filters: s.filters ?? [] }));
+  // Read as the link's creator, as the page's rows are.
+  const { answer } = evaluateTiles(ctx, ls.actor, ls.pane.workspace_id, { sources, tz, tiles });
+  return c.json({ volatile: answer.volatile,
+    results: answer.results.map((r) => (r.ok ? r : { id: r.id, ok: false, error: "This formula cannot be shown" })) });
 });
 
 const FILE_URL = /\/api\/v1\/files\/([0-9a-f-]{36})/g;

@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { PopoverBox } from "../components/ui/HoverScroll";
 import { Field as FormField, Modal, Pill, Select, SwitchRow } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
+import { FormulaInput } from "./FormulaInput";
 import { IconPicker } from "../fields/IconPicker";
 import { TypeIcon } from "../fields/icons";
 import { filterInput, hasValue, isTypeLocked, linksBoards, linksRecords } from "../fields/types";
@@ -552,7 +553,6 @@ function FormulaConfig({ board, config, set, field, sampleRowId }: {
 }) {
   const meta = useMeta();
   const [check, setCheck] = useState<{ ok: boolean; error?: string; preview?: any } | null>(null);
-  const [showFns, setShowFns] = useState(false);
   const expr: string = config.expression ?? "";
   useEffect(() => {
     if (!expr.trim()) {
@@ -568,38 +568,22 @@ function FormulaConfig({ board, config, set, field, sampleRowId }: {
     }, 300);
     return () => clearTimeout(t);
   }, [expr, board.id, sampleRowId, field?.id]);
-  const insert = (text: string) => set({ expression: expr + (expr && !expr.endsWith(" ") ? " " : "") + text });
-  return (
-    <div className="stack">
-      <FormField label="Formula" hint="Reference columns with {Column name}. Operators: + - * / ^ %  & (join text)  = != < > and or not">
-        <textarea className="textarea code" rows={4} value={expr} onChange={(e) => set({ expression: e.target.value })}
-          placeholder='e.g. ROUND({Qty} * {Price}, 2)  or  IF({Status} = "Done", "✓", DAYS({Due date}, TODAY()) & " days left")' />
-      </FormField>
-      <div className="row" style={{ minHeight: 24 }}>
+  const status = (
+    <>
         {check && (check.ok ? (
           <span className="hint" style={{ color: "var(--accent)" }}>✓ Valid{sampleRowId && check.preview !== undefined ? <> · first row → <strong className="mono">{JSON.stringify(check.preview)}</strong></> : null}</span>
         ) : (
           <span className="error-text">{check.error}</span>
         ))}
-      </div>
-      <div>
-        <span className="tag">Columns</span>
-        <div className="token-grid" style={{ marginTop: 6 }}>
-          {board.fields.filter((f) => f.id !== field?.id && hasValue(f.type)).map((f) => (
-            <button key={f.id} className="token-chip" onClick={() => insert(`{${f.name}}`)}>{f.name}</button>
-          ))}
-        </div>
-      </div>
-      <div>
-        <button className="btn ghost sm" onClick={() => setShowFns(!showFns)}>{showFns ? "Hide" : "Show"} functions</button>
-        {showFns && (
-          <div className="token-grid" style={{ marginTop: 6 }}>
-            {(meta.data?.formula_functions ?? []).map((f) => (
-              <button key={f.name} className="token-chip" title={f.doc} onClick={() => insert(`${f.name}()`)}>{f.doc}</button>
-            ))}
-          </div>
-        )}
-      </div>
+    </>
+  );
+  return (
+    <div className="stack">
+      <FormulaInput value={expr} onChange={(expression) => set({ expression })} status={status}
+        hint="Reference columns with {Column name}. Operators: + - * / ^ %  & (join text)  = != < > and or not"
+        placeholder='e.g. ROUND({Qty} * {Price}, 2)  or  IF({Status} = "Done", "✓", DAYS({Due date}, TODAY()) & " days left")'
+        columns={board.fields.filter((f) => f.id !== field?.id && hasValue(f.type)).map((f) => ({ key: f.id, label: f.name, token: `{${f.name}}` }))}
+        groups={[{ functions: meta.data?.formula_functions ?? [] }]} />
       <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
         <FormField label="Decimals">
           <Select value={config.decimals === null || config.decimals === undefined ? "auto" : String(config.decimals)}

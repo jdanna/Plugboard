@@ -36,6 +36,9 @@ export const FrameContext = createContext<FrameCtx | null>(null);
 /** A pane's tabs, for each widget's "Move to tab" (null: the page has none). */
 export const WidgetTabsContext = createContext<{ tabs: { id: string; name: string }[]; move: (widgetId: string, tabId: string) => void } | null>(null);
 
+/** The pane of a public page (null elsewhere): a widget that asks the link for more than rows names it. */
+export const PublicPaneContext = createContext<string | null>(null);
+
 export function useFrame(): FrameCtx {
   const ctx = useContext(FrameContext);
   if (!ctx) throw new Error("FrameContext missing");
