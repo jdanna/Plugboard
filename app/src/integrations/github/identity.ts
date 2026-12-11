@@ -76,6 +76,7 @@ export async function startLink(ctx: Ctx, user: Pick<User, "id">, actor?: Pick<A
   const remote = way ? null : await remoteLinkApp(ctx, user.id);
   if (remote) way = "remote";
   if (!way) throw new Invalid("No GitHub app is set up here: an admin connects GitHub with the app's keys first");
+  if (way === "platform" && !(await connected(ctx, user.id))) throw new Invalid("None of your workspaces is connected to GitHub: an admin connects GitHub first");
   // The browser session that starts the link must finish it (connections.ts `checkStateSession`).
   const session = linkSession(actor);
   const nonce = tokenUrlsafe(16);
@@ -168,9 +169,24 @@ export async function completeLink(ctx: Ctx, user: Pick<User, "id">, actor: Acto
   return identities.link(ctx, actor, user.id, "github", account.id, account.login);
 }
 
-/** Whether this person can link GitHub here or through a connection in another database (`edition.linkApps`). */
+/** Whether this person can link GitHub here or through a connection in another database (`edition.linkApps`). With
+ *  the server's app, only when a workspace of the person has a connected GitHub connection: a link without one has no
+ *  use. */
 export async function canLink(ctx: Ctx, userId: string): Promise<boolean> {
+  if (linkWay(ctx, userId) === "platform") return connected(ctx, userId);
   return linkWay(ctx, userId) !== null || (await remoteLinkApp(ctx, userId)) !== null;
+}
+
+/** In this database: a workspace of the person has a connected GitHub connection. */
+export function hasConnection(ctx: Ctx, userId: string): boolean {
+  return ctx.db.value(
+    `SELECT 1 FROM integration_connection c WHERE c.provider = 'github' AND c.status = 'connected'
+       AND c.workspace_id IN (SELECT workspace_id FROM workspace_member WHERE user_id = ?) LIMIT 1`, userId) !== undefined;
+}
+
+/** `hasConnection` here, else in another database of the customer (`edition.linkApps`). */
+async function connected(ctx: Ctx, userId: string): Promise<boolean> {
+  return hasConnection(ctx, userId) || (await edition.linkApps?.(ctx)?.connected(userId)) === true;
 }
 
 /** An own-keys connection in another database of the customer, for this person. */

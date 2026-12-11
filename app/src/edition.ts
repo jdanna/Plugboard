@@ -63,6 +63,8 @@ export interface RemoteLinkApp {
 export interface RemoteLinkApps {
   /** A connected GitHub connection with its own app keys in a workspace of the person, in another database; or null. */
   find(userId: string): Promise<RemoteLinkApp | null>;
+  /** A workspace of the person, in another database, has a connected GitHub connection (with any app). */
+  connected(userId: string): Promise<boolean>;
   /** Spend the code in the database that holds the connection: the GitHub account's id and login. */
   account(app: Pick<RemoteLinkApp, "object" | "connection_id">, code: string, verifier: string): Promise<{ id: string; login: string | null }>;
 }

@@ -4,7 +4,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type OAuthApps, edition } from "../src/edition";
 import "../src/integrations";
-import { completeLink, isLinkState, linkWay, startLink } from "../src/integrations/github/identity";
+import { canLink, completeLink, isLinkState, linkWay, startLink } from "../src/integrations/github/identity";
 import * as crypto from "../src/integrations/crypto";
 import type { IntegrationConnection } from "../src/models";
 import * as identities from "../src/services/identities";
@@ -112,6 +112,11 @@ describe("Link GitHub through the server's app (hosted)", () => {
       },
     } as unknown as OAuthApps;
     expect(linkWay(ctx(), USER)).toBe("platform");
+    // No workspace of the person is connected to GitHub: no link.
+    expect(await canLink(ctx(), USER)).toBe(false);
+    await expect(startLink(ctx(), { id: USER }, admin)).rejects.toThrow(/None of your workspaces is connected to GitHub/);
+    connection("github", "GitHub", { app: "platform", installation_id: "77" });
+    expect(await canLink(ctx(), USER)).toBe(true);
     await startLink(ctx(), { id: USER }, admin);
     const state = starts[0];
     expect(state.startsWith("t~")).toBe(true); // the server reads the slug

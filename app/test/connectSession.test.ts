@@ -229,6 +229,9 @@ describe("Link GitHub (Plugboard's app)", () => {
   it("refuses the victim's browser and links in the session that started", async () => {
     const { claims } = linkApps();
     const attacker = browser("attacker"), victim = browser("victim");
+    ctx().db.insert("integration_connection", { id: "00000000-0000-4000-8000-0000000000c1", workspace_id: WS, provider: "github", name: "GitHub", status: "connected",
+      credentials: "", tokens: "", account_id: "500", account_name: "acme", settings: { app: "platform" }, cursor: {}, webhook_token: "ih_link",
+      created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z" });
     const state = new URL(await startLink(ctx(), { id: USER }, attacker.actor)).searchParams.get("state")!;
     await expect(completeLink(ctx(), { id: USER }, victim.actor, state, "", { grant: "g-victim" })).rejects.toThrow(/started in another browser session/);
     expect(claims).toEqual([]);

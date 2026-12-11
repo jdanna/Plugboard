@@ -321,9 +321,17 @@ export class GitHub extends Provider {
   }
 
   // ── connecting ──
-  signInUrl(api: Api, _redirectUri: string, state: string): string {
+  signInUrl(api: Api, redirectUri: string, state: string): string {
     const slug = text(api.platform ? api.app?.app_slug : api.creds.app_slug);
     if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,99}$/.test(slug)) throw new IntegrationError("GitHub: enter the app's name from its address (github.com/apps/<name>)");
+    // The server's app: GitHub's sign-in first. It always returns to the server, also when the app is installed
+    // already (the install page of an installed app is its settings page, which returns nowhere). The server sends a
+    // person without an installation on to the install page.
+    const clientId = text(api.app?.client_id);
+    if (api.platform && clientId) {
+      const uri = text(api.app?.redirect_uri) || redirectUri;
+      return `${this.bases(api).web}/login/oauth/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: uri, state })}`;
+    }
     return `${this.bases(api).web}/apps/${slug}/installations/new?${new URLSearchParams({ state })}`;
   }
 

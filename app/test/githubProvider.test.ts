@@ -139,7 +139,9 @@ describe("connecting through the server's app (hosted)", () => {
     const c = await connections.create(ctx(), WS, "github", "GitHub", {}, {}, admin);
     expect(c.settings.app).toBe("platform");
     const url = new URL((await connections.authorizeUrl(ctx(), c, admin))!);
-    expect(url.pathname).toBe(`/apps/${gh.app.slug}/installations/new`);
+    // The server's app starts with GitHub's sign-in, which returns also when the app is installed already.
+    expect(url.pathname).toBe("/login/oauth/authorize");
+    expect(url.searchParams.get("client_id")).toBeTruthy();
     const done = await connections.complete(ctx(), url.searchParams.get("state")!, "", { installation_id: String(org.id), grant: "g1", setup_action: "install" }, admin);
     expect(done).toMatchObject({ status: "connected", account_id: "500", account_name: "acme" });
     expect(asked).toEqual([{ installation_id: String(org.id) }]);
