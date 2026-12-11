@@ -116,6 +116,8 @@ export function FieldDialog({ board, field, open, onOpenChange, sampleRowId }: P
       if (t.key !== field?.type && ((linksRecords(t.key) && !canLinkRecords) || (t.key === "record_field" && !hasRecordColumn))) continue;
       (g[t.category] ??= []).push(t);
     }
+    // A type that links boards (Connection) stands before the types that read through it (Reference).
+    for (const list of Object.values(g)) list.sort((a, b) => Number(linksBoards(b.key)) - Number(linksBoards(a.key)));
     return g;
   }, [types, field, canLinkRecords, hasRecordColumn]);
 

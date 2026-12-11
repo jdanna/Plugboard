@@ -24,6 +24,7 @@ import { installSnapScroll } from "../lib/snap";
 import { readLocal, readLocalJSON, writeLocal, writeLocalJSON } from "../lib/storage";
 import { canEditRole, isAdmin, type Folder } from "../lib/types";
 import { between, colorStyle, cx } from "../lib/util";
+import { hoverKeyFree, hovered } from "../lib/hoverKeys";
 import { applyAppearance, legacyLight, resolveMode } from "../theme/engine";
 import { resolveAppearance } from "../theme/schemes";
 import { MdiIcon } from "../fields/icons";
@@ -422,6 +423,21 @@ function BoardNav() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [hrefKey]);  // eslint-disable-line react-hooks/exhaustive-deps
+  // ← and → close and open the folder under the pointer (also from a page inside it), else the folder with the focus:
+  // the keys of a board's groups (board/GroupSection.tsx `hoverToggle`).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const open = e.key === "ArrowRight";
+      if ((!open && e.key !== "ArrowLeft") || !hoverKeyFree(e)) return;
+      const folder = hovered(".board-nav .nav-folder") ?? document.querySelector(".board-nav .nav-folder :focus-visible")?.closest<HTMLElement>(".nav-folder");
+      const head = folder?.querySelector<HTMLElement>(".folder-link");
+      if (!head) return;
+      e.preventDefault();
+      if ((head.dataset.collapsed === "true") === open) head.click();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const end = () => { setDrag(null); setOver(null); };
   /** The "Pages" heading takes drops for the very top: they go before the first folder or page, shown on that row. */
   const first = top.find((t) => t.item.id !== dragged?.item.id);
@@ -488,7 +504,7 @@ function BoardNav() {
       <div key={f.id} className={cx("nav-folder", here?.into && "drop-over")}>
         <WithContextMenu items={() => folderMenu(f)}>
           <button className={cx("nav-link folder-link", drag?.id === f.id && "dragging", here && !here.into && (here.after ? "drop-after" : "drop-before"))}
-            onClick={() => toggle(f.id)} style={colorStyle(f.color)} draggable title={f.name}
+            onClick={() => toggle(f.id)} data-collapsed={!!collapsed[f.id]} style={colorStyle(f.color)} draggable title={f.name}
             onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/x-folder", f.id); setDrag({ type: "folder", id: f.id }); }}
             onDragEnd={end}
             onDragOver={(e) => {

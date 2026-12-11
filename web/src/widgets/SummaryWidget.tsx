@@ -1,6 +1,6 @@
 /** Summary rows: for each board, the summary row's calculations of the columns picked, side by side, and the widget's
  *  formula tiles (widgets/FormulaTiles.tsx), which the server computes. */
-import { Cross2Icon, PlusIcon } from "@radix-ui/react-icons";
+import { ArrowDownIcon, ArrowUpIcon, Cross2Icon, PlusIcon } from "@radix-ui/react-icons";
 import { useQueries } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
@@ -108,8 +108,8 @@ function SummaryBoard({ data: { source, board, rows }, header, extra }: { data: 
 export function SummarySetup({ widget, onChange }: SetupProps<SummaryWidget>) {
   return (
     <div className="stack">
-      <SourceList sources={widget.sources} onChange={(sources) => onChange({ ...widget, sources })} blank={{ fields: [COUNT], ops: {} }}>
-        {(board, source, set) => <SummaryColumns board={board} source={source} set={set} />}
+      <SourceList sources={widget.sources} movable onChange={(sources) => onChange({ ...widget, sources })} blank={{ fields: [COUNT], ops: {} }}>
+        {(board, source, set) => <SummaryColumns board={board} source={source} set={set} movable />}
       </SourceList>
       {widget.sources.length > 0 && <FormulaTilesSetup widget={widget} onChange={onChange} />}
     </div>
@@ -134,6 +134,11 @@ function FormulaTilesSetup({ widget, onChange }: SetupProps<SummaryWidget>) {
   const [preset, setPreset] = useState<PresetKey | null>(null);
   const set = (formulas: FormulaTile[]) => onChange({ ...widget, formulas });
   const patch = (id: string, p: Partial<FormulaTile>) => set(tiles.map((t) => (t.id === id ? { ...t, ...p } : t)));
+  const move = (i: number, by: number) => {
+    const next = [...tiles];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    set(next);
+  };
   const add = (t: Omit<FormulaTile, "id">) => set([...tiles, { ...t, id: newTileId(tiles.map((x) => x.id)) }]);
   const columns = known.flatMap((b) => b.fields.filter((f) => hasValue(f.type)).map((f) => ({
     key: f.id, label: known.length > 1 ? `${b.name} · ${f.name}` : f.name, token: columnToken(b, f, known) })));
@@ -144,7 +149,7 @@ function FormulaTilesSetup({ widget, onChange }: SetupProps<SummaryWidget>) {
   return (
     <div className="stack formula-tiles">
       <span className="tag">Formula tiles</span>
-      {tiles.map((t) => {
+      {tiles.map((t, i) => {
         const r = preview.get(t.id);
         const text = r?.ok ? tileText(r, t) : null;
         const status = !t.expression?.trim() ? null : !r ? null : r.ok ? (
@@ -159,6 +164,10 @@ function FormulaTilesSetup({ widget, onChange }: SetupProps<SummaryWidget>) {
                 <input className="input" value={t.label} maxLength={100} placeholder="e.g. Earned per week" onChange={(e) => patch(t.id, { label: e.target.value })} />
               </FormField>
               <span className="row source-tools">
+                {tiles.length > 1 && <>
+                  <button className="btn ghost icon sm" aria-label="Move up" title="Move up" disabled={i === 0} onClick={() => move(i, -1)}><ArrowUpIcon /></button>
+                  <button className="btn ghost icon sm" aria-label="Move down" title="Move down" disabled={i === tiles.length - 1} onClick={() => move(i, 1)}><ArrowDownIcon /></button>
+                </>}
                 <button className="btn ghost icon sm" aria-label="Remove formula tile" title="Remove formula tile" onClick={() => set(tiles.filter((x) => x.id !== t.id))}><Cross2Icon /></button>
               </span>
             </div>

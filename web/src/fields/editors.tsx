@@ -53,10 +53,21 @@ function Content({ children, wrap, onClick, className }: { children?: ReactNode;
 
 const Placeholder = ({ children = "—" }: { children?: ReactNode }) => <span className="placeholder">{children}</span>;
 
-/** Enter and Space open a popover from a trigger that isn't a <button>. True when the key was handled. */
-function popoverTriggerKeys(e: KeyboardEvent<HTMLElement>): boolean {
-  if (e.key !== "Enter" && e.key !== " ") return false;
+/** The character that opened a popover, for the search box of its list (`SearchList` takes it once). */
+let searchSeed = "";
+
+/** Enter and Space open a popover from a trigger that isn't a <button>. True when the key was handled. With `panel`
+ *  (the item panel and the New item dialog; in a table the arrow keys move between cells) ↑ and ↓ open it too. With
+ *  `typed`, a typed character opens it with that character in the list's search box. */
+function popoverTriggerKeys(e: KeyboardEvent<HTMLElement>, panel = false, typed = false): boolean {
+  if (e.target !== e.currentTarget) return false;
+  const opens = e.key === "Enter" || e.key === " " || (panel && (e.key === "ArrowDown" || e.key === "ArrowUp"));
+  const char = panel && typed && e.key.length === 1 && e.key !== " " && !e.metaKey && !e.ctrlKey && !e.altKey;
+  if (!opens && !char) return false;
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) return false; // the dialog's submit key
   e.preventDefault();
+  searchSeed = char ? e.key : "";
+  if (char) window.setTimeout(() => { searchSeed = ""; }, 500);
   e.currentTarget.click();
   return true;
 }
@@ -82,11 +93,48 @@ export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loadi
   clearLabel?: string;
   children: ReactNode;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  // The choice that ↑ and ↓ highlight, by its place in the list; -1: none. Enter picks it.
+  const [active, setActive] = useState(-1);
+  const byKey = useRef(false);
+  const choices = () => [...(box.current?.querySelectorAll<HTMLElement>(".option-list button.option-main, .option-list button.option-btn") ?? [])];
+  useLayoutEffect(() => {
+    if (!searchSeed) return;
+    setQ(searchSeed);
+    searchSeed = "";
+  }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+  // The choices are the callers' own elements, so the mark is set on the DOM after each render.
+  useLayoutEffect(() => {
+    const all = choices();
+    box.current?.querySelectorAll("[data-highlight]").forEach((el) => el.removeAttribute("data-highlight"));
+    const el = all[active]?.closest<HTMLElement>(".option-btn");
+    if (!el) return;
+    el.setAttribute("data-highlight", "");
+    // Only after an arrow key: a list that scrolls to its highlight on every render would move under the pointer.
+    if (byKey.current) el.scrollIntoView({ block: "nearest" });
+    byKey.current = false;
+  });
+  const keys = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.nativeEvent.isComposing) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const n = choices().length;
+      if (!n) return;
+      e.preventDefault();
+      byKey.current = true;
+      setActive((a) => (e.key === "ArrowDown" ? Math.min(a + 1, n - 1) : a < 0 ? n - 1 : Math.max(a - 1, 0)));
+    } else if (e.key === "Enter") {
+      const el = active >= 0 ? choices()[active] : undefined;
+      if (el) {
+        e.preventDefault();
+        el.click();
+      } else onEnter?.();
+    }
+  };
   return (
-    <div>
+    <div ref={box}>
       {chosen}
-      <input className="input" placeholder={placeholder} autoFocus value={q} onChange={(e) => setQ(e.target.value)} {...nativeContextMenu}
-        onKeyDown={onEnter && ((e) => e.key === "Enter" && onEnter())} />
+      <input className="input" placeholder={placeholder} autoFocus value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); }} {...nativeContextMenu}
+        onKeyDown={keys} />
       <HoverScroll className="option-list">
         {loading && <div style={{ padding: 8 }}><Spinner /></div>}
         {children}
@@ -154,7 +202,7 @@ function PopoverCell({
   return (
     <LazyPopover open={open} onOpenChange={onOpenChange} className={cx("popover", wide && "wide")} content={content}>
       <div className={cx("cell-content popover-cell", mode === "panel" && "wrap")} role="button" tabIndex={0} aria-label={`Edit ${label}`}
-        onKeyDown={popoverTriggerKeys}>
+        onKeyDown={(e) => { popoverTriggerKeys(e, mode === "panel", mode === "panel"); }}>
         {/* One line in tables and cards: what doesn't fit becomes "+N"; the popover lists everything. */}
         {mode === "grid" ? <FitItems>{children}</FitItems> : <span className="cell-items">{children}</span>}
         {caret ?? <span className="cell-caret" aria-hidden><ChevronDownIcon /></span>}
@@ -260,9 +308,11 @@ function PlainTextEditor({ field, value, onChange, mode, inputMode, numeric = fa
         onChange={(e) => { setDraft(e.target.value); setInvalid(null); }}
         onBlur={() => commit(false)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === "Tab") {
-            if (e.key === "Enter") e.preventDefault();
-            commit(e.key === "Enter");
+          // Tab has no commit here: the blur that follows it commits. A commit first would take the input out of the
+          // page before the browser moves the focus, and the focus would land on this field again.
+          if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
+            e.preventDefault();
+            commit(true);
           }
           if (e.key === "Escape") {
             e.stopPropagation();
@@ -496,7 +546,7 @@ export function DateEditor({ field, value, onChange, mode }: EditorProps) {
       </>
     }>
       <div className={cx("cell-content", mode === "panel" && "wrap")} tabIndex={0} role="button" aria-label={`Edit ${field.name}`}
-        onKeyDown={(e) => popoverTriggerKeys(e) || onClearKey(e, value, onChange)}>
+        onKeyDown={(e) => popoverTriggerKeys(e, mode === "panel") || onClearKey(e, value, onChange)}>
         {value ? <View field={field} value={value} /> : <Placeholder>{mode === "panel" ? "Pick a date" : ""}</Placeholder>}
       </div>
     </LazyPopover>

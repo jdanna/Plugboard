@@ -194,6 +194,13 @@ logic that has to agree with the backend or that a screenshot can't show.
   isn't read as "more than 7 days ago") and its value is a day or one counted from today (`DayInput`: `today`, `today-7`;
   `fields/dates.ts` `relativeDay`, read on the server where the viewer is).
   Change both together (and the shared cases). Both ignore half-built filters (no value yet), so API queries behave like the UI.
+- Keys of the pickers (`fields/editors.tsx`): in the item panel and the New item dialog (`mode="panel"`), ↑, ↓ or a
+  typed character open a field's list (`popoverTriggerKeys`; the character goes into the search box through
+  `searchSeed`). In a table the arrow keys move between cells, so only Enter and Space open. In every `SearchList`, ↑
+  and ↓ highlight a choice (`data-highlight`, found in the DOM: a choice must be a `button.option-btn` or
+  `button.option-main`) and Enter picks it. A text field's edit commits on blur, never on Tab's keydown.
+- ← and → close and open the sidebar folder under the pointer (`BoardNav` in `layout/AppShell.tsx`), with the rules of
+  `lib/hoverKeys.ts`, as a board's groups do.
 - `canEditRole(role)` gates editing UI; the server is the authority. Never rely on hidden UI for security.
 - API calls from event handlers go through `run = useApiAction()`: `run(fn, { failed, ok?, invalidate? })` toasts and
   refreshes; don't hand-write try/toast blocks. Board context for a top-level board comes from `useBoardCtxValue`.
