@@ -172,7 +172,8 @@ logic that has to agree with the backend or that a screenshot can't show.
   With one board, the tiles stand among that board's tiles; with several, in a block "Formulas". A source without a
   column loads no rows (`readsRows`, `useSources`' `wantsRows`, `prefetchSources`). Live updates mark a workspace's
   answers out of date at most once in 5 seconds (`lib/formulaRefresh.ts`). The text box, the column chips and the
-  function list are `board/FormulaInput.tsx`, which the Formula column's settings also use.
+  function list are `board/FormulaInput.tsx`, which the Formula column's settings also use. The function list is a table
+  with a search box and one line for each function (`splitDoc`: the call, then the text after " – " of the doc).
 - Widget layouts: a type needs a component (rendering `WidgetFrame`) in `widgets/registry.tsx` and a `WidgetType` in
   `app/src/services/layouts.ts` that checks what it points at on save and hides it from readers who can't see it. A type set
   up in the Add dialog gives its def a `Setup` form and `blank`, and its completeness goes in `isReady` (`widgets/types.ts`).

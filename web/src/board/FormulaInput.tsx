@@ -33,17 +33,52 @@ export function FormulaInput({ value, onChange, label = "Formula", hint, placeho
       </div>
       <div>
         <button type="button" className="btn ghost sm" onClick={() => setShowFns(!showFns)}>{showFns ? "Hide" : "Show"} functions</button>
-        {showFns && shown.map((g, i) => (
-          <div key={i} style={{ marginTop: 6 }}>
-            {shown.length > 1 && g.title && <span className="tag">{g.title}</span>}
-            <div className="token-grid" style={{ marginTop: shown.length > 1 && g.title ? 6 : 0 }}>
-              {g.functions.map((f) => (
-                <button key={f.name} type="button" className="token-chip" title={f.doc} onClick={() => insert(`${f.name}()`)}>{f.doc}</button>
-              ))}
-            </div>
-          </div>
-        ))}
+        {showFns && <FunctionTable groups={shown} onPick={(name) => insert(`${name}()`)} />}
       </div>
     </>
+  );
+}
+
+/** "NAME(arguments) – what it does" in two parts. A doc without a description is only the call. */
+export function splitDoc(doc: string): { call: string; about: string } {
+  const at = doc.indexOf(" – ");
+  return at < 0 ? { call: doc, about: "" } : { call: doc.slice(0, at), about: doc.slice(at + 3) };
+}
+
+/** The functions whose name or description holds every word of the search. */
+export function searchFunctions(groups: FormulaFunctions[], search: string): FormulaFunctions[] {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return groups;
+  return groups
+    .map((g) => ({ ...g, functions: g.functions.filter((f) => words.every((w) => f.doc.toLowerCase().includes(w) || f.name.toLowerCase().includes(w))) }))
+    .filter((g) => g.functions.length);
+}
+
+/** One line for each function: the call and its description, cut to the width (the whole text is the tooltip). */
+function FunctionTable({ groups, onPick }: { groups: FormulaFunctions[]; onPick: (name: string) => void }) {
+  const [search, setSearch] = useState("");
+  const found = searchFunctions(groups, search);
+  const titled = groups.length > 1;
+  return (
+    <div className="fn-table">
+      <input className="input" type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search functions" aria-label="Search functions" />
+      <div className="fn-table-list" role="list">
+        {found.map((g, i) => (
+          <div key={i} role="presentation">
+            {titled && g.title && <div className="fn-table-title tag">{g.title}</div>}
+            {g.functions.map((f) => {
+              const { call, about } = splitDoc(f.doc);
+              return (
+                <button key={f.name} type="button" role="listitem" className="fn-row" title={f.doc} onClick={() => onPick(f.name)}>
+                  <span className="fn-call mono">{call}</span>
+                  <span className="fn-about">{about}</span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+        {!found.length && <div className="fn-table-empty muted">No function matches</div>}
+      </div>
+    </div>
   );
 }

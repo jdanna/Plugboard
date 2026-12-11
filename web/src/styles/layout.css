@@ -662,3 +662,13 @@
 .subscription-banner > span { flex: 1; min-width: 0; }
 .subscription-banner.urgent { background: color-mix(in srgb, var(--warning) 18%, var(--bg)); }
 .public-foot a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+
+/* The function list of a formula box: one line per function, scrolls down only. */
+.fn-table { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fn-table-list { max-height: 220px; overflow-y: auto; overflow-x: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm, 6px); }
+.fn-table-title { display: block; padding: 6px 8px 2px; }
+.fn-row { display: grid; grid-template-columns: minmax(0, 45%) minmax(0, 1fr); gap: 10px; width: 100%; padding: 4px 8px; border: 0; background: none; color: inherit; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.fn-row:hover, .fn-row:focus-visible { background: var(--surface-2); outline: none; }
+.fn-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fn-about { color: var(--muted); }
+.fn-table-empty { padding: 8px; font-size: 12px; }

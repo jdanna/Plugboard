@@ -4,6 +4,7 @@ import {
   Day, DateTime, FormulaError, asDateTime, daysInMonth, flatten, formatFixedGrouped, isBlank, isDateLike, pad2,
   toBool, toDate, toNumber, toText,
 } from "./values";
+import { parseLooseDate, parseOrder } from "./parseDate";
 import { regexTest } from "./regex";
 
 export type Rng = () => number;
@@ -287,6 +288,14 @@ fn("DATE", "DATE(year, month, day) or DATE(text)", (a) => {
   if (d < 1 || d > daysInMonth(y, m)) throw new FormulaError("day is out of range for month");
   return new Day(y, m, d);
 });
+fn(
+  "TODATE",
+  "TODATE(text, order='MDY') – read a date from text: 2026-03-04, 3/4/2026, March 4, 2026; order 'DMY' reads 3/4 as 3 April",
+  (a) => {
+    arity("TODATE", a, 1, 2);
+    return parseLooseDate(a[0], a.length > 1 && !isBlank(a[1]) ? parseOrder(toText(a[1])) : "MDY");
+  },
+);
 const dayDiff = (end: Day | DateTime, start: Day | DateTime) => Math.floor((asDateTime(end).ms - asDateTime(start).ms) / 86400000);
 fn("DAYS", "DAYS(end, start) – whole days between two dates", (a) => {
   arity("DAYS", a, 2);

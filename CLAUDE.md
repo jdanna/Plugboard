@@ -321,6 +321,9 @@ computes the answer. Both editions have it.
   error there names no column.
 - A formula reads only boards of the widget, and each must be a board of the request's workspace (else 404).
 - A formula that calls `TODAY()` or `NOW()` makes the public page's version change every 5 minutes (`readsClock`).
+- `TODATE(text, order='MDY')` (`formula/parseDate.ts`, in `FUNCTIONS`: columns, automation text and tiles) reads a
+  date from text in the usual formats. It never reads the clock or a locale. A time without a zone is UTC. `DATE(text)`
+  and `toDate` stay strict (ISO only): a change there would change kept values of formula columns.
 
 ### Live feed
 

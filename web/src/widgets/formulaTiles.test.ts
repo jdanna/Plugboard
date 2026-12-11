@@ -92,3 +92,20 @@ describe("a summary widget with formula tiles", () => {
     expect(readsRows({ id: "c", type: "chart", w: 4, h: 4, sources: [{ board_id: "b1" }], chart: "bar" }, { board_id: "b1" })).toBe(true);
   });
 });
+
+import { searchFunctions, splitDoc } from "../board/FormulaInput";
+
+describe("the function list", () => {
+  const groups = [{ title: "Totals", functions: [{ name: "SUM", doc: "SUM(value) – the total over all items" }] },
+    { title: "Functions", functions: [{ name: "TODAY", doc: "TODAY()" }, { name: "TODATE", doc: "TODATE(text) – read a date from text" }] }];
+  it("splits a doc into the call and the description", () => {
+    expect(splitDoc("SUM(value) – the total over all items")).toEqual({ call: "SUM(value)", about: "the total over all items" });
+    expect(splitDoc("TODAY()")).toEqual({ call: "TODAY()", about: "" });
+  });
+  it("searches names and descriptions, every word", () => {
+    expect(searchFunctions(groups, "")).toBe(groups);
+    expect(searchFunctions(groups, "date text").map((g) => g.functions.map((f) => f.name))).toEqual([["TODATE"]]);
+    expect(searchFunctions(groups, "tod").flatMap((g) => g.functions).length).toBe(2);
+    expect(searchFunctions(groups, "zzz")).toEqual([]);
+  });
+});
