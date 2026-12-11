@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useParams } from "react-router";
 import { ActionMenu, WithContextMenu, type MenuEntry } from "../components/ui/menu";
 import { PageTitle } from "../components/ui/PageTitle";
-import { Skeleton } from "../components/ui/primitives";
+import { Skeleton, TitleSkeleton } from "../components/ui/primitives";
 import { usePageActions } from "../layout/pageActions";
 import { useFollowWorkspace, useWorkspace } from "../layout/workspace";
 import { api } from "../lib/api";
@@ -18,7 +18,11 @@ export function PanePage() {
   const { paneId } = useParams();
   const pane = usePane(paneId);
   const switching = useFollowWorkspace(pane.data?.workspace_id);
-  if (pane.isLoading || switching) return <div className="page"><div className="page-inner wide"><Skeleton header rows={8} /></div></div>;
+  if (pane.isLoading || switching) return (
+    <div className="page widget-page pane-page" aria-busy="true">
+      <div className="page-inner wide"><div className="page-header"><div className="row pane-title"><TitleSkeleton /></div></div><Skeleton rows={6} /></div>
+    </div>
+  );
   if (pane.error || !pane.data) return <div className="page"><div className="page-inner"><div className="empty">Pane not found.</div></div></div>;
   return <PaneView key={pane.data.id} pane={pane.data} />;
 }

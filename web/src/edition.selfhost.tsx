@@ -25,6 +25,6 @@ const BackupsSection = lazyNamed(() => import("./settings/server/Backups"), "Bac
 export const editionSections: { first: SettingsSectionDef[]; last: SettingsSectionDef[] } = {
   first: [],
   last: [
-    { group: "server", path: "server/backups", label: "Backups", icon: <CounterClockwiseClockIcon />, component: BackupsSection, visible: (me: Me) => !!me.superadmin },
+    { group: "server", path: "server/backups", label: "Backups", icon: <CounterClockwiseClockIcon />, component: BackupsSection, visible: (me: Me) => !!me.superadmin, order: 60 },
   ],
 };

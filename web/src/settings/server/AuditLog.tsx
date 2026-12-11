@@ -4,7 +4,7 @@ import { DownloadIcon } from "@radix-ui/react-icons";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { PlanNote } from "../../components/PlanNote";
-import { Select, Spinner } from "../../components/ui/primitives";
+import { Select, Skeleton, Spinner } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/api";
 import { useMe } from "../../lib/hooks";
 import { planLocks } from "../../lib/plan";
@@ -81,7 +81,7 @@ export function AuditLogSection() {
               onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && setQ(text.trim())} onBlur={() => setQ(text.trim())} />
           </div>
           {log.error && <div className="error-text">{errorMessage(log.error)}</div>}
-          {log.isLoading ? <Spinner /> : !events.length ? <div className="hint">No events{workspace || group || q ? " match" : " yet"}.</div> : (
+          {log.isLoading ? <Skeleton rows={8} /> : !events.length ? <div className="hint">No events{workspace || group || q ? " match" : " yet"}.</div> : (
             <table className="audit-table">
               <thead><tr><th>When</th><th>Who</th><th>What</th><th>On</th><th>Workspace</th></tr></thead>
               <tbody>

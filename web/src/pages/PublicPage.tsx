@@ -11,7 +11,7 @@ import { BoardContext, useBoardCtxValue } from "../board/context";
 import { activeFilters } from "../board/Toolbar";
 import { BrandMark } from "../components/ui/BrandMark";
 import { nativeContextMenu } from "../components/ui/menu";
-import { Skeleton } from "../components/ui/primitives";
+import { Skeleton, TitleSkeleton } from "../components/ui/primitives";
 import { useWorkspace, WorkspaceContext } from "../layout/workspace";
 import { api, ApiError, apiUrl, needsGrant, publicPicture, setPublicLink } from "../lib/api";
 import { useBoard, useDebounced, useMembers, useMeta, useNotebook, usePane, useRows } from "../lib/hooks";
@@ -25,7 +25,7 @@ import { PageSearchContext } from "../widgets/frame";
 import { onTab, tabOf, type Widget } from "../widgets/types";
 import { TabStrip } from "../components/ui/TabStrip";
 import { WidgetGrid } from "../widgets/WidgetGrid";
-import { NotebookView } from "./NotebookPage";
+import { NotebookLoading, NotebookView } from "./NotebookPage";
 import { PublicForm } from "./PublicForm";
 
 const FileViewerHost = lazyNamed(() => import("../components/FileViewer"), "FileViewerHost");
@@ -170,7 +170,12 @@ function PublicView({ boardId, viewId, name }: { boardId: string; viewId: string
   const q = useDebounced(search.trim(), 250);
   const rows = useRows(view ? boardId : undefined, { q: q || undefined, filters: activeFilters(view?.config.filters), sort: config.sort });
   const ctx = useBoardCtxValue(board.data, ws, members.data, noop);
-  if (board.isLoading) return <Shell><Skeleton header rows={8} /></Shell>;
+  if (board.isLoading) return (
+    <div className="page public-page board-page" aria-busy="true">
+      <div className="board-head public-head"><TitleSkeleton className="page-title" /><span className="sk-bar sk-search" /></div>
+      <div className="board-body"><Skeleton rows={8} /></div>
+    </div>
+  );
   if (!board.data || !view || !ctx) return <Shell><div className="empty">This link doesn't work any more.</div></Shell>;
   return (
     <div className="page public-page board-page" style={colorStyle(board.data.color, "--tile")}>
@@ -194,7 +199,14 @@ function PublicPane({ paneId }: { paneId: string }) {
   const pane = usePane(paneId);
   const [search, setSearch] = useState("");
   const [tabId, setTabId] = useState<string | null>(null);
-  if (pane.isLoading) return <Shell><Skeleton header rows={8} /></Shell>;
+  if (pane.isLoading) return (
+    <div className="page widget-page pane-page public-page" aria-busy="true">
+      <div className="page-inner wide">
+        <div className="page-header"><div className="row pane-title"><TitleSkeleton className="page-title" /></div><span className="sk-bar sk-search" /></div>
+        <Skeleton rows={6} />
+      </div>
+    </div>
+  );
   if (!pane.data) return <Shell><div className="empty">This link doesn't work any more.</div></Shell>;
   // The pane's tabs, those with something on them.
   const all = pane.data.widgets as Widget[];
@@ -224,7 +236,7 @@ function PublicPane({ paneId }: { paneId: string }) {
 
 function PublicNotebook({ notebookId }: { notebookId: string }) {
   const nb = useNotebook(notebookId);
-  if (nb.isLoading) return <Shell><Skeleton header rows={8} /></Shell>;
+  if (nb.isLoading) return <NotebookLoading bare />;
   if (!nb.data) return <Shell><div className="empty">This link doesn't work any more.</div></Shell>;
   return <NotebookView key={nb.data.id} notebook={nb.data} bare />;
 }

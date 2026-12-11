@@ -6,7 +6,7 @@ import { useConfirm } from "../components/ui/confirm";
 import { PopoverBox } from "../components/ui/HoverScroll";
 import { ActionMenu, type MenuEntry } from "../components/ui/menu";
 import { usePrompt } from "../components/ui/prompt";
-import { Avatar, Select, Spinner } from "../components/ui/primitives";
+import { Avatar, Select, Skeleton } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
 import { useWorkspace } from "../layout/workspace";
 import { api } from "../lib/api";
@@ -91,7 +91,7 @@ export function MembersSection() {
         <Invites workspace={workspace} />
       </SettingsCard>
       <SettingsCard title={<>Members {members.data && <span className="count-badge">{members.data.length}</span>}</>}>
-        {members.isLoading && <Spinner />}
+        {members.isLoading && <Skeleton rows={3} />}
         {members.data?.map((m) => (
           <MemberRow key={m.id} member={m} role={m.role ?? "member"} you={m.id === me.data?.user.id} restricted={m.restricted} deactivated={m.deactivated}
             soleAdmin={m.role === "admin" && soleAdmin} locked={!me.data?.superadmin}

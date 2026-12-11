@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { createBrowserRouter, Navigate, RouterProvider, useRouteError } from "react-router";
 import { AppShell } from "./layout/AppShell";
 import { MaintenanceScreen } from "./layout/MaintenanceScreen";
+import { authProviders } from "./lib/authProviders";
 import { isChunkError, reloadForNewBuild } from "./lib/lazy";
 import { connectRealtime } from "./lib/realtime";
 import { SECTIONS } from "./settings/sections";
@@ -10,9 +11,11 @@ import { SectionGate, SettingsLayout } from "./settings/SettingsLayout";
 
 // Pages load as separate chunks (route `lazy`), so the first download is the shell plus the page being opened. The router
 // keeps the current page on screen while the next one's chunk loads.
+// The sign-in page knows its social buttons before it first renders: the card is centered, and buttons added later would
+// move it.
 const signIn = async () => {
-  const { AuthPage } = await import("./pages/AuthPage");
-  return { element: <AuthPage /> };
+  const [{ AuthPage }, providers] = await Promise.all([import("./pages/AuthPage"), authProviders()]);
+  return { element: <AuthPage providers={providers} /> };
 };
 const boot = <div className="page" />;
 

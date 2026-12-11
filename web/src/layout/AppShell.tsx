@@ -116,9 +116,9 @@ export function AppShell() {
   const touch = useMediaQuery(`${PHONE}, (hover: none) and (pointer: coarse)`);
   useEffect(() => (snap && !touch ? installSnapScroll() : undefined), [snap, touch]);
 
-  if (me.isLoading) return <div className="auth-wrap"><Spinner /></div>;
+  if (me.isLoading) return <ShellFrame railed={railed} />;
   if (gate) return gate;
-  if (meta.isLoading) return <div className="auth-wrap"><Spinner /></div>;
+  if (meta.isLoading) return <ShellFrame railed={railed} />;
   if (me.error || !me.data) return <div className="auth-wrap"><div className="empty">Couldn't load your account. {errorMessage(me.error)}</div></div>;
 
   return (
@@ -147,6 +147,23 @@ export function AppShell() {
       {viewerUsed && <Suspense fallback={null}><FileViewerHost /></Suspense>}
       {pdfUsed && <Suspense fallback={null}><PdfHost /></Suspense>}
     </WorkspaceContext.Provider>
+  );
+}
+
+/** The shell's frame while `/me` and `/meta` load: the sidebar and the page in their places, so nothing moves when they
+ *  arrive. A spinner shows only when the wait is long (`.boot-spinner` fades in after half a second). */
+function ShellFrame({ railed }: { railed: boolean }) {
+  return (
+    <div className={cx("shell", railed && "sidebar-collapsed")} aria-busy="true">
+      <aside className="sidebar" />
+      <main className="main">
+        <div className="topbar" aria-hidden="true">
+          <span className="btn ghost icon" />
+          <span className="brand-name" style={{ fontSize: 18 }}>Plugboard</span>
+        </div>
+        <div className="page"><div className="boot-spinner"><Spinner /></div></div>
+      </main>
+    </div>
   );
 }
 

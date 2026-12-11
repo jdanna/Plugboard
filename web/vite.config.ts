@@ -112,6 +112,28 @@ function precompress(): Plugin {
   };
 }
 
+/** Preload links for the web fonts' Latin files (main.tsx imports them through @fontsource). Without them the browser asks
+ *  for a font only once text in it is laid out, after the app's first render: text draws in the fallback font and then
+ *  reflows, and fitted column widths change (fields/measure.ts measures again on `loadingdone`). Other subsets load on
+ *  demand. `crossorigin`: fonts load in CORS mode, and a preload without it would be fetched a second time. */
+function fontPreload(): Plugin {
+  const fonts = ["hanken-grotesk-latin-wght-normal-", "bricolage-grotesque-latin-wght-normal-"];
+  let base = "/";
+  return {
+    name: "plugboard-font-preload",
+    apply: "build",
+    configResolved(config) { base = config.base; },
+    transformIndexHtml(_html, ctx) {
+      const files = Object.keys(ctx.bundle ?? {});
+      return fonts.map((prefix) => {
+        const file = files.find((f) => f.startsWith(`assets/${prefix}`) && f.endsWith(".woff2"));
+        if (!file) throw new Error(`plugboard-font-preload: no ${prefix}*.woff2 in the bundle`);
+        return { tag: "link", attrs: { rel: "preload", as: "font", type: "font/woff2", crossorigin: "", href: `${base}${file}` }, injectTo: "head" as const };
+      });
+    },
+  };
+}
+
 /** The edition of the build (src/edition.tsx): with PLUGBOARD_EDITION=selfhost, every import of src/edition.tsx gets
  *  src/edition.selfhost.tsx, so nothing from src/saas/ is bundled. The self-hosted Docker images set it. */
 function edition(): Plugin {
@@ -129,7 +151,7 @@ function edition(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [edition(), react(), mdiIcons(), pdfjs(), precompress()],
+  plugins: [edition(), react(), mdiIcons(), pdfjs(), fontPreload(), precompress()],
   build: {
     // Pages, settings sections and big panels are lazy (see App.tsx); keep the largest chunk under this so a static import
     // that drags them back into the first load shows up as a warning.

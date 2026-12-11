@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Field, Spinner } from "../../components/ui/primitives";
+import { Field, Skeleton } from "../../components/ui/primitives";
 import { useToast } from "../../components/ui/toast";
 import { api, errorMessage } from "../../lib/api";
 import { authClient } from "../../lib/auth";
@@ -56,7 +56,7 @@ export function SecuritySection() {
   return (
     <SettingsSection title="Security">
       <SettingsCard title="Password">
-        {accounts.isLoading ? <Spinner /> : !hasPassword && social.length ? (
+        {accounts.isLoading ? <Skeleton rows={3} /> : !hasPassword && social.length ? (
           <p className="muted">
             You sign in with {social.map((p) => p[0].toUpperCase() + p.slice(1)).join(" or ")}, so there's no
             password to change. An owner can set one for you under Organization → Users.
@@ -81,9 +81,17 @@ export function SecuritySection() {
           </form>
         )}
       </SettingsCard>
-      {me.data && !accounts.isLoading && <TwoStepCard me={me.data} hasPassword={!!hasPassword} />}
-      {me.data && !accounts.isLoading && (
-        <PasskeysCard hasPassword={!!hasPassword} />
+      {/* Their places are held while the sign-in methods load, so the page doesn't grow card by card. */}
+      {accounts.isLoading ? (
+        <>
+          <SettingsCard title="Two-step verification"><Skeleton rows={1} /></SettingsCard>
+          <SettingsCard title="Passkeys"><Skeleton rows={1} /></SettingsCard>
+        </>
+      ) : me.data && (
+        <>
+          <TwoStepCard me={me.data} hasPassword={!!hasPassword} />
+          <PasskeysCard hasPassword={!!hasPassword} />
+        </>
       )}
     </SettingsSection>
   );

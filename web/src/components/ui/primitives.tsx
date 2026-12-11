@@ -197,6 +197,11 @@ export function Field({ label, hint, children, error }: { label: string; hint?: 
   );
 }
 
+/** A page title's placeholder: the `h1` of PageTitle with a bar in it, so it is exactly as tall as the title that replaces it. */
+export function TitleSkeleton({ className = "board-title" }: { className?: string }) {
+  return <h1 className={className} aria-hidden="true"><span className="sk-bar sk-title" /></h1>;
+}
+
 /** Placeholder bars shown while content loads. */
 export function Skeleton({ rows = 6, header = false }: { rows?: number; header?: boolean }) {
   return (

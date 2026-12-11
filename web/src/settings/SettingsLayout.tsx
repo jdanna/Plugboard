@@ -1,8 +1,10 @@
 import { Suspense, useLayoutEffect, useRef } from "react";
+import { Skeleton } from "../components/ui/primitives";
 import { Navigate, NavLink, Outlet } from "react-router";
 import { useWorkspace } from "../layout/workspace";
 import { useMe } from "../lib/hooks";
 import { cx } from "../lib/util";
+import { SettingsCard, SettingsSection } from "./Section";
 import { GROUPS, groupLabel, visibleSections, type SettingsSectionDef } from "./sections";
 
 /** One settings area: the section nav (a tab strip on phones) beside the current section. */
@@ -11,7 +13,8 @@ export function SettingsLayout() {
   const workspace = useWorkspace();
   const sections = visibleSections(me.data, workspace);
   const link = (s: SettingsSectionDef, className: string) => (
-    <NavLink key={s.path} to={`/settings/${s.path}`} end className={({ isActive }) => cx(className, isActive && "active")}>
+    <NavLink key={s.path} to={`/settings/${s.path}`} end className={({ isActive }) => cx(className, isActive && "active")}
+      onPointerEnter={s.component.preload} onFocus={s.component.preload}>
       {s.icon} <span>{s.label}</span>
     </NavLink>
   );
@@ -59,5 +62,7 @@ export function SectionGate({ section }: { section: SettingsSectionDef }) {
   if (!me.data) return null;
   if (!section.visible(me.data, workspace)) return <Navigate to="/settings/profile" replace />;
   const Section = section.component;
-  return <Suspense fallback={null}><Section /></Suspense>;
+  // While the section's chunk loads, its title is already in place.
+  const loading = <SettingsSection title={section.label}><SettingsCard><Skeleton rows={3} /></SettingsCard></SettingsSection>;
+  return <Suspense fallback={loading}><Section /></Suspense>;
 }

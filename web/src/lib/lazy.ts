@@ -1,8 +1,9 @@
 import { lazy, useState, type ComponentType } from "react";
 
-/** `React.lazy` for a named export: the module becomes its own chunk, fetched the first time the component renders. */
+/** `React.lazy` for a named export: the module becomes its own chunk, fetched the first time the component renders.
+ *  `preload` fetches it earlier (a pointer on a link to it), so the render that follows waits less. */
 export function lazyNamed<M extends Record<K, ComponentType<any>>, K extends keyof M>(load: () => Promise<M>, name: K) {
-  return lazy(async () => ({ default: (await load())[name] }));
+  return Object.assign(lazy(async () => ({ default: (await load())[name] })), { preload: () => { void load().catch(() => {}); } });
 }
 
 /** True from the first time `open` is true: mount a lazy dialog only once it's been used, then keep it mounted so its

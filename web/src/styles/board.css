@@ -16,7 +16,7 @@
 .toolbar .btn.active { color: var(--accent); border-color: rgba(var(--accent-rgb), 0.4); background: rgba(var(--accent-rgb), 0.08); }
 /* Board pages never grow taller than the window: the header, view tabs and toolbar stay put and
    the active tab scrolls inside the remaining space (big tables virtualize against .board-body). */
-.page.board-page { display: flex; flex-direction: column; overflow: hidden; }
+.page.board-page { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
 .board-tabs-root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .board-tab-content[data-state="active"] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .board-tab-content.scroll { overflow: auto; }

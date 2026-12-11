@@ -15,7 +15,7 @@ import { holdsDates } from "../fields/dates";
 import { fitWidth } from "../fields/measure";
 import { PageTitle } from "../components/ui/PageTitle";
 import { TabStrip } from "../components/ui/TabStrip";
-import { Skeleton } from "../components/ui/primitives";
+import { Skeleton, TitleSkeleton } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
 import { openPublicLinks } from "../layout/publicLinks";
 import { useFollowWorkspace, useWorkspace } from "../layout/workspace";
@@ -138,7 +138,15 @@ export function BoardPage() {
     if (canEditRole(ws.role) && !full) setCreating(true);
   }, [params, board.data, ws, setParams, full]);
 
-  if (board.isLoading || switching) return <div className="page"><div className="board-head"><Skeleton header rows={8} /></div></div>;
+  // The loaded page's frame (title row, toolbar, body), so neither the title nor the toolbar moves when the board arrives,
+  // and the rows' placeholder sits where the rows will.
+  if (board.isLoading || switching) return (
+    <div className="page board-page" aria-busy="true">
+      <div className="board-head"><div className="board-title-row"><TitleSkeleton /><span className="spacer" /><span className="sk-bar sk-icon" /></div></div>
+      <div className="toolbar"><span className="sk-bar sk-tools" /></div>
+      <div className="board-body"><Skeleton rows={10} /></div>
+    </div>
+  );
   if (board.error || !board.data || !ctx) return <div className="page"><div className="page-inner"><div className="empty">Board not found.</div></div></div>;
   const b = board.data;
   const setTab = (t: string) => setParams((p) => { p.set("tab", t); return p; });

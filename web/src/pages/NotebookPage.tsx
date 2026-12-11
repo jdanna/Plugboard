@@ -5,7 +5,7 @@ import { useNavigate, useParams } from "react-router";
 import { useRowParam } from "../board/context";
 import { RowPanel } from "../board/lazy";
 import { ActionMenu, WithContextMenu } from "../components/ui/menu";
-import { Skeleton } from "../components/ui/primitives";
+import { Skeleton, TitleSkeleton } from "../components/ui/primitives";
 import { useFollowWorkspace, useWorkspace } from "../layout/workspace";
 import { api } from "../lib/api";
 import { textareaTabKeys } from "../lib/indent";
@@ -23,12 +23,21 @@ import { ConflictBanner } from "../notebooks/Conflict";
 import { NotebookEditor, type NotebookEditorHandle } from "../notebooks/Editor";
 import { useNotebookSync } from "../notebooks/sync";
 
+/** A notebook page while it loads: NotebookView's frame, so the title stays where it shows. `bare`: on a public link. */
+export function NotebookLoading({ bare = false }: { bare?: boolean }) {
+  return (
+    <div className={cx("page notebook-page", bare && "public-page")} aria-busy="true">
+      <div className="notebook-wrap"><div className="notebook-top"><div className="notebook-head"><TitleSkeleton /></div></div><Skeleton rows={8} /></div>
+    </div>
+  );
+}
+
 export function NotebookPage() {
   const { notebookId } = useParams();
   const nb = useNotebook(notebookId);
   const switching = useFollowWorkspace(nb.data?.workspace_id);
   // The editor keeps its own document, so it starts over only when another notebook opens.
-  if (nb.isLoading || switching) return <div className="page"><div className="notebook-wrap"><Skeleton header rows={8} /></div></div>;
+  if (nb.isLoading || switching) return <NotebookLoading />;
   if (nb.error || !nb.data) return <div className="page"><div className="page-inner"><div className="empty">Notebook not found.</div></div></div>;
   return <NotebookView key={nb.data.id} notebook={nb.data} />;
 }

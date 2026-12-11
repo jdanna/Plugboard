@@ -32,15 +32,19 @@ export interface SettingsSectionDef {
   path: string;
   label: string;
   icon: ReactNode;
-  component: ComponentType;
+  /** `preload` (lazyNamed): fetch the section's chunk before it is opened. */
+  component: ComponentType & { preload?: () => void };
   visible: (me: Me, workspace: Workspace | undefined) => boolean;
+  /** Organization sections only: the place in the nav, low first. The editions' sections fit between the shared ones
+   *  (Workspaces 10, Users 20, Retention 30, Audit log 50, Database size 70). */
+  order?: number;
 }
 
 const always = () => true;
 const workspaceAdmin = (_: Me, ws: Workspace | undefined) => !!ws && isAdmin(ws.role);
 const superadmin = (me: Me) => !!me.superadmin;
 
-export const SECTIONS: SettingsSectionDef[] = [
+const ALL: SettingsSectionDef[] = [
   { group: "account", path: "profile", label: "Profile", icon: <PersonIcon />, component: ProfileSection, visible: always },
   { group: "account", path: "appearance", label: "Appearance", icon: <BlendingModeIcon />, component: AppearanceSection, visible: always },
   { group: "account", path: "notifications", label: "Notifications", icon: <BellIcon />, component: NotificationsSection, visible: always },
@@ -51,12 +55,18 @@ export const SECTIONS: SettingsSectionDef[] = [
   { group: "workspace", path: "workspace/integrations", label: "Integrations", icon: <Component1Icon />, component: IntegrationsSection, visible: workspaceAdmin },
   { group: "workspace", path: "workspace/webhooks", label: "Webhooks", icon: <Share1Icon />, component: WebhooksSection, visible: workspaceAdmin },
   ...editionSections.first,
-  { group: "server", path: "server/workspaces", label: "Workspaces", icon: <LayersIcon />, component: WorkspacesSection, visible: superadmin },
-  { group: "server", path: "server/users", label: "Users", icon: <TokensIcon />, component: UsersSection, visible: superadmin },
-  { group: "server", path: "server/retention", label: "Retention", icon: <ArchiveIcon />, component: RetentionSection, visible: superadmin },
-  { group: "server", path: "server/database", label: "Database size", icon: <CubeIcon />, component: DatabaseSection, visible: superadmin },
-  { group: "server", path: "server/audit", label: "Audit log", icon: <ActivityLogIcon />, component: AuditLogSection, visible: superadmin },
+  { group: "server", path: "server/workspaces", label: "Workspaces", icon: <LayersIcon />, component: WorkspacesSection, visible: superadmin, order: 10 },
+  { group: "server", path: "server/users", label: "Users", icon: <TokensIcon />, component: UsersSection, visible: superadmin, order: 20 },
+  { group: "server", path: "server/retention", label: "Retention", icon: <ArchiveIcon />, component: RetentionSection, visible: superadmin, order: 30 },
+  { group: "server", path: "server/audit", label: "Audit log", icon: <ActivityLogIcon />, component: AuditLogSection, visible: superadmin, order: 50 },
+  { group: "server", path: "server/database", label: "Database size", icon: <CubeIcon />, component: DatabaseSection, visible: superadmin, order: 70 },
   ...editionSections.last,
+];
+
+/** Every section: Account and Workspace ones as listed, then the Organization ones by `order`. */
+export const SECTIONS: SettingsSectionDef[] = [
+  ...ALL.filter((s) => s.group !== "server"),
+  ...ALL.filter((s) => s.group === "server").sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity)),
 ];
 
 export const GROUPS: SettingsGroup[] = ["account", "workspace", "server"];

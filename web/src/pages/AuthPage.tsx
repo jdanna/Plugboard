@@ -1,16 +1,16 @@
 import { GitHubLogoIcon } from "@radix-ui/react-icons";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { BrandMark } from "../components/ui/BrandMark";
 import { Field } from "../components/ui/primitives";
-import { authClient, authProviders } from "../lib/auth";
+import { authClient } from "../lib/auth";
 import { canUsePasskeys, looksLikeTotp, needsSecondStep, passkeyCancelled, signInWithPasskey, verifyBackupCode, verifyTotp } from "../lib/twoStep";
 
 /** Sign-in. There are no sign-ups: administrators add people (invites, Settings → Users). A person with two-step
  *  verification on types a code from the app (or a backup code) after the password. `?step=code`: the password was
  *  checked on another page (an invite, a password reset), and the code is next. */
-export function AuthPage() {
+export function AuthPage({ providers }: { providers: { social: string[] } }) {
   const [params] = useSearchParams();
   const next = params.get("next") || "/";
   const navigate = useNavigate();
@@ -21,8 +21,6 @@ export function AuthPage() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [providers, setProviders] = useState<{ social: string[] }>({ social: [] });
-  useEffect(() => { authProviders().then(setProviders); }, []);
 
   const signedIn = () => {
     qc.clear();

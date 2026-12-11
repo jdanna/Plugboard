@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useConfirm } from "../../components/ui/confirm";
 import { ActionMenu } from "../../components/ui/menu";
 import { usePrompt } from "../../components/ui/prompt";
-import { Avatar, Modal, Select, Spinner } from "../../components/ui/primitives";
+import { Avatar, Modal, Select, Skeleton, Spinner } from "../../components/ui/primitives";
 import { useToast } from "../../components/ui/toast";
 import { api } from "../../lib/api";
 import { useApiAction, useMe } from "../../lib/hooks";
@@ -84,7 +84,7 @@ function UserList() {
   return (
     <SettingsCard>
       <input className="input" placeholder="Search people…" aria-label="Search people" value={q} onChange={(e) => setQ(e.target.value)} />
-      {users.isLoading && <Spinner />}
+      {users.isLoading && <Skeleton rows={3} />}
       <div className="settings-subsection">
         {list.map((u) => (
           <div key={u.id} className="list-row">

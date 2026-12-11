@@ -106,7 +106,9 @@
   background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: blur(14px);
 }
 
-.page { flex: 1; overflow: auto; min-height: 0; overscroll-behavior: none; }
+.page { flex: 1; overflow: auto; min-height: 0; overscroll-behavior: none; scrollbar-gutter: stable; }
+/* AppShell's frame while the account loads: a spinner only for a long wait. */
+.boot-spinner { display: grid; place-items: center; height: 100%; animation: fade-in 0.2s 0.5s both; }
 .page-inner { max-width: 1180px; margin: 0 auto; padding: 36px 32px 80px; }
 .page-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 28px; flex-wrap: wrap; }
 

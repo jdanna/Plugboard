@@ -2,7 +2,7 @@ import { ChevronDownIcon, GearIcon, PlusIcon, TrashIcon } from "@radix-ui/react-
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { useConfirm } from "../../components/ui/confirm";
-import { Select, Spinner, WorkspaceIcon } from "../../components/ui/primitives";
+import { Select, Skeleton, WorkspaceIcon } from "../../components/ui/primitives";
 import { NewWorkspaceDialog } from "../../layout/NewWorkspaceDialog";
 import { useSetWorkspace } from "../../layout/workspace";
 import { api } from "../../lib/api";
@@ -34,7 +34,7 @@ export function WorkspacesSection() {
         ? <p className="hint">{count} of {limit} workspace{limit === 1 ? "" : "s"} in your plan.</p>
         : <PlanNote>Your plan allows {limit} workspace{limit === 1 ? "" : "s"}, and {limit === 1 ? "it is" : "all are"} in use.</PlanNote>)}
       <SettingsCard>
-        {workspaces.isLoading && <Spinner />}
+        {workspaces.isLoading && <Skeleton rows={3} />}
         {workspaces.data?.map((w) => (
           <div key={w.id} className="ws-block">
             <button className="list-row ws-row" onClick={() => setOpen(open === w.id ? null : w.id)} aria-expanded={open === w.id}>
