@@ -15,10 +15,10 @@ import type { Ctx } from "../../ctx";
 import { ids } from "../../db/sql";
 import { typesWith } from "../../fields/base";
 import type { IntegrationConnection } from "../../models";
-import { type Choice, type ConnectionDetails, IntegrationError, type RecordData, type RemoteChange, type SyncHints } from "../base";
+import { type Choice, type ConnectionDetails, IntegrationError, type LightHit, type RecordData, type RemoteChange, type SyncHints } from "../base";
 import type { Api, ApiResponse } from "../http";
 import { RUN_STATUS } from "./entities";
-import { MAX_RUN_MINUTES, REPO_RELEASES_QUERY, SUB_ISSUES_QUERY, fileName, normalizeNode, releaseFromRest, repoVars } from "./graphql";
+import { MAX_RUN_MINUTES, REPO_RELEASES_QUERY, SUB_ISSUES_QUERY, fileName, normalizeNode, releaseFromRest, repoVars, workflowRunFromRest } from "./graphql";
 import { normalizeOpts } from "./namedItems";
 import { RepoIndex } from "./repos";
 import { splitList } from "./status";
@@ -417,6 +417,49 @@ export async function listStage3(host: Stage3Host, api: Api, entity: string, whe
   if (statuses.length) recs = recs.filter((x) => statuses.includes(String(x.status)));
   const next = runs.length >= PAGE && page < RUN_PAGES ? { i, page: page + 1 } : i + 1 < repos.length ? { i: i + 1 } : null;
   return [recs, next];
+}
+
+/** Repositories that one search of runs or releases reads, and the newest records it reads of each. */
+const SEARCH_REPOS_STAGE3 = 5;
+const SEARCH_NEWEST = 50;
+
+/** The picker's search of workflow runs and releases (`Provider.searchLight`). GitHub has no search of them: the
+ *  newest SEARCH_NEWEST of each repository are read (runs: one REST list; releases: one GraphQL page), the repositories
+ *  together, and the words are matched here against the name, the title, the branch, the tag and the status. The
+ *  repositories: the one that the text starts with (`owner/repo deploy`), else those whose name holds a word, then
+ *  the first ones, SEARCH_REPOS_STAGE3 in all. Newest first. Nothing is stored: the pick reads the record. Without the
+ *  permission, an error that says what to do (an empty list would look like "no runs"). */
+export async function searchStage3(host: Stage3Host, api: Api, entity: string, q: string, limit: number): Promise<LightHit[]> {
+  if (!kindReadable(api.settings, entity)) {
+    throw permissionRefusal(entity === "WorkflowRun" ? "read workflow runs" : "read releases", entity === "WorkflowRun" ? "Actions" : "Contents");
+  }
+  const all = host.repos(api.settings);
+  const named = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+):?\s*(.*)$/.exec(q.trim());
+  const one = named ? all.find((r) => r.name.toLowerCase() === named[1].toLowerCase()) : undefined;
+  const words = (one ? named![2] : q).toLowerCase().split(/\s+/).filter(Boolean);
+  const holds = (r: Repo) => words.some((w) => r.name.toLowerCase().includes(w));
+  const repos = one ? [one] : [...all.filter(holds), ...all.filter((r) => !holds(r))].slice(0, SEARCH_REPOS_STAGE3);
+  const read = async (repo: Repo): Promise<RecordData[]> => {
+    try {
+      if (entity === "WorkflowRun") {
+        const r = await host.call(api, "GET", `/repos/${repo.name}/actions/runs`, { params: { per_page: SEARCH_NEWEST, exclude_pull_requests: true }, ok: [403, 404] });
+        return r.status >= 400 ? [] : listOf(r, "workflow_runs").map((x) => workflowRunFromRest(x, { repo: { full_name: repo.name, node_id: repo.node_id } }));
+      }
+      const { data } = await host.gql(api, REPO_RELEASES_QUERY, { ...repoVars(repo.name)!, first: SEARCH_NEWEST, after: null });
+      return ((obj(data?.repository?.releases)?.nodes ?? []) as unknown[]).map((n) => normalizeNode(n)).filter((x) => x?.entity === "Release").map((x) => x!.record);
+    } catch (e) {
+      // The repository left the installation, or GitHub refused the kind there: the other repositories still answer.
+      if (e instanceof IntegrationError && [403, 404].includes(e.remoteStatus ?? 0)) return [];
+      throw e;
+    }
+  };
+  const found = (await Promise.all(repos.map(read))).flat().filter((r) => r.id);
+  const hay = (r: RecordData) => [r.display, r.fields.title, r.fields.branch, r.fields.event, r.fields.workflow_file, r.fields.tag, r.fields.name, r.status]
+    .map((v) => text(v).toLowerCase()).join(" ");
+  // A word that only chose the repositories matches through the name in `display`.
+  const hits = found.filter((r) => words.every((w) => hay(r).includes(w)));
+  hits.sort((a, b) => (time(b.version) ?? 0) - (time(a.version) ?? 0));
+  return hits.slice(0, Math.max(1, limit)).map((r) => ({ id: r.id, name: r.display, status: r.status, url: text(r.fields.url) || null }));
 }
 
 /** Subitems of an issue import: the sub-issues of each issue (one level; `ImportChild.sameKind`). */

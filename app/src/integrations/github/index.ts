@@ -44,7 +44,7 @@ import { appJwt } from "./jwt";
 import { RepoIndex, listRepos, renamedRepos } from "./repos";
 import {
   type Stage3Host, STAGE3_PERMISSION, createDraftRelease, kindReadable, listStage3, matchesStage3, pollStage3, readsStage3, refreshInstallation,
-  runTimes, stage3Access, stage3Choices, stage3HintsWanted, stage3Notice, subIssues,
+  runTimes, searchStage3, stage3Access, stage3Choices, stage3HintsWanted, stage3Notice, subIssues,
 } from "./stage3";
 import { githubStatus, githubTransitions, listField, splitList } from "./status";
 
@@ -766,15 +766,26 @@ export class GitHub extends Provider {
     return out.slice(0, limit);
   }
 
-  /** The picker's search of issues and pull requests: only names and states (`SEARCH_LIGHT_QUERY`), and the groups of
+  /** The picker's search. Repositories: the connection's own list, without a request. Workflow runs and releases:
+   *  `searchStage3`. Issues and pull requests: only names and states (`SEARCH_LIGHT_QUERY`), and the groups of
    *  repositories asked together. A pull request's status is without its review here (Draft, Open, Merged, Closed):
-   *  the route shows a cached record's own status. A number or an address names one record, and the other kinds cost
+   *  the route shows a cached record's own status. A number or an address names one record, and milestones cost
    *  little: `search` reads those (null). */
   async searchLight(api: Api, entity: string, q: string, limit: number): Promise<LightHit[] | null> {
     const t = q.trim();
+    limit = Math.max(1, Math.min(limit, PAGE));
+    if (entity === "Repository") {
+      // The connection keeps its repositories: no request. The pick reads the one that is linked.
+      const web = this.bases(api).web;
+      return reposOf(api.settings).filter((r) => r.node_id && r.name.toLowerCase().includes(t.toLowerCase())).slice(0, limit)
+        .map((r) => ({ id: String(r.node_id), name: r.name, status: null, url: `${web}/${r.name}` }));
+    }
+    if (entity in STAGE3_PERMISSION) {
+      api.attempts = 1; // a person waits
+      return searchStage3(this.stage3, api, entity, t, limit);
+    }
     if ((entity !== "Issue" && entity !== "PullRequest") || this.parseRef(api, t)) return null;
     api.attempts = 1; // a person waits
-    limit = Math.max(1, Math.min(limit, PAGE));
     const queries = searchQueries(entity, {}, reposOf(api.settings).map((r) => r.name)).slice(0, 3);
     const words = t.replace(/[^\p{L}\p{N}\s_.@/-]/gu, " ").trim();
     const pages = await Promise.all(queries.map((query) =>

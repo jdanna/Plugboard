@@ -95,13 +95,12 @@ describe("the light search", () => {
     expect(cachedRows(c)).toEqual([]);
   });
 
-  it("leaves a number, an address and the other kinds to the full search", async () => {
+  it("leaves a number, an address and milestones to the full search", async () => {
     const c = await ready();
     gh.addIssue(web, { title: "Login fails" });
     const p = github(), a = await apiOf(c);
     expect(await p.searchLight(a, "Issue", "#1", 20)).toBeNull();
     expect(await p.searchLight(a, "Issue", `${web}#1`, 20)).toBeNull();
-    expect(await p.searchLight(a, "Repository", "web", 20)).toBeNull();
     expect(await p.searchLight(a, "Milestone", "", 20)).toBeNull();
     expect(calls(/graphql/)).toEqual([]);
   });
