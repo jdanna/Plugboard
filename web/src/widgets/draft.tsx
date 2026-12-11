@@ -1,7 +1,7 @@
 /** Filling in an item before it exists, for widgets' "New item": the item panel's field editors over a draft instead of a
  *  row, nothing written until the dialog's Create. The widget's columns show first ("Show N more columns" adds the board's
  *  others); only what's showing is written, so hiding the extra columns again leaves out what was typed there. */
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { BOARD_FULL_HINT, BoardContext, type BoardCtx } from "../board/context";
 import { orderedPresets } from "../board/gridShared";
 import { PropRow } from "../board/PropList";
@@ -10,7 +10,7 @@ import { fieldUI } from "../fields/registry";
 import { acceptsUploads, isEditableType, isEmptyValue } from "../fields/types";
 import { useCreateRow } from "../lib/hooks";
 import type { Board, Field, Row } from "../lib/types";
-import { cx } from "../lib/util";
+import { cx, MOD_KEY } from "../lib/util";
 
 /** What an editor gave (`raw`, what's written) and what it shows (`shown`: connections show titles, write ids). */
 export type Draft = Record<string, { raw: unknown; shown: unknown }>;
@@ -83,16 +83,22 @@ export function NewItemDialog({ ctx, first, groupId, initial = {}, onClose }: {
   const presets = orderedPresets(board);
   const preset = presets.find((p) => p.id === presetId);
   const { fields, hidden } = draftFields(board, first, more);
+  const blocked = create.isPending || ctx.full;
   const submit = () => create.mutate({ values: draftValues(draft, fields), group_id: groupId, preset_id: preset?.id }, { onSuccess: onClose });
+  // Ctrl+Enter (⌘+Enter) creates the item too. The Modal calls it after the focused editor has saved, so it reads the
+  // latest render's draft through the ref.
+  const submitLatest = useRef(submit);
+  submitLatest.current = () => { if (!blocked) submit(); };
+  const onSubmitKey = useCallback(() => submitLatest.current(), []);
   return (
-    <Modal open onOpenChange={(o) => !o && onClose()} title={`New item in ${board.name}`}
+    <Modal open onOpenChange={(o) => !o && onClose()} title={`New item in ${board.name}`} onSubmitKey={onSubmitKey}
       aside={presets.length > 0 && (
         <Select value={preset ? preset.id : BLANK} onChange={setPresetId} ariaLabel="Preset"
           options={[{ value: BLANK, label: "Blank item" }, ...presets.map((p) => ({ value: p.id, label: p.name }))]} />
       )}
       footer={<>
         <button className="btn ghost" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={create.isPending || ctx.full} title={ctx.full ? BOARD_FULL_HINT : undefined} onClick={submit}>Create</button>
+        <button className="btn primary" disabled={blocked} title={ctx.full ? BOARD_FULL_HINT : `Create (${MOD_KEY}+Enter)`} onClick={submit}>Create</button>
       </>}>
       <div className="pair-side">
         <DraftForm board={board} ctx={ctx} fields={fields} hidden={hidden} more={more} setMore={setMore} draft={draft} setDraft={setDraft} />

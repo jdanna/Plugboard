@@ -24,13 +24,23 @@ function overlayOnly(e: { detail: { originalEvent: PointerEvent }; preventDefaul
 }
 
 export function Modal({
-  open, onOpenChange, title, aside, description, children, wide, footer, className,
+  open, onOpenChange, title, aside, description, children, wide, footer, className, onSubmitKey,
 }: {
   open: boolean; onOpenChange: (o: boolean) => void; title: ReactNode; description?: ReactNode; children?: ReactNode; wide?: boolean; footer?: ReactNode;
   className?: string;
   /** Controls at the right end of the title's line. */
   aside?: ReactNode;
+  /** Ctrl+Enter (⌘+Enter on a Mac) anywhere in the dialog, its popovers too, unless something in it used the key. The
+   *  focused field is blurred first, so an editor that saves on blur has saved; the call comes after that render. */
+  onSubmitKey?: () => void;
 }) {
+  const submitKey = (e: React.KeyboardEvent) => {
+    if (!onSubmitKey || e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.defaultPrevented || e.repeat
+      || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    window.setTimeout(onSubmitKey);
+  };
   const heading = <Dialog.Title className="dialog-title">{title}</Dialog.Title>;
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -39,7 +49,7 @@ export function Modal({
             element's context menu (the sidebar's, a page's or a widget's). */}
         <Dialog.Overlay className="overlay" onContextMenu={stop} />
         <Dialog.Content className={cx("dialog", wide && "wide", className)} aria-describedby={undefined} onContextMenu={stop}
-          onOpenAutoFocus={aside ? focusPastAside : undefined} onPointerDownOutside={overlayOnly}>
+          onOpenAutoFocus={aside ? focusPastAside : undefined} onPointerDownOutside={overlayOnly} onKeyDown={onSubmitKey ? submitKey : undefined}>
           {aside ? <div className="dialog-head">{heading}<div className="dialog-aside">{aside}</div></div> : heading}
           {description ? <Dialog.Description className="dialog-desc">{description}</Dialog.Description> : <div style={{ height: 14 }} />}
           {children}

@@ -144,3 +144,6 @@ export async function copy(text: string): Promise<void> {
     was?.focus();
   }
 }
+
+/** The name of the key that goes with Enter for a shortcut: ⌘ on Apple devices, else Ctrl. Both work everywhere. */
+export const MOD_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";

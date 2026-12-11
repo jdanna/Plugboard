@@ -3,7 +3,7 @@ import {
   Pencil1Icon, PlusIcon, SunIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { useFolders } from "../board/actions";
-import { BrandMark } from "../components/ui/BrandMark";
+import { ThemedBrandMark } from "../components/ui/BrandMark";
 import { EditionBanner, useChannel, useEditionGate } from "../edition";
 import { useConfirm } from "../components/ui/confirm";
 import { HoverScroll } from "../components/ui/HoverScroll";
@@ -198,7 +198,7 @@ function Sidebar({ onSearch, collapsed, onToggleCollapsed }: { onSearch: () => v
   return (
     <aside className="sidebar">
       <div className="sidebar-head">
-        <NavLink to="/" className="brand" title="Plugboard"><BrandMark /><span className="brand-name">Plugboard</span>{channel === "beta" && <span className="brand-beta" title="This workspace runs the beta version of Plugboard">Beta</span>}</NavLink>
+        <NavLink to="/" className="brand" title="Plugboard"><ThemedBrandMark /><span className="brand-name">Plugboard</span>{channel === "beta" && <span className="brand-beta" title="This workspace runs the beta version of Plugboard">Beta</span>}</NavLink>
         <InboxBell />
       </div>
       <DropdownMenu.Root>

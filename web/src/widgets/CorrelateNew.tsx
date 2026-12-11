@@ -7,14 +7,14 @@
  *  a line of another board's unmatched item, to that item. A connection the new item makes to one of those shows on its
  *  form, filled in. */
 import { Cross2Icon, PlusIcon } from "@radix-ui/react-icons";
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { BoardCtx } from "../board/context";
 import { Checkbox, Modal } from "../components/ui/primitives";
 import { boardLookup, cellText } from "../fields/text";
 import { api } from "../lib/api";
 import { useApiAction } from "../lib/hooks";
 import type { Field, Row } from "../lib/types";
-import { cx } from "../lib/util";
+import { cx, MOD_KEY } from "../lib/util";
 import { sourceColumns, type SourceRows } from "./chartData";
 import { createLinked, linkedColumns, linkField, type Linked } from "./correlate";
 import { DraftForm, draftFields, draftValues, type Draft } from "./draft";
@@ -103,8 +103,12 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
 
   const addable = data.flatMap((_, i) => (shown[i] ? [] : [i]));
   const cols = Math.min(3, data.length - addable.length);
+  // Ctrl+Enter (⌘+Enter) creates too. The Modal calls it after the focused editor has saved: the ref holds the latest render's.
+  const createLatest = useRef<() => Promise<void> | undefined>(create);
+  createLatest.current = () => (busy || !count ? undefined : create());
+  const onSubmitKey = useCallback(() => { void createLatest.current(); }, []);
   return (
-    <Modal open onOpenChange={(o) => !o && onClose()} title="New item" wide className={cx(cols > 2 && "pair-dialog-3")}
+    <Modal open onOpenChange={(o) => !o && onClose()} title="New item" wide className={cx(cols > 2 && "pair-dialog-3")} onSubmitKey={onSubmitKey}
       description={target ? (!count ? `Check a board to create an item linked to ${targetName}.`
         : count === 1 ? `Creates an item linked to ${targetName}.`
         : there ? `Creates ${count} items, each linked to ${targetName}.`
@@ -112,7 +116,7 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
         : linking ? `Creates ${count} items, each linked to the ${primary.board.name} item.` : "Check more than one board to create linked items."}
       footer={<>
         <button className="btn ghost" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={busy || !count} onClick={create}>{count > 1 ? `Create ${count}` : "Create"}</button>
+        <button className="btn primary" disabled={busy || !count} onClick={create} title={`Create (${MOD_KEY}+Enter)`}>{count > 1 ? `Create ${count}` : "Create"}</button>
       </>}>
       <div className={cx("pair-sides", `cols-${cols}`)}>{data.map((_, i) => shown[i] && side(i))}</div>
       {addable.length > 0 && (
