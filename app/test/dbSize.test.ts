@@ -245,10 +245,10 @@ describe("the report", () => {
     const c = ctx();
     startScan(c);
     // Read the first tables (board and row come early), then delete the small board for good.
-    while (db.meta<{ at: number }>(SCAN_KEY)!.at < 20 && scanSlice(c, { rows: 50 }));
+    while (db.meta<{ at: number }>(SCAN_KEY)!.at < 20 && scanSlice(c, { rows: 50, ms: 60_000 }));
     db.run('DELETE FROM "row" WHERE board_id = ?', w.small);
     db.run("DELETE FROM board WHERE id = ?", w.small);
-    while (scanSlice(c, { rows: 50 }));
+    while (scanSlice(c, { rows: 50, ms: 60_000 }));
     const r = db.meta<DbSizeReport>(REPORT_KEY)!;
     expect(r.boards.map((b) => b.id)).not.toContain(w.small);
     expect(sum(r)).toBe(50_000_000);
@@ -293,7 +293,7 @@ describe("the scan job", () => {
     const w = seed();
     const c = ctx();
     startScan(c);
-    scanSlice(c, { rows: 30 });
+    scanSlice(c, { rows: 30, ms: 60_000 });
     const s = ownerStatus(c, w.owner);
     expect(s.progress).toMatchObject({ rows_scanned: 30 });
     expect(s.progress!.tables_total).toBeGreaterThan(30);
