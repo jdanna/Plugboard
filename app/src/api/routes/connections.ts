@@ -208,7 +208,20 @@ router.post("/fields/:field_id/records/search", async (c) => {
   const q = b.q.trim().slice(0, 200);
   let stored: ExternalRecord[];
   try {
-    const found = await provider.search(await connections.api(ctx, conn), entity.key, q, b.limit);
+    const api = await connections.api(ctx, conn);
+    // A provider's light search (GitHub's issues and pull requests): names only, nothing stored. A hit that the cache
+    // holds is answered from the cache, as the board shows it. Any other hit is `pending`: `/records/pick` reads it
+    // whole before a cell links it.
+    const light = await provider.searchLight(api, entity.key, q, b.limit);
+    if (light) {
+      const cached = records.getMany(ctx, conn.id, entity.key, light.map((h) => h.id));
+      return c.json(light.map((h) => {
+        const rec = cached.get(h.id);
+        if (rec && !rec.deleted) return options(conn, provider, entity, [rec])[0];
+        return { id: h.id, name: h.name, status: h.status, url: h.url, missing: false, pending: true };
+      }));
+    }
+    const found = await provider.search(api, entity.key, q, b.limit);
     // A change it finds reaches the rows linking the record.
     stored = ctx.db.tx(() => (connections.getConnection(ctx, conn.id) ? sync.observed(ctx, conn, entity.key, found) : []));
   } catch (e) {

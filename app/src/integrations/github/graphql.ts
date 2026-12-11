@@ -121,6 +121,19 @@ export const SEARCH_QUERY = [`query Search($q: String!, $first: Int!, $after: St
   }
 }`, ISSUE_FIELDS, pullFields({ checks: true })].join("\n");
 
+/** The same search for a picker: only what a list of hits shows. The full fragments cost GitHub up to 20 times the
+ *  time for pull requests (`commits`, `additions`, `reviewDecision`). The aliases are those of the full fragments, so
+ *  the normalizers read these nodes too. Variables: `q`, `first`. */
+export const SEARCH_LIGHT_QUERY = `query SearchLight($q: String!, $first: Int!) {
+  search(query: $q, type: ISSUE, first: $first) {
+    nodes {
+      __typename
+      ... on Issue { id number title url issueState: state stateReason repository { id nameWithOwner } }
+      ... on PullRequest { id number title url pullState: state isDraft repository { id nameWithOwner } }
+    }
+  }
+}`;
+
 /** Only the count of a search (an import's preview). Variables: `q`. */
 export const COUNT_QUERY = `query Count($q: String!) {
   search(query: $q, type: ISSUE, first: 1) { issueCount }

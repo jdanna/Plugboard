@@ -8677,6 +8677,11 @@
       "title": "Name",
       "type": "string"
      },
+     "pending": {
+      "description": "A search found the record, and the server has not read it yet: read it with `/records/pick` before a cell links it.",
+      "title": "Pending",
+      "type": "boolean"
+     },
      "status": {
       "anyOf": [
        {

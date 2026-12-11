@@ -53,6 +53,9 @@ export interface RequestOpts {
   content?: Uint8Array | string | null;
   headers?: Record<string, string> | null;
   auth?: boolean;
+  /** Attempts in all (default `RETRIES`). 1 for a read that a person waits for: an error now is better than one after
+   *  the waits of four attempts. A 401 still asks once more with a new token. */
+  attempts?: number;
 }
 
 /** Requests in flight per connection (`Provider.maxConcurrency`). */
@@ -136,6 +139,9 @@ export class Api {
   unlinkedWanted: Set<string> | null = null;
   /** What a provider keeps while one Api lives (Drive's folder names, Scope's account). */
   readonly scratch = new Map<string, unknown>();
+  /** Attempts of each request of this Api (`RequestOpts.attempts`), when the request names none. A provider sets 1
+   *  for a read that a person waits for (a picker, a list of a step). */
+  attempts: number | null = null;
   sleeper: (seconds: number) => Promise<unknown> = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
 
   private constructor(readonly ctx: Ctx, conn: IntegrationConnection, readonly provider: Provider, sealed: Record<string, any>, tokens: Record<string, any>) {
@@ -202,7 +208,9 @@ export class Api {
     const label = this.provider.label;
     const target = withParams(url, opts.params);
     let refreshed = false;
-    for (let attempt = 0; attempt < RETRIES; attempt++) {
+    // With fewer attempts than RETRIES, the one repeat after a 401 comes on top.
+    let attempts = Math.max(1, Math.min(opts.attempts ?? this.attempts ?? RETRIES, RETRIES));
+    for (let attempt = 0; attempt < attempts; attempt++) {
       const headers: Record<string, string> = { ...(opts.headers ?? {}) };
       if (auth) Object.assign(headers, await this.provider.authHeaders(this));
       let body: BodyInit | undefined;
@@ -225,17 +233,18 @@ export class Api {
         if (write) {
           throw new IntegrationError(`${label} didn't answer (${kind}), so the change may or may not have been made: check ${label} before running it again`);
         }
-        if (attempt === RETRIES - 1) throw new IntegrationError(`Couldn't reach ${label}: ${kind}`);
+        if (attempt === attempts - 1) throw new IntegrationError(`Couldn't reach ${label}: ${kind}`);
         await this.sleep(2 ** attempt);
         continue;
       }
       if (r.status === 401 && auth && !refreshed && refreshable(this.provider)) {
         refreshed = true;
+        if (attempts < RETRIES) attempts++;
         await this.refresh({ force: true });
         continue;
       }
       if (r.status === 429 || (r.status >= 500 && !write)) {
-        if (attempt === RETRIES - 1) return r;
+        if (attempt === attempts - 1) return r;
         await this.sleep(retryAfter(r, attempt));
         continue;
       }

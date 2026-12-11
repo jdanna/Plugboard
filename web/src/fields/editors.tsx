@@ -2,7 +2,7 @@
 import {
   CheckIcon, ChevronDownIcon, ClockIcon, Cross2Icon, DotsHorizontalIcon, DownloadIcon, Pencil1Icon, PlayIcon, PlusIcon, StopIcon, TrashIcon, UploadIcon,
 } from "@radix-ui/react-icons";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DropdownMenu, Popover } from "radix-ui";
 import { cloneElement, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { flushSync } from "react-dom";
@@ -890,10 +890,11 @@ function RecordPicker({ field, selected, onPick }: { field: Field; selected: Rec
     queryFn: () => api.post<RecordOption[]>(`/fields/${field.id}/records/search`, { q: debounced }),
     staleTime: 30_000,
     retry: false,
+    placeholderData: keepPreviousData, // the list stays while the next search loads
   });
   const found = options.data ?? [];
   return (
-    <SearchList q={q} setQ={setQ} placeholder={`Search ${(entity?.label ?? "record").toLowerCase()}s…`} loading={options.isLoading}
+    <SearchList q={q} setQ={setQ} placeholder={`Search ${(entity?.label ?? "record").toLowerCase()}s…`} loading={options.isLoading || options.isPlaceholderData}
       empty={options.error ? errorMessage(options.error) : !options.isLoading && !found.length && `No ${(entity?.label ?? "record").toLowerCase()} matches`}
       onClear={selected ? () => onPick(null) : undefined} clearLabel="Unlink">
       {found.map((o) => (
@@ -911,9 +912,19 @@ export function RecordEditor({ field, value, onChange, mode, row }: EditorProps)
   const selected = value && typeof value === "object" ? (value as RecordValue) : null;
   const View = viewFor("record");
   const service = remoteFiles(field);
+  const run = useApiAction();
+  /** A hit that the server has not read yet (`pending`: a light search found it) is read first, so the cell can link it. */
+  const link = async (o: RecordOption | null) => {
+    if (!o?.pending) return onChange(o?.id ?? null, o ?? null);
+    const read = await run(() => api.post<RecordOption[]>(`/fields/${field.id}/records/pick`, { ids: [o.id] }).then((list) => {
+      if (!list.length) throw new Error("The record is gone, or the connection does not reach it");
+      return list[0];
+    }), { failed: `Couldn't link “${o.name}”` });
+    if (read) return onChange(read.id, read);
+  };
   const picker = (
     <>
-      <RecordPicker field={field} selected={selected} onPick={(o) => { setOpen(false); void onChange(o?.id ?? null, o ?? null); }} />
+      <RecordPicker field={field} selected={selected} onPick={(o) => { setOpen(false); void link(o); }} />
       {service && <RecordChoose field={field} service={service.service} onOpen={() => setOpen(false)} onPick={(o) => void onChange(o.id, o)} />}
       {service?.uploads && <RecordUpload field={field} row={row} service={service.service} replaces={!!selected && !selected.missing} onDone={() => setOpen(false)} />}
     </>

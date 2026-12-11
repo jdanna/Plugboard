@@ -634,6 +634,16 @@ export class FakeGithub {
         });
         return errors.length ? { data: { nodes }, errors } : { data: { nodes } };
       }
+      case "SearchLight": {
+        // Only what the light document asks for: a test sees a field that the picker's search must not read.
+        const found = this.search(String(v.q ?? ""), reach).slice(0, Number(v.first ?? 100));
+        const light = (i: FakeIssue): Obj => {
+          const n = this.gqlIssue(i, query);
+          const keep = i.pull ? ["__typename", "id", "number", "title", "url", "pullState", "isDraft", "repository"] : ["__typename", "id", "number", "title", "url", "issueState", "stateReason", "repository"];
+          return Object.fromEntries(keep.map((k) => [k, n[k]]));
+        };
+        return { data: { search: { nodes: found.map(light) } } };
+      }
       case "Search":
       case "Count": {
         const found = this.search(String(v.q ?? ""), reach);

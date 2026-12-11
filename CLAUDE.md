@@ -227,7 +227,8 @@ GitHub"), `manifest.ts` and `jwt.ts`, `markdown.ts`, `isWrite.ts`, `applied.ts`.
 
 - The base class `Provider` (`integrations/base.ts`) holds every hook, with defaults that keep older providers as they
   were: `appTokens`, `readsHints`, `webhookHints`, `hintsWanted`, `syncMinutes`, `ImportSpec.extraFilters`,
-  `ImportSpec.newStatuses`, `ImportChild.sameKind`, `waitWhere`, `listChoices` with a context, `isWrite` with a body,
+  `ImportSpec.newStatuses`, `ImportChild.sameKind`, `waitWhere`, `listChoices` with a context, `isWrite` with a body, `searchLight` (a picker's search of names only: a hit outside the
+  cache is `pending` and is read with `/records/pick`),
   `connectionDetails`, `connectionFields`, `connectionSettings`, `matchesFor`, `notApplied`, `mentions`, `resolveKey`,
   `mentionLabel`, `mentionNote`, `usableByHelp`.
 - The cursor's hints (`CursorHints`): the provider returns in its new cursor only the hints it did not read.

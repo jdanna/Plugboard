@@ -233,6 +233,14 @@ export function streamed(r: Response, contentType: string, filename: string | nu
 }
 
 /** One entry of a list a provider's step picks from: what's stored, how it's shown, a note beside it. */
+/** A record that a light search found (`Provider.searchLight`): what a picker shows, and no more. */
+export interface LightHit {
+  id: string;
+  name: string;
+  status: string | null;
+  url: string | null;
+}
+
 export interface Choice {
   value: string;
   label: string;
@@ -691,6 +699,14 @@ export class Provider {
   // ── records ──
   async search(_api: Api, _entity: string, _q: string, _limit: number): Promise<RecordData[]> {
     throw new IntegrationError(`${this.label} records of this kind can't be searched`);
+  }
+
+  /** The picker's search when a whole record costs the service much more than its name (GitHub: a pull request's
+   *  counts). The hits are not records and are never stored: the route answers a cached record from the cache and
+   *  marks any other hit `pending`, and `/records/pick` reads the one that a person picks. null (the default, and for
+   *  a search this way does not cover): the route calls `search`. */
+  async searchLight(_api: Api, _entity: string, _q: string, _limit: number): Promise<LightHit[] | null> {
+    return null;
   }
 
   /** These records, by id (unknown ones left out); the sync uses it to fill the cache and, without `changes`, to poll. */

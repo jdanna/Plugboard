@@ -22,7 +22,7 @@ import { ids } from "../../db/sql";
 import { type AppTokenRequest, edition } from "../../edition";
 import type { IntegrationConnection } from "../../models";
 import {
-  type ChangeSet, type Choice, type ConnectionDetails, type CursorHints, IntegrationError, OAuthError, Provider, type RecordData, type RemoteChange,
+  type ChangeSet, type Choice, type ConnectionDetails, type CursorHints, IntegrationError, type LightHit, OAuthError, Provider, type RecordData, type RemoteChange,
   type Snapshot, type SyncHints, usesPlatformApp,
 } from "../base";
 import type { ActionContext } from "../../automations/actions";
@@ -32,7 +32,7 @@ import { register } from "../registry";
 import { ENTITIES, IMPORTS, IMPORT_PROVIDER_FILTERS, STAGE3_IMPORTS } from "./entities";
 import {
   COUNT_QUERY, GRAPHQL_HEADERS, ISSUE_TYPES_QUERY, LABELS_QUERY, MILESTONE_ISSUES_QUERY, NODES_BATCH, REPO_ISSUES_QUERY, REPO_MILESTONES_QUERY,
-  SEARCH_QUERY, issueFromRest, issueStates, milestoneStates, nodesQuery, normalizeNode, pullStates, recordsOfNodes, repoPullsQuery, repoVars,
+  SEARCH_LIGHT_QUERY, SEARCH_QUERY, issueFromRest, issueStates, milestoneStates, nodesQuery, normalizeNode, pullStates, recordsOfNodes, repoPullsQuery, repoVars,
   searchQueries, withoutIssueType,
 } from "./graphql";
 import { hintsOf, installationOf, verifySignature } from "./hints";
@@ -285,6 +285,9 @@ export class GitHub extends Provider {
   /** `gql` with a query that may ask for the checks of pull requests. Without the Checks permission GitHub refuses that
    *  field: the connection then reads without it (until the Worker restarts). */
   private async gqlChecked(api: Api, build: (checks: boolean) => string, variables: Obj): Promise<{ data: Obj | null; errors: Obj[] }> {
+    // An installation whose permissions say that it reads no checks is not asked for them (no refused first request
+    // after each restart). Unknown permissions: asked.
+    if (!NO_CHECKS.has(api.connId) && checksRefused(api.settings.permissions)) NO_CHECKS.add(api.connId);
     const checks = !NO_CHECKS.has(api.connId);
     // Issue types (stage 3): GitHub does not document the permission of `issueType`. A refusal reads without it.
     const query = (c: boolean) => (NO_TYPES.has(api.connId) ? withoutIssueType(build(c)) : build(c));
@@ -742,14 +745,12 @@ export class GitHub extends Provider {
     // A number or an address names the record: no search request.
     const ref = this.parseRef(api, t);
     if (ref) {
-      const out: RecordData[] = [];
-      for (const repo of ref.repos) {
-        if (!reposOf(api.settings).some((r) => r.name.toLowerCase() === repo.toLowerCase())) continue;
-        const hit = await this.byNumber(api, repo, ref.number);
-        if (hit && hit.entity === entity) out.push(...(await this.fetch(api, entity, [hit.node])).filter((r) => !r.deleted));
-        if (out.length >= limit) break;
-      }
-      return out;
+      // The repositories are asked together (at most REF_REPOS; `maxConcurrency` limits the requests in flight), then
+      // the records are read in one request.
+      const known = ref.repos.filter((repo) => reposOf(api.settings).some((r) => r.name.toLowerCase() === repo.toLowerCase()));
+      const hits = await Promise.all(known.map((repo) => this.byNumber(api, repo, ref.number)));
+      const nodes = hits.filter((h) => h !== null && h.entity === entity).map((h) => h!.node).slice(0, limit);
+      return (await this.fetch(api, entity, nodes)).filter((r) => !r.deleted);
     }
     const queries = searchQueries(entity, {}, reposOf(api.settings).map((r) => r.name)).slice(0, 3);
     const words = t.replace(/[^\p{L}\p{N}\s_.@/-]/gu, " ").trim();
@@ -765,14 +766,39 @@ export class GitHub extends Provider {
     return out.slice(0, limit);
   }
 
+  /** The picker's search of issues and pull requests: only names and states (`SEARCH_LIGHT_QUERY`), and the groups of
+   *  repositories asked together. A pull request's status is without its review here (Draft, Open, Merged, Closed):
+   *  the route shows a cached record's own status. A number or an address names one record, and the other kinds cost
+   *  little: `search` reads those (null). */
+  async searchLight(api: Api, entity: string, q: string, limit: number): Promise<LightHit[] | null> {
+    const t = q.trim();
+    if ((entity !== "Issue" && entity !== "PullRequest") || this.parseRef(api, t)) return null;
+    api.attempts = 1; // a person waits
+    limit = Math.max(1, Math.min(limit, PAGE));
+    const queries = searchQueries(entity, {}, reposOf(api.settings).map((r) => r.name)).slice(0, 3);
+    const words = t.replace(/[^\p{L}\p{N}\s_.@/-]/gu, " ").trim();
+    const pages = await Promise.all(queries.map((query) =>
+      this.gql(api, SEARCH_LIGHT_QUERY, { q: `${words} ${query}${words ? "" : " sort:updated-desc"}`.trim(), first: limit })));
+    const out: LightHit[] = [];
+    for (const { data } of pages) {
+      for (const n of (data?.search?.nodes ?? []) as unknown[]) {
+        const found = normalizeNode(n);
+        if (found && found.entity === entity) out.push({ id: found.record.id, name: found.record.display, status: found.record.status, url: text(found.record.fields.url) || null });
+      }
+    }
+    return out.slice(0, limit);
+  }
+
   private async searchMilestones(api: Api, t: string, limit: number): Promise<RecordData[]> {
     const named = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+):?\s*(.*)$/.exec(t);
     const all = reposOf(api.settings).map((r) => r.name);
     const repos = named && all.some((r) => r.toLowerCase() === named[1].toLowerCase()) ? [this.repo(api, named[1]).name] : all.slice(0, 5);
     const words = named && repos.length === 1 && repos[0].toLowerCase() === named[1].toLowerCase() ? named[2] : t;
     const out: RecordData[] = [];
-    for (const repo of repos) {
-      const { data } = await this.gql(api, REPO_MILESTONES_QUERY, { ...repoVars(repo)!, first: limit, after: null, states: null, query: words || null });
+    // The repositories are asked together and read in their order.
+    const pages = await Promise.all(repos.map((repo) =>
+      this.gql(api, REPO_MILESTONES_QUERY, { ...repoVars(repo)!, first: limit, after: null, states: null, query: words || null })));
+    for (const { data } of pages) {
       for (const n of (data?.repository?.milestones?.nodes ?? []) as unknown[]) {
         const found = normalizeNode(n);
         if (found?.entity === "Milestone") out.push(found.record);
@@ -1268,9 +1294,8 @@ export class GitHub extends Provider {
     // GitHub's search takes 30 requests a minute: past COUNT_QUERIES the count is unknown (the preview asks to choose
     // repositories).
     if (queries.length > COUNT_QUERIES) return null;
-    let n = 0;
-    for (const q of queries) n += Number((await this.gql(api, COUNT_QUERY, { q })).data?.search?.issueCount ?? 0) || 0;
-    return n;
+    const counts = await Promise.all(queries.map((q) => this.gql(api, COUNT_QUERY, { q })));
+    return counts.reduce((n, r) => n + (Number(r.data?.search?.issueCount ?? 0) || 0), 0);
   }
 
   // ── choices ──
@@ -1281,12 +1306,14 @@ export class GitHub extends Provider {
     const asked = [...new Set(splitList(context.repo ?? context.repos ?? context.repositories).map((r) => index.resolve(r)?.name).filter((r): r is string => Boolean(r)))];
     const repos = asked.length ? asked : all;
     if (kind === "repositories") return all.map((name) => ({ value: name, label: name, hint: "" }));
+    api.attempts = 1; // a person waits
+    // The lists of several repositories are asked together and merged in the repositories' order.
     const stage3 = await stage3Choices(this.stage3, api, kind, repos);
     if (stage3) return stage3;
     if (kind === "labels") {
       const out = new Map<string, Choice>();
-      for (const repo of repos.slice(0, 10)) {
-        const { data } = await this.gql(api, LABELS_QUERY, { ...repoVars(repo)!, first: PAGE, after: null, query: null });
+      const pages = await Promise.all(repos.slice(0, 10).map((repo) => this.gql(api, LABELS_QUERY, { ...repoVars(repo)!, first: PAGE, after: null, query: null })));
+      for (const { data } of pages) {
         for (const l of (data?.repository?.labels?.nodes ?? []) as Obj[]) {
           const name = text(l?.name);
           if (name && !out.has(name.toLowerCase())) out.set(name.toLowerCase(), { value: name, label: name, hint: text(l.description).slice(0, 100) });
@@ -1296,8 +1323,10 @@ export class GitHub extends Provider {
     }
     if (kind === "milestones") {
       const out: Choice[] = [];
-      for (const repo of repos.slice(0, 10)) {
-        const { data } = await this.gql(api, REPO_MILESTONES_QUERY, { ...repoVars(repo)!, first: PAGE, after: null, states: ["OPEN"], query: null });
+      const listed = repos.slice(0, 10);
+      const pages = await Promise.all(listed.map((repo) => this.gql(api, REPO_MILESTONES_QUERY, { ...repoVars(repo)!, first: PAGE, after: null, states: ["OPEN"], query: null })));
+      for (const [n, { data }] of pages.entries()) {
+        const repo = listed[n];
         for (const m of (data?.repository?.milestones?.nodes ?? []) as Obj[]) {
           if (text(m?.title)) out.push({ value: text(m.title), label: text(m.title), hint: repos.length > 1 ? repo : text(m.dueOn).slice(0, 10) });
         }
@@ -1509,6 +1538,14 @@ export function readOnlyPermissions(perms: unknown): Record<string, string> {
   const have = obj(perms);
   const keys = have ? READ_PERMISSIONS.filter((k) => have[k] === "read" || have[k] === "write") : ["metadata", "issues", "pull_requests"];
   return Object.fromEntries(keys.map((k) => [k, "read"]));
+}
+
+/** Whether the installation's permissions say that it reads no checks of a pull request: known permissions (not empty)
+ *  that name neither Checks nor Commit statuses. Unknown permissions, or one of the two: GitHub's answer decides
+ *  (`gqlChecked`). */
+export function checksRefused(perms: unknown): boolean {
+  const have = obj(perms);
+  return Boolean(have) && Object.keys(have!).length > 0 && !have!.checks && !have!.statuses;
 }
 
 register(new GitHub());

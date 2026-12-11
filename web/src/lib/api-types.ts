@@ -6824,6 +6824,11 @@ export interface components {
             missing: boolean;
             /** Name */
             name: string;
+            /**
+             * Pending
+             * @description A search found the record, and the server has not read it yet: read it with `/records/pick` before a cell links it.
+             */
+            pending?: boolean;
             /** Status */
             status: string | null;
             /** Url */

@@ -449,8 +449,10 @@ export async function stage3Choices(host: Stage3Host, api: Api, kind: string, re
   if (kind === "workflows") {
     if (permissionLevel(api.settings, "actions") < 1) return [];
     const out = new Map<string, Choice>();
-    for (const repo of repos.slice(0, 10)) {
-      const r = await host.call(api, "GET", `/repos/${repo}/actions/workflows`, { params: { per_page: PAGE }, ok: [403, 404] });
+    const listed = repos.slice(0, 10);
+    const answers = await Promise.all(listed.map((repo) => host.call(api, "GET", `/repos/${repo}/actions/workflows`, { params: { per_page: PAGE }, ok: [403, 404] })));
+    for (const [n, r] of answers.entries()) {
+      const repo = listed[n];
       if (r.status >= 400) continue;
       for (const w of listOf(r, "workflows")) {
         const file = fileName(w.path);
@@ -463,8 +465,10 @@ export async function stage3Choices(host: Stage3Host, api: Api, kind: string, re
   if (kind === "branches") {
     // The import's filter names no repository: the branches of the first 10, each name once.
     const out = new Map<string, Choice>();
-    for (const repo of repos.slice(0, 10)) {
-      const r = await host.call(api, "GET", `/repos/${repo}/branches`, { params: { per_page: PAGE }, ok: [403, 404] });
+    const listed = repos.slice(0, 10);
+    const answers = await Promise.all(listed.map((repo) => host.call(api, "GET", `/repos/${repo}/branches`, { params: { per_page: PAGE }, ok: [403, 404] })));
+    for (const [n, r] of answers.entries()) {
+      const repo = listed[n];
       if (r.status >= 400) continue;
       for (const b of listOf(r)) if (text(b.name) && !out.has(text(b.name))) out.set(text(b.name), { value: text(b.name), label: text(b.name), hint: repos.length > 1 ? repo : "" });
     }
