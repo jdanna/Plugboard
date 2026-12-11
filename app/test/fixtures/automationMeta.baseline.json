@@ -1,0 +1,4715 @@
+{
+  "triggers": {
+    "row_created": {
+      "key": "row_created",
+      "label": "When a row is created",
+      "settings": [],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "row_updated": {
+      "key": "row_updated",
+      "label": "When any column changes",
+      "settings": [],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "field_changed": {
+      "key": "field_changed",
+      "label": "When a column changes",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "field",
+          "label": "Column",
+          "required": true
+        },
+        {
+          "key": "to",
+          "type": "value",
+          "label": "Changes to (optional)"
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "subitem_created": {
+      "key": "subitem_created",
+      "label": "When a subitem is added",
+      "settings": [],
+      "for_each_row": false,
+      "subitems": true,
+      "acts": false
+    },
+    "subitem_field_changed": {
+      "key": "subitem_field_changed",
+      "label": "When a subitem column changes",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "subitem_field",
+          "label": "Subitem column",
+          "required": true
+        },
+        {
+          "key": "to",
+          "type": "value",
+          "label": "Changes to (optional)"
+        }
+      ],
+      "for_each_row": false,
+      "subitems": true,
+      "acts": false
+    },
+    "button_clicked": {
+      "key": "button_clicked",
+      "label": "When a button is clicked",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "button_field",
+          "label": "Button",
+          "required": true
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "comment_added": {
+      "key": "comment_added",
+      "label": "When a comment is posted",
+      "settings": [],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "group_changed": {
+      "key": "group_changed",
+      "label": "When a row moves to a group",
+      "settings": [
+        {
+          "key": "group_id",
+          "type": "group_here",
+          "label": "Group (optional)"
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "schedule": {
+      "key": "schedule",
+      "label": "On a schedule",
+      "settings": [
+        {
+          "key": "schedule",
+          "type": "schedule",
+          "label": "When",
+          "required": true,
+          "min_minutes": 5,
+          "max_minutes": 10080
+        }
+      ],
+      "for_each_row": true,
+      "subitems": false,
+      "acts": false
+    },
+    "dropbox.record_created": {
+      "key": "dropbox.record_created",
+      "label": "Dropbox: add an item for each new record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "dropbox"
+        },
+        {
+          "key": "folder",
+          "type": "plain_text",
+          "label": "Only files in this folder",
+          "placeholder": "/Clients/Acme (empty: any folder)"
+        },
+        {
+          "key": "recursive",
+          "type": "toggle",
+          "label": "And in its subfolders",
+          "default": true
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": true
+    },
+    "dropbox.record_changed": {
+      "key": "dropbox.record_changed",
+      "label": "Dropbox: when a linked record changes",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "dropbox"
+        },
+        {
+          "key": "event",
+          "type": "record_event",
+          "label": "When it's",
+          "record_key": "field_id",
+          "exclude": [
+            "created"
+          ]
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "gdrive.record_created": {
+      "key": "gdrive.record_created",
+      "label": "Google Drive: add an item for each new record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "gdrive"
+        },
+        {
+          "key": "folder",
+          "type": "plain_text",
+          "label": "Only files in this folder",
+          "placeholder": "/Clients/Acme (empty: any folder)"
+        },
+        {
+          "key": "recursive",
+          "type": "toggle",
+          "label": "And in its subfolders",
+          "default": true
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": true
+    },
+    "gdrive.record_changed": {
+      "key": "gdrive.record_changed",
+      "label": "Google Drive: when a linked record changes",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "gdrive"
+        },
+        {
+          "key": "event",
+          "type": "record_event",
+          "label": "When it's",
+          "record_key": "field_id",
+          "exclude": [
+            "created"
+          ]
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "paddle.record_created": {
+      "key": "paddle.record_created",
+      "label": "Paddle: add an item for each new record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle"
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": true
+    },
+    "paddle.record_changed": {
+      "key": "paddle.record_changed",
+      "label": "Paddle: when a linked record changes",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle"
+        },
+        {
+          "key": "event",
+          "type": "record_event",
+          "label": "When it's",
+          "record_key": "field_id",
+          "exclude": [
+            "created"
+          ]
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "quickbooks.record_created": {
+      "key": "quickbooks.record_created",
+      "label": "QuickBooks: add an item for each new record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks"
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": true
+    },
+    "quickbooks.record_changed": {
+      "key": "quickbooks.record_changed",
+      "label": "QuickBooks: when a linked record changes",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks"
+        },
+        {
+          "key": "event",
+          "type": "record_event",
+          "label": "When it's",
+          "record_key": "field_id",
+          "exclude": [
+            "created"
+          ]
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    },
+    "scope.record_created": {
+      "key": "scope.record_created",
+      "label": "Scope: add an item for each new record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "scope"
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": true
+    },
+    "scope.record_changed": {
+      "key": "scope.record_changed",
+      "label": "Scope: when a linked record changes",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "scope"
+        },
+        {
+          "key": "event",
+          "type": "record_event",
+          "label": "When it's",
+          "record_key": "field_id",
+          "exclude": [
+            "created"
+          ]
+        }
+      ],
+      "for_each_row": false,
+      "subitems": false,
+      "acts": false
+    }
+  },
+  "actions": {
+    "set_field": {
+      "key": "set_field",
+      "label": "Change a column",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "field",
+          "label": "Column",
+          "required": true
+        },
+        {
+          "key": "value",
+          "type": "template",
+          "label": "Value"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "set_subitem_field": {
+      "key": "set_subitem_field",
+      "label": "Change a subitem column",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "subitem_field",
+          "label": "Subitem column",
+          "required": true,
+          "editable": true
+        },
+        {
+          "key": "value",
+          "type": "template",
+          "label": "Value"
+        }
+      ],
+      "subitem": true,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "set_linked_field": {
+      "key": "set_linked_field",
+      "label": "Change a column on connected rows",
+      "settings": [
+        {
+          "key": "connection_field_id",
+          "type": "connection_field",
+          "label": "Connection",
+          "required": true
+        },
+        {
+          "key": "field_id",
+          "type": "linked_field",
+          "label": "Column on the connected board",
+          "required": true
+        },
+        {
+          "key": "value",
+          "type": "template",
+          "label": "Value"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "move_to_group": {
+      "key": "move_to_group",
+      "label": "Move row to group",
+      "settings": [
+        {
+          "key": "group_id",
+          "type": "group_here",
+          "label": "Group",
+          "required": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "move_to_board": {
+      "key": "move_to_board",
+      "label": "Move row to board",
+      "settings": [
+        {
+          "key": "board_id",
+          "type": "board",
+          "label": "Board",
+          "required": true,
+          "exclude_self": true
+        },
+        {
+          "key": "group_id",
+          "type": "group",
+          "label": "Group"
+        },
+        {
+          "key": "columns",
+          "type": "select",
+          "label": "Columns",
+          "options": [
+            "merge",
+            "add",
+            "existing"
+          ],
+          "labels": {
+            "merge": "Merge fields",
+            "add": "Add fields",
+            "existing": "Existing fields only"
+          }
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "create_subitem": {
+      "key": "create_subitem",
+      "label": "Create a subitem",
+      "settings": [
+        {
+          "key": "values",
+          "type": "values",
+          "label": "Values",
+          "board_key": "$subitems"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "create_row": {
+      "key": "create_row",
+      "label": "Create a row on a board",
+      "settings": [
+        {
+          "key": "board_id",
+          "type": "board",
+          "label": "Board",
+          "required": true
+        },
+        {
+          "key": "values",
+          "type": "values",
+          "label": "Values",
+          "board_key": "board_id"
+        },
+        {
+          "key": "link_field_id",
+          "type": "connection_field",
+          "label": "Link via (optional)"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "add_comment": {
+      "key": "add_comment",
+      "label": "Post a comment",
+      "settings": [
+        {
+          "key": "body",
+          "type": "template_long",
+          "label": "Comment",
+          "required": true,
+          "mentions": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "add_to_notebook": {
+      "key": "add_to_notebook",
+      "label": "Add text to a notebook",
+      "settings": [
+        {
+          "key": "notebook_id",
+          "type": "notebook",
+          "label": "Notebook",
+          "required": true
+        },
+        {
+          "key": "text",
+          "type": "template_long",
+          "label": "Text",
+          "required": true
+        },
+        {
+          "key": "link_row",
+          "type": "toggle",
+          "label": "Add a link to the row"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "send_webhook": {
+      "key": "send_webhook",
+      "label": "Send a webhook",
+      "settings": [
+        {
+          "key": "url",
+          "type": "template",
+          "label": "URL",
+          "required": true
+        },
+        {
+          "key": "method",
+          "type": "select",
+          "label": "Method",
+          "options": [
+            "POST",
+            "PUT",
+            "PATCH",
+            "GET",
+            "DELETE"
+          ]
+        },
+        {
+          "key": "headers",
+          "type": "keyvalue",
+          "label": "Headers"
+        },
+        {
+          "key": "body_mode",
+          "type": "select",
+          "label": "Body",
+          "options": [
+            "row",
+            "custom"
+          ]
+        },
+        {
+          "key": "body",
+          "type": "template_long",
+          "label": "Custom body"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": true
+    },
+    "delete_row": {
+      "key": "delete_row",
+      "label": "Delete the row",
+      "settings": [],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": false
+    },
+    "dropbox.record_create": {
+      "key": "dropbox.record_create",
+      "label": "Dropbox: create a record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "dropbox",
+          "needs": "creatable",
+          "entities": [],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "create"
+        },
+        {
+          "key": "lines",
+          "type": "remote_lines",
+          "label": "Line items",
+          "record_key": "field_id"
+        },
+        {
+          "key": "replace",
+          "type": "toggle",
+          "label": "Replace the record the item links already",
+          "default": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "dropbox.record_update": {
+      "key": "dropbox.record_update",
+      "label": "Dropbox: update the linked record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "dropbox",
+          "needs": "updatable",
+          "entities": [
+            "file"
+          ],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "update",
+          "required": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "dropbox.record_item": {
+      "key": "dropbox.record_item",
+      "label": "Dropbox: set up the new record's item",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "dropbox"
+        },
+        {
+          "key": "name_field",
+          "type": "remote_field",
+          "label": "Name the item by",
+          "record_key": "field_id",
+          "kinds": [
+            "text",
+            "email",
+            "url"
+          ],
+          "empty": "The name the service shows"
+        },
+        {
+          "key": "group_by",
+          "type": "remote_field",
+          "label": "Group by",
+          "record_key": "field_id",
+          "empty": "Don't group (the first group)"
+        },
+        {
+          "key": "related",
+          "type": "record_links",
+          "label": "Link related records",
+          "record_key": "field_id"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": true
+    },
+    "gdrive.record_create": {
+      "key": "gdrive.record_create",
+      "label": "Google Drive: create a record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "gdrive",
+          "needs": "creatable",
+          "entities": [],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "create"
+        },
+        {
+          "key": "lines",
+          "type": "remote_lines",
+          "label": "Line items",
+          "record_key": "field_id"
+        },
+        {
+          "key": "replace",
+          "type": "toggle",
+          "label": "Replace the record the item links already",
+          "default": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "gdrive.record_update": {
+      "key": "gdrive.record_update",
+      "label": "Google Drive: update the linked record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "gdrive",
+          "needs": "updatable",
+          "entities": [
+            "file"
+          ],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "update",
+          "required": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "gdrive.record_item": {
+      "key": "gdrive.record_item",
+      "label": "Google Drive: set up the new record's item",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "gdrive"
+        },
+        {
+          "key": "name_field",
+          "type": "remote_field",
+          "label": "Name the item by",
+          "record_key": "field_id",
+          "kinds": [
+            "text",
+            "email",
+            "url"
+          ],
+          "empty": "The name the service shows"
+        },
+        {
+          "key": "group_by",
+          "type": "remote_field",
+          "label": "Group by",
+          "record_key": "field_id",
+          "empty": "Don't group (the first group)"
+        },
+        {
+          "key": "related",
+          "type": "record_links",
+          "label": "Link related records",
+          "record_key": "field_id"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": true
+    },
+    "paddle.record_create": {
+      "key": "paddle.record_create",
+      "label": "Paddle: create a record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "needs": "creatable",
+          "entities": [
+            "Customer",
+            "Transaction"
+          ],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "create"
+        },
+        {
+          "key": "lines",
+          "type": "remote_lines",
+          "label": "Line items",
+          "record_key": "field_id"
+        },
+        {
+          "key": "replace",
+          "type": "toggle",
+          "label": "Replace the record the item links already",
+          "default": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "paddle.record_update": {
+      "key": "paddle.record_update",
+      "label": "Paddle: update the linked record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "needs": "updatable",
+          "entities": [
+            "Customer"
+          ],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "update",
+          "required": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "paddle.record_item": {
+      "key": "paddle.record_item",
+      "label": "Paddle: set up the new record's item",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle"
+        },
+        {
+          "key": "name_field",
+          "type": "remote_field",
+          "label": "Name the item by",
+          "record_key": "field_id",
+          "kinds": [
+            "text",
+            "email",
+            "url"
+          ],
+          "empty": "The name the service shows"
+        },
+        {
+          "key": "group_by",
+          "type": "remote_field",
+          "label": "Group by",
+          "record_key": "field_id",
+          "empty": "Don't group (the first group)"
+        },
+        {
+          "key": "related",
+          "type": "record_links",
+          "label": "Link related records",
+          "record_key": "field_id"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": true
+    },
+    "paddle.cancel_subscription": {
+      "key": "paddle.cancel_subscription",
+      "label": "Paddle: cancel the subscription",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "entities": [
+            "Subscription"
+          ],
+          "writes": true
+        },
+        {
+          "key": "when",
+          "type": "select",
+          "label": "When",
+          "options": [
+            "next_billing_period",
+            "immediately"
+          ],
+          "labels": {
+            "next_billing_period": "At the end of the billing period",
+            "immediately": "Now"
+          }
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "paddle.pause_subscription": {
+      "key": "paddle.pause_subscription",
+      "label": "Paddle: pause the subscription",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "entities": [
+            "Subscription"
+          ],
+          "writes": true
+        },
+        {
+          "key": "when",
+          "type": "select",
+          "label": "When",
+          "options": [
+            "next_billing_period",
+            "immediately"
+          ],
+          "labels": {
+            "next_billing_period": "At the end of the billing period",
+            "immediately": "Now"
+          }
+        },
+        {
+          "key": "resume_at",
+          "type": "template",
+          "label": "Resume on (optional)"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "paddle.resume_subscription": {
+      "key": "paddle.resume_subscription",
+      "label": "Paddle: resume the subscription",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "entities": [
+            "Subscription"
+          ],
+          "writes": true
+        },
+        {
+          "key": "on",
+          "type": "template",
+          "label": "On (optional: now)"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "paddle.undo_scheduled_change": {
+      "key": "paddle.undo_scheduled_change",
+      "label": "Paddle: remove the subscription's scheduled change",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "entities": [
+            "Subscription"
+          ],
+          "writes": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "paddle.issue_invoice": {
+      "key": "paddle.issue_invoice",
+      "label": "Paddle: issue the invoice",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "entities": [
+            "Transaction"
+          ],
+          "writes": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "paddle.cancel_transaction": {
+      "key": "paddle.cancel_transaction",
+      "label": "Paddle: cancel the transaction",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "entities": [
+            "Transaction"
+          ],
+          "writes": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "paddle.attach_invoice_pdf": {
+      "key": "paddle.attach_invoice_pdf",
+      "label": "Paddle: attach the invoice PDF to a Files column",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "paddle",
+          "entities": [
+            "Transaction"
+          ]
+        },
+        {
+          "key": "files_field_id",
+          "type": "field",
+          "label": "Files column",
+          "required": true,
+          "accepts": "uploads"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": true
+    },
+    "quickbooks.record_create": {
+      "key": "quickbooks.record_create",
+      "label": "QuickBooks: create a record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks",
+          "needs": "creatable",
+          "entities": [
+            "Customer",
+            "Vendor",
+            "Invoice",
+            "Estimate",
+            "Bill"
+          ],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "create"
+        },
+        {
+          "key": "lines",
+          "type": "remote_lines",
+          "label": "Line items",
+          "record_key": "field_id"
+        },
+        {
+          "key": "replace",
+          "type": "toggle",
+          "label": "Replace the record the item links already",
+          "default": true
+        },
+        {
+          "key": "create_items",
+          "type": "toggle",
+          "label": "Create products/services that don't exist (as services)",
+          "default": false,
+          "entities": [
+            "Invoice",
+            "Estimate"
+          ]
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "quickbooks.record_update": {
+      "key": "quickbooks.record_update",
+      "label": "QuickBooks: update the linked record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks",
+          "needs": "updatable",
+          "entities": [
+            "Customer",
+            "Vendor",
+            "Item",
+            "Invoice",
+            "Estimate",
+            "Bill"
+          ],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "update",
+          "required": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "quickbooks.record_item": {
+      "key": "quickbooks.record_item",
+      "label": "QuickBooks: set up the new record's item",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks"
+        },
+        {
+          "key": "name_field",
+          "type": "remote_field",
+          "label": "Name the item by",
+          "record_key": "field_id",
+          "kinds": [
+            "text",
+            "email",
+            "url"
+          ],
+          "empty": "The name the service shows"
+        },
+        {
+          "key": "group_by",
+          "type": "remote_field",
+          "label": "Group by",
+          "record_key": "field_id",
+          "empty": "Don't group (the first group)"
+        },
+        {
+          "key": "related",
+          "type": "record_links",
+          "label": "Link related records",
+          "record_key": "field_id"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": true
+    },
+    "quickbooks.send": {
+      "key": "quickbooks.send",
+      "label": "QuickBooks: email the invoice or estimate",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks",
+          "entities": [
+            "Invoice",
+            "Estimate"
+          ],
+          "writes": true
+        },
+        {
+          "key": "to",
+          "type": "template",
+          "label": "Send to (optional)"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "quickbooks.void_invoice": {
+      "key": "quickbooks.void_invoice",
+      "label": "QuickBooks: void the invoice",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks",
+          "entities": [
+            "Invoice"
+          ],
+          "writes": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "quickbooks.receive_payment": {
+      "key": "quickbooks.receive_payment",
+      "label": "QuickBooks: record a payment on the invoice",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks",
+          "entities": [
+            "Invoice"
+          ],
+          "writes": true
+        },
+        {
+          "key": "amount",
+          "type": "template",
+          "label": "Amount (optional)"
+        },
+        {
+          "key": "reference",
+          "type": "template",
+          "label": "Reference no. (optional)"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "quickbooks.convert_estimate": {
+      "key": "quickbooks.convert_estimate",
+      "label": "QuickBooks: turn the estimate into an invoice",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks",
+          "entities": [
+            "Estimate"
+          ],
+          "writes": true
+        },
+        {
+          "key": "invoice_field_id",
+          "type": "record_column",
+          "label": "Link the invoice in",
+          "required": true,
+          "provider": "quickbooks",
+          "entities": [
+            "Invoice"
+          ],
+          "writes": true
+        },
+        {
+          "key": "replace",
+          "type": "toggle",
+          "label": "Replace the invoice the item links already",
+          "default": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "quickbooks.attach_pdf": {
+      "key": "quickbooks.attach_pdf",
+      "label": "QuickBooks: attach the PDF to a Files column",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "quickbooks",
+          "entities": [
+            "Invoice",
+            "Estimate"
+          ]
+        },
+        {
+          "key": "files_field_id",
+          "type": "field",
+          "label": "Files column",
+          "required": true,
+          "accepts": "uploads"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": true
+    },
+    "quickbooks.log_time": {
+      "key": "quickbooks.log_time",
+      "label": "QuickBooks: log time",
+      "settings": [
+        {
+          "key": "connection_id",
+          "type": "integration",
+          "label": "QuickBooks",
+          "provider": "quickbooks",
+          "required": true,
+          "writes": true
+        },
+        {
+          "key": "worker",
+          "type": "template",
+          "label": "Employee or vendor (name)",
+          "required": true
+        },
+        {
+          "key": "hours",
+          "type": "template",
+          "label": "Hours",
+          "required": true
+        },
+        {
+          "key": "date",
+          "type": "template",
+          "label": "Date (optional: today)"
+        },
+        {
+          "key": "customer",
+          "type": "template",
+          "label": "Customer (optional)"
+        },
+        {
+          "key": "item",
+          "type": "template",
+          "label": "Product/service (optional)"
+        },
+        {
+          "key": "description",
+          "type": "template_long",
+          "label": "Description"
+        },
+        {
+          "key": "billable",
+          "type": "select",
+          "label": "Billable",
+          "options": [
+            "no",
+            "yes"
+          ],
+          "labels": {
+            "no": "No",
+            "yes": "Yes, to the customer"
+          }
+        },
+        {
+          "key": "rate",
+          "type": "template",
+          "label": "Hourly rate (billable)"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "scope.record_create": {
+      "key": "scope.record_create",
+      "label": "Scope: create a record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "scope",
+          "needs": "creatable",
+          "entities": [
+            "Contact",
+            "Scope"
+          ],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "create"
+        },
+        {
+          "key": "lines",
+          "type": "remote_lines",
+          "label": "Line items",
+          "record_key": "field_id"
+        },
+        {
+          "key": "replace",
+          "type": "toggle",
+          "label": "Replace the record the item links already",
+          "default": true
+        },
+        {
+          "key": "once_per_item",
+          "type": "toggle",
+          "label": "One scope per item (running the step again links the scope it made)",
+          "default": true,
+          "entities": [
+            "Scope"
+          ]
+        },
+        {
+          "key": "add_contact",
+          "type": "toggle",
+          "label": "Add the contact to Scope, or update it (needs contacts:write)",
+          "default": true,
+          "entities": [
+            "Scope"
+          ]
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "scope.record_update": {
+      "key": "scope.record_update",
+      "label": "Scope: update the linked record",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "scope",
+          "needs": "updatable",
+          "entities": [
+            "Contact"
+          ],
+          "writes": true
+        },
+        {
+          "key": "values",
+          "type": "remote_values",
+          "label": "Values",
+          "record_key": "field_id",
+          "mode": "update",
+          "required": true
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "scope.record_item": {
+      "key": "scope.record_item",
+      "label": "Scope: set up the new record's item",
+      "settings": [
+        {
+          "key": "field_id",
+          "type": "record_column",
+          "label": "Record column",
+          "required": true,
+          "provider": "scope"
+        },
+        {
+          "key": "name_field",
+          "type": "remote_field",
+          "label": "Name the item by",
+          "record_key": "field_id",
+          "kinds": [
+            "text",
+            "email",
+            "url"
+          ],
+          "empty": "The name the service shows"
+        },
+        {
+          "key": "group_by",
+          "type": "remote_field",
+          "label": "Group by",
+          "record_key": "field_id",
+          "empty": "Don't group (the first group)"
+        },
+        {
+          "key": "related",
+          "type": "record_links",
+          "label": "Link related records",
+          "record_key": "field_id"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": false,
+      "network": true
+    },
+    "slack.post_message": {
+      "key": "slack.post_message",
+      "label": "Slack: post a message",
+      "settings": [
+        {
+          "key": "connection_id",
+          "type": "integration",
+          "label": "Slack",
+          "provider": "slack",
+          "required": true,
+          "writes": true
+        },
+        {
+          "key": "channel",
+          "type": "remote_choice",
+          "label": "Channel",
+          "required": true,
+          "choices": "channels",
+          "connection_key": "connection_id",
+          "placeholder": "Choose a channel",
+          "help": "The channels the app can see; private ones need it invited. Or type a name, an ID or {tokens}."
+        },
+        {
+          "key": "text",
+          "type": "template_long",
+          "label": "Message",
+          "required": true,
+          "placeholder": "*{Name}* is now {Status}: <{$row.url}|open it>"
+        }
+      ],
+      "subitem": false,
+      "outputs": {},
+      "writes": true,
+      "network": true
+    },
+    "ssh.send_command": {
+      "key": "ssh.send_command",
+      "label": "SSH: send a command",
+      "settings": [
+        {
+          "key": "connection_id",
+          "type": "integration",
+          "label": "Host",
+          "provider": "ssh",
+          "required": true,
+          "writes": true
+        },
+        {
+          "key": "command",
+          "type": "template_long",
+          "label": "Command",
+          "required": true,
+          "placeholder": "sudo systemctl restart app",
+          "help": "Run as written by the user's shell once {tokens} are filled in: a column may hold a whole command or part of one."
+        }
+      ],
+      "subitem": false,
+      "outputs": {
+        "$ssh.output": "What the last SSH command printed (stdout)",
+        "$ssh.error": "What the last SSH command wrote to stderr"
+      },
+      "writes": true,
+      "network": true
+    }
+  },
+  "tokens": {
+    "$row.id": {
+      "label": "Row id"
+    },
+    "$row.number": {
+      "label": "Row number"
+    },
+    "$row.title": {
+      "label": "Row title (primary column)"
+    },
+    "$row.url": {
+      "label": "Link to the row"
+    },
+    "$row.parent_id": {
+      "label": "Parent row id (subitems)"
+    },
+    "$board.id": {
+      "label": "Board id"
+    },
+    "$board.name": {
+      "label": "Board name"
+    },
+    "$user.name": {
+      "label": "Name of who triggered it"
+    },
+    "$user.email": {
+      "label": "Email of who triggered it"
+    },
+    "$event": {
+      "label": "Event type"
+    },
+    "$change.field": {
+      "label": "Changed column name"
+    },
+    "$change.old": {
+      "label": "Previous value (text)"
+    },
+    "$change.new": {
+      "label": "New value (text)"
+    },
+    "$now": {
+      "label": "Current date-time (UTC)"
+    },
+    "$today": {
+      "label": "Current date"
+    },
+    "$newline": {
+      "label": "A line break"
+    },
+    "$row.json": {
+      "label": "Full row as JSON"
+    },
+    "$subitem.id": {
+      "label": "The subitem's id",
+      "subitem": true
+    },
+    "$subitem.number": {
+      "label": "The subitem's number",
+      "subitem": true
+    },
+    "$subitem.title": {
+      "label": "The subitem's name",
+      "subitem": true
+    },
+    "$subitem.url": {
+      "label": "Link to the subitem",
+      "subitem": true
+    },
+    "$ssh.output": {
+      "label": "What the last SSH command printed (stdout)",
+      "step": "ssh.send_command"
+    },
+    "$ssh.error": {
+      "label": "What the last SSH command wrote to stderr",
+      "step": "ssh.send_command"
+    }
+  },
+  "providers": {
+    "dropbox": {
+      "label": "Dropbox",
+      "create_settings": [],
+      "choices": {},
+      "write_targets": {},
+      "imports": {
+        "files": {
+          "entity": "file",
+          "fields": [
+            "size",
+            "modified"
+          ],
+          "group_by": [
+            "folder",
+            "content_type"
+          ],
+          "filters": [
+            "folder"
+          ],
+          "children": {},
+          "related": {}
+        }
+      },
+      "entities": {
+        "file": {
+          "label": "File",
+          "creatable": false,
+          "updatable": true,
+          "files": true,
+          "uploads": true,
+          "searchable": true,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "Renames the file in its folder",
+              "readable": true
+            },
+            "path": {
+              "key": "path",
+              "label": "Path",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "folder": {
+              "key": "folder",
+              "label": "Folder",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "size": {
+              "key": "size",
+              "label": "Size",
+              "kind": "bytes",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "content_type": {
+              "key": "content_type",
+              "label": "Type",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "modified": {
+              "key": "modified",
+              "label": "Modified",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "client_modified": {
+              "key": "client_modified",
+              "label": "Modified on the device",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Dropbox ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        }
+      }
+    },
+    "gdrive": {
+      "label": "Google Drive",
+      "create_settings": [],
+      "choices": {},
+      "write_targets": {},
+      "imports": {
+        "files": {
+          "entity": "file",
+          "fields": [
+            "size",
+            "modified",
+            "owner"
+          ],
+          "group_by": [
+            "folder",
+            "content_type",
+            "owner"
+          ],
+          "filters": [
+            "folder",
+            "ids"
+          ],
+          "children": {},
+          "related": {}
+        }
+      },
+      "entities": {
+        "file": {
+          "label": "File",
+          "creatable": false,
+          "updatable": true,
+          "files": true,
+          "uploads": true,
+          "searchable": true,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "description": {
+              "key": "description",
+              "label": "Description",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "path": {
+              "key": "path",
+              "label": "Path",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "folder": {
+              "key": "folder",
+              "label": "Folder",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "size": {
+              "key": "size",
+              "label": "Size",
+              "kind": "bytes",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "content_type": {
+              "key": "content_type",
+              "label": "Type",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "modified": {
+              "key": "modified",
+              "label": "Modified",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "created": {
+              "key": "created",
+              "label": "Created",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "owner": {
+              "key": "owner",
+              "label": "Owner",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "modified_by": {
+              "key": "modified_by",
+              "label": "Last modified by",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "starred": {
+              "key": "starred",
+              "label": "Starred",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "shared": {
+              "key": "shared",
+              "label": "Shared",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "link": {
+              "key": "link",
+              "label": "Link",
+              "kind": "url",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Drive ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        }
+      }
+    },
+    "paddle": {
+      "label": "Paddle",
+      "create_settings": [],
+      "choices": {},
+      "write_targets": {},
+      "imports": {
+        "subscriptions": {
+          "entity": "Subscription",
+          "fields": [
+            "status",
+            "plan",
+            "amount",
+            "currency",
+            "interval",
+            "next_billed",
+            "scheduled_change"
+          ],
+          "group_by": [
+            "status",
+            "plan",
+            "interval",
+            "started"
+          ],
+          "filters": [
+            "statuses",
+            "since"
+          ],
+          "children": {},
+          "related": {
+            "customer_id": {
+              "entity": "Customer",
+              "label": "Customer"
+            }
+          }
+        },
+        "customers": {
+          "entity": "Customer",
+          "fields": [
+            "email",
+            "status"
+          ],
+          "group_by": [],
+          "filters": [
+            "active",
+            "since"
+          ],
+          "children": {
+            "subscriptions": {
+              "entity": "Subscription",
+              "parent_field": "customer_id",
+              "fields": [
+                "status",
+                "plan",
+                "amount",
+                "next_billed"
+              ]
+            },
+            "transactions": {
+              "entity": "Transaction",
+              "parent_field": "customer_id",
+              "fields": [
+                "status",
+                "billed",
+                "total",
+                "currency"
+              ]
+            }
+          },
+          "related": {}
+        },
+        "transactions": {
+          "entity": "Transaction",
+          "fields": [
+            "number",
+            "status",
+            "billed",
+            "total",
+            "balance",
+            "currency",
+            "origin"
+          ],
+          "group_by": [
+            "status",
+            "billed",
+            "customer",
+            "origin"
+          ],
+          "filters": [
+            "statuses",
+            "since"
+          ],
+          "children": {},
+          "related": {
+            "customer_id": {
+              "entity": "Customer",
+              "label": "Customer"
+            },
+            "subscription_id": {
+              "entity": "Subscription",
+              "label": "Subscription"
+            }
+          }
+        },
+        "products": {
+          "entity": "Product",
+          "fields": [
+            "description",
+            "tax_category",
+            "status"
+          ],
+          "group_by": [
+            "tax_category",
+            "type"
+          ],
+          "filters": [
+            "active"
+          ],
+          "children": {},
+          "related": {}
+        }
+      },
+      "entities": {
+        "Customer": {
+          "label": "Customer",
+          "creatable": true,
+          "updatable": true,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Active": "green",
+            "Archived": "slate"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted",
+            "archived": "Archived"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "email": {
+              "key": "email",
+              "label": "Email",
+              "kind": "email",
+              "writable": true,
+              "required": true,
+              "hint": "",
+              "readable": true
+            },
+            "locale": {
+              "key": "locale",
+              "label": "Locale",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "created": {
+              "key": "created",
+              "label": "Created",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Customer ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        },
+        "Subscription": {
+          "label": "Subscription",
+          "creatable": false,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Trialing": "violet",
+            "Active": "green",
+            "Canceling": "amber",
+            "Past due": "red",
+            "Paused": "orange",
+            "Canceled": "slate"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted",
+            "trial_started": "Trialing",
+            "activated": "Active",
+            "cancel_scheduled": "Canceling",
+            "past_due": "Past due",
+            "paused": "Paused",
+            "canceled": "Canceled",
+            "renewed": "Renewed"
+          },
+          "fields": {
+            "plan": {
+              "key": "plan",
+              "label": "Plan",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "customer": {
+              "key": "customer",
+              "label": "Customer",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "amount": {
+              "key": "amount",
+              "label": "Recurring amount",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "currency": {
+              "key": "currency",
+              "label": "Currency",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "interval": {
+              "key": "interval",
+              "label": "Billed",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "next_billed": {
+              "key": "next_billed",
+              "label": "Next billed",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "period_start": {
+              "key": "period_start",
+              "label": "Period start",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "period_end": {
+              "key": "period_end",
+              "label": "Period end",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "started": {
+              "key": "started",
+              "label": "Started",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "scheduled_change": {
+              "key": "scheduled_change",
+              "label": "Scheduled change",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "canceled": {
+              "key": "canceled",
+              "label": "Canceled on",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "collection": {
+              "key": "collection",
+              "label": "Collection",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Subscription ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {
+            "customer_id": {
+              "entity": "Customer",
+              "label": "Customer"
+            }
+          }
+        },
+        "Transaction": {
+          "label": "Transaction",
+          "creatable": true,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Draft": "slate",
+            "Ready": "blue",
+            "Billed": "violet",
+            "Past due": "red",
+            "Paid": "green",
+            "Canceled": "slate"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted",
+            "billed": "Billed",
+            "paid": "Paid",
+            "past_due": "Past due",
+            "canceled": "Canceled",
+            "payment_failed": "Payment failed"
+          },
+          "fields": {
+            "number": {
+              "key": "number",
+              "label": "Invoice no.",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "customer": {
+              "key": "customer",
+              "label": "Customer",
+              "kind": "text",
+              "writable": true,
+              "required": true,
+              "hint": "Name, email or id",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "items": {
+              "key": "items",
+              "label": "Items",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "total": {
+              "key": "total",
+              "label": "Total",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "balance": {
+              "key": "balance",
+              "label": "Balance due",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "earnings": {
+              "key": "earnings",
+              "label": "Earnings",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "currency": {
+              "key": "currency",
+              "label": "Currency",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "USD, EUR or GBP (USD when empty)",
+              "readable": true
+            },
+            "created": {
+              "key": "created",
+              "label": "Created",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "billed": {
+              "key": "billed",
+              "label": "Billed",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "due_date": {
+              "key": "due_date",
+              "label": "Due date",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "payment_terms": {
+              "key": "payment_terms",
+              "label": "Days to pay",
+              "kind": "number",
+              "writable": true,
+              "required": false,
+              "hint": "30 when empty",
+              "readable": true
+            },
+            "po_number": {
+              "key": "po_number",
+              "label": "Purchase order no.",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "note": {
+              "key": "note",
+              "label": "Note on the invoice",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "origin": {
+              "key": "origin",
+              "label": "Origin",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "collection": {
+              "key": "collection",
+              "label": "Collection",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "payment_link": {
+              "key": "payment_link",
+              "label": "Payment link",
+              "kind": "url",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Transaction ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {
+            "price": {
+              "key": "price",
+              "label": "Price",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "A price id, or a catalog price's name; empty for a custom line",
+              "readable": true
+            },
+            "description": {
+              "key": "description",
+              "label": "Description",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "quantity": {
+              "key": "quantity",
+              "label": "Qty",
+              "kind": "number",
+              "writable": true,
+              "required": false,
+              "hint": "1 when empty",
+              "readable": true
+            },
+            "amount": {
+              "key": "amount",
+              "label": "Unit price",
+              "kind": "money",
+              "writable": true,
+              "required": false,
+              "hint": "For a custom line",
+              "readable": true
+            }
+          },
+          "links": {
+            "customer_id": {
+              "entity": "Customer",
+              "label": "Customer"
+            },
+            "subscription_id": {
+              "entity": "Subscription",
+              "label": "Subscription"
+            }
+          }
+        },
+        "Product": {
+          "label": "Product",
+          "creatable": false,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Active": "green",
+            "Archived": "slate"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Name",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "description": {
+              "key": "description",
+              "label": "Description",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "tax_category": {
+              "key": "tax_category",
+              "label": "Tax category",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "type": {
+              "key": "type",
+              "label": "Type",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "created": {
+              "key": "created",
+              "label": "Created",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Product ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        }
+      }
+    },
+    "quickbooks": {
+      "label": "QuickBooks",
+      "create_settings": [
+        {
+          "key": "create_items",
+          "type": "toggle",
+          "label": "Create products/services that don't exist (as services)",
+          "default": false,
+          "entities": [
+            "Invoice",
+            "Estimate"
+          ]
+        }
+      ],
+      "choices": {},
+      "write_targets": {},
+      "imports": {
+        "customers": {
+          "entity": "Customer",
+          "fields": [
+            "company",
+            "email",
+            "phone",
+            "balance"
+          ],
+          "group_by": [],
+          "filters": [
+            "active",
+            "since"
+          ],
+          "children": {
+            "invoices": {
+              "entity": "Invoice",
+              "parent_field": "customer_id",
+              "fields": [
+                "number",
+                "date",
+                "due_date",
+                "total",
+                "balance",
+                "status"
+              ]
+            },
+            "estimates": {
+              "entity": "Estimate",
+              "parent_field": "customer_id",
+              "fields": [
+                "number",
+                "date",
+                "total",
+                "status"
+              ]
+            }
+          },
+          "related": {}
+        },
+        "invoices": {
+          "entity": "Invoice",
+          "fields": [
+            "number",
+            "date",
+            "due_date",
+            "total",
+            "balance",
+            "status"
+          ],
+          "group_by": [
+            "status",
+            "customer",
+            "date"
+          ],
+          "filters": [
+            "statuses",
+            "since"
+          ],
+          "children": {},
+          "related": {
+            "customer_id": {
+              "entity": "Customer",
+              "label": "Customer"
+            }
+          }
+        },
+        "estimates": {
+          "entity": "Estimate",
+          "fields": [
+            "number",
+            "date",
+            "expires",
+            "total",
+            "status"
+          ],
+          "group_by": [
+            "status",
+            "customer",
+            "date"
+          ],
+          "filters": [
+            "statuses",
+            "since"
+          ],
+          "children": {},
+          "related": {
+            "customer_id": {
+              "entity": "Customer",
+              "label": "Customer"
+            }
+          }
+        },
+        "bills": {
+          "entity": "Bill",
+          "fields": [
+            "number",
+            "date",
+            "due_date",
+            "total",
+            "balance",
+            "status"
+          ],
+          "group_by": [
+            "status",
+            "vendor",
+            "date"
+          ],
+          "filters": [
+            "statuses",
+            "since"
+          ],
+          "children": {},
+          "related": {
+            "vendor_id": {
+              "entity": "Vendor",
+              "label": "Vendor"
+            }
+          }
+        },
+        "vendors": {
+          "entity": "Vendor",
+          "fields": [
+            "company",
+            "email",
+            "phone",
+            "balance"
+          ],
+          "group_by": [],
+          "filters": [
+            "active",
+            "since"
+          ],
+          "children": {
+            "bills": {
+              "entity": "Bill",
+              "parent_field": "vendor_id",
+              "fields": [
+                "number",
+                "date",
+                "due_date",
+                "total",
+                "balance",
+                "status"
+              ]
+            }
+          },
+          "related": {}
+        },
+        "items": {
+          "entity": "Item",
+          "fields": [
+            "type",
+            "price",
+            "description",
+            "quantity"
+          ],
+          "group_by": [
+            "type"
+          ],
+          "filters": [
+            "active"
+          ],
+          "children": {},
+          "related": {}
+        }
+      },
+      "entities": {
+        "Customer": {
+          "label": "Customer",
+          "creatable": true,
+          "updatable": true,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Display name",
+              "kind": "text",
+              "writable": true,
+              "required": true,
+              "hint": "",
+              "readable": true
+            },
+            "company": {
+              "key": "company",
+              "label": "Company",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "given_name": {
+              "key": "given_name",
+              "label": "First name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "family_name": {
+              "key": "family_name",
+              "label": "Last name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "email": {
+              "key": "email",
+              "label": "Email",
+              "kind": "email",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "phone": {
+              "key": "phone",
+              "label": "Phone",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "balance": {
+              "key": "balance",
+              "label": "Open balance",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "active": {
+              "key": "active",
+              "label": "Active",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        },
+        "Vendor": {
+          "label": "Vendor",
+          "creatable": true,
+          "updatable": true,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Display name",
+              "kind": "text",
+              "writable": true,
+              "required": true,
+              "hint": "",
+              "readable": true
+            },
+            "company": {
+              "key": "company",
+              "label": "Company",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "given_name": {
+              "key": "given_name",
+              "label": "First name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "family_name": {
+              "key": "family_name",
+              "label": "Last name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "email": {
+              "key": "email",
+              "label": "Email",
+              "kind": "email",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "phone": {
+              "key": "phone",
+              "label": "Phone",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "balance": {
+              "key": "balance",
+              "label": "Open balance",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "active": {
+              "key": "active",
+              "label": "Active",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        },
+        "Employee": {
+          "label": "Employee",
+          "creatable": false,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Name",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "email": {
+              "key": "email",
+              "label": "Email",
+              "kind": "email",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "active": {
+              "key": "active",
+              "label": "Active",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        },
+        "Item": {
+          "label": "Product/service",
+          "creatable": false,
+          "updatable": true,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Name",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "type": {
+              "key": "type",
+              "label": "Type",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "price": {
+              "key": "price",
+              "label": "Price",
+              "kind": "money",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "description": {
+              "key": "description",
+              "label": "Description",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "quantity": {
+              "key": "quantity",
+              "label": "Quantity on hand",
+              "kind": "number",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "active": {
+              "key": "active",
+              "label": "Active",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        },
+        "Invoice": {
+          "label": "Invoice",
+          "creatable": true,
+          "updatable": true,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Open": "blue",
+            "Partially paid": "orange",
+            "Overdue": "red",
+            "Paid": "green",
+            "Voided": "slate"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted",
+            "sent": "Sent",
+            "partially_paid": "Partially paid",
+            "paid": "Paid",
+            "overdue": "Overdue",
+            "voided": "Voided"
+          },
+          "fields": {
+            "number": {
+              "key": "number",
+              "label": "Number",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "customer": {
+              "key": "customer",
+              "label": "Customer",
+              "kind": "text",
+              "writable": true,
+              "required": true,
+              "hint": "Name or id",
+              "readable": true
+            },
+            "date": {
+              "key": "date",
+              "label": "Date",
+              "kind": "date",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "total": {
+              "key": "total",
+              "label": "Total",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "email": {
+              "key": "email",
+              "label": "Send to",
+              "kind": "email",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "memo": {
+              "key": "memo",
+              "label": "Message to customer",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "note": {
+              "key": "note",
+              "label": "Internal note",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "currency": {
+              "key": "currency",
+              "label": "Currency",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "due_date": {
+              "key": "due_date",
+              "label": "Due date",
+              "kind": "date",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "balance": {
+              "key": "balance",
+              "label": "Balance due",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "email_status": {
+              "key": "email_status",
+              "label": "Email status",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {
+            "item": {
+              "key": "item",
+              "label": "Product/service",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "Name or id",
+              "readable": true
+            },
+            "description": {
+              "key": "description",
+              "label": "Description",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "quantity": {
+              "key": "quantity",
+              "label": "Qty",
+              "kind": "number",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "rate": {
+              "key": "rate",
+              "label": "Rate",
+              "kind": "money",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "amount": {
+              "key": "amount",
+              "label": "Amount",
+              "kind": "money",
+              "writable": true,
+              "required": false,
+              "hint": "Qty × rate when empty",
+              "readable": true
+            }
+          },
+          "links": {
+            "customer_id": {
+              "entity": "Customer",
+              "label": "Customer"
+            }
+          }
+        },
+        "Estimate": {
+          "label": "Estimate",
+          "creatable": true,
+          "updatable": true,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Pending": "blue",
+            "Accepted": "green",
+            "Rejected": "red",
+            "Closed": "slate"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted",
+            "accepted": "Accepted",
+            "rejected": "Rejected",
+            "closed": "Closed"
+          },
+          "fields": {
+            "number": {
+              "key": "number",
+              "label": "Number",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "customer": {
+              "key": "customer",
+              "label": "Customer",
+              "kind": "text",
+              "writable": true,
+              "required": true,
+              "hint": "Name or id",
+              "readable": true
+            },
+            "date": {
+              "key": "date",
+              "label": "Date",
+              "kind": "date",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "total": {
+              "key": "total",
+              "label": "Total",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "email": {
+              "key": "email",
+              "label": "Send to",
+              "kind": "email",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "memo": {
+              "key": "memo",
+              "label": "Message to customer",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "note": {
+              "key": "note",
+              "label": "Internal note",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "currency": {
+              "key": "currency",
+              "label": "Currency",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "expires": {
+              "key": "expires",
+              "label": "Expiration date",
+              "kind": "date",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {
+            "item": {
+              "key": "item",
+              "label": "Product/service",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "Name or id",
+              "readable": true
+            },
+            "description": {
+              "key": "description",
+              "label": "Description",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "quantity": {
+              "key": "quantity",
+              "label": "Qty",
+              "kind": "number",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "rate": {
+              "key": "rate",
+              "label": "Rate",
+              "kind": "money",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "amount": {
+              "key": "amount",
+              "label": "Amount",
+              "kind": "money",
+              "writable": true,
+              "required": false,
+              "hint": "Qty × rate when empty",
+              "readable": true
+            }
+          },
+          "links": {
+            "customer_id": {
+              "entity": "Customer",
+              "label": "Customer"
+            }
+          }
+        },
+        "Payment": {
+          "label": "Payment",
+          "creatable": false,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "customer": {
+              "key": "customer",
+              "label": "Customer",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "date": {
+              "key": "date",
+              "label": "Date",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "amount": {
+              "key": "amount",
+              "label": "Amount",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "unapplied": {
+              "key": "unapplied",
+              "label": "Unapplied",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "reference": {
+              "key": "reference",
+              "label": "Reference no.",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        },
+        "Bill": {
+          "label": "Bill",
+          "creatable": true,
+          "updatable": true,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Open": "blue",
+            "Partially paid": "orange",
+            "Overdue": "red",
+            "Paid": "green"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted",
+            "partially_paid": "Partially paid",
+            "paid": "Paid",
+            "overdue": "Overdue"
+          },
+          "fields": {
+            "number": {
+              "key": "number",
+              "label": "Bill no.",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "vendor": {
+              "key": "vendor",
+              "label": "Vendor",
+              "kind": "text",
+              "writable": true,
+              "required": true,
+              "hint": "Name or id",
+              "readable": true
+            },
+            "date": {
+              "key": "date",
+              "label": "Date",
+              "kind": "date",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "due_date": {
+              "key": "due_date",
+              "label": "Due date",
+              "kind": "date",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "total": {
+              "key": "total",
+              "label": "Total",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "balance": {
+              "key": "balance",
+              "label": "Balance due",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "note": {
+              "key": "note",
+              "label": "Memo",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {
+            "item": {
+              "key": "item",
+              "label": "Product/service",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "Name or id",
+              "readable": true
+            },
+            "description": {
+              "key": "description",
+              "label": "Description",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "quantity": {
+              "key": "quantity",
+              "label": "Qty",
+              "kind": "number",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "rate": {
+              "key": "rate",
+              "label": "Rate",
+              "kind": "money",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "amount": {
+              "key": "amount",
+              "label": "Amount",
+              "kind": "money",
+              "writable": true,
+              "required": false,
+              "hint": "Qty × rate when empty",
+              "readable": true
+            }
+          },
+          "links": {
+            "vendor_id": {
+              "entity": "Vendor",
+              "label": "Vendor"
+            }
+          }
+        }
+      }
+    },
+    "scope": {
+      "label": "Scope",
+      "create_settings": [
+        {
+          "key": "once_per_item",
+          "type": "toggle",
+          "label": "One scope per item (running the step again links the scope it made)",
+          "default": true,
+          "entities": [
+            "Scope"
+          ]
+        },
+        {
+          "key": "add_contact",
+          "type": "toggle",
+          "label": "Add the contact to Scope, or update it (needs contacts:write)",
+          "default": true,
+          "entities": [
+            "Scope"
+          ]
+        }
+      ],
+      "choices": {},
+      "write_targets": {},
+      "imports": {
+        "scopes": {
+          "entity": "Scope",
+          "fields": [
+            "status",
+            "client",
+            "total",
+            "currency",
+            "sent",
+            "signed"
+          ],
+          "group_by": [
+            "status",
+            "client",
+            "signed",
+            "billing"
+          ],
+          "filters": [
+            "statuses",
+            "since"
+          ],
+          "children": {
+            "schedule": {
+              "entity": "ScheduleItem",
+              "parent_field": "scope_id",
+              "fields": [
+                "start",
+                "end"
+              ]
+            },
+            "milestones": {
+              "entity": "PaymentMilestone",
+              "parent_field": "scope_id",
+              "fields": [
+                "percent",
+                "amount",
+                "invoiced"
+              ]
+            }
+          },
+          "related": {
+            "contact_id": {
+              "entity": "Contact",
+              "label": "Contact"
+            }
+          }
+        },
+        "contacts": {
+          "entity": "Contact",
+          "fields": [
+            "email",
+            "company",
+            "phone",
+            "client"
+          ],
+          "group_by": [
+            "company"
+          ],
+          "filters": [
+            "since"
+          ],
+          "children": {
+            "scopes": {
+              "entity": "Scope",
+              "parent_field": "contact_id",
+              "fields": [
+                "status",
+                "total",
+                "signed"
+              ]
+            },
+            "invoices": {
+              "entity": "Invoice",
+              "parent_field": "contact_id",
+              "fields": [
+                "status",
+                "total",
+                "due_date"
+              ]
+            }
+          },
+          "related": {}
+        },
+        "invoices": {
+          "entity": "Invoice",
+          "fields": [
+            "number",
+            "status",
+            "total",
+            "currency",
+            "due_date",
+            "paid"
+          ],
+          "group_by": [
+            "status",
+            "client",
+            "issue_date"
+          ],
+          "filters": [
+            "statuses",
+            "since"
+          ],
+          "children": {},
+          "related": {
+            "contact_id": {
+              "entity": "Contact",
+              "label": "Contact"
+            },
+            "scope_id": {
+              "entity": "Scope",
+              "label": "Scope"
+            }
+          }
+        }
+      },
+      "entities": {
+        "Contact": {
+          "label": "Contact",
+          "creatable": true,
+          "updatable": true,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "name": {
+              "key": "name",
+              "label": "Name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "email": {
+              "key": "email",
+              "label": "Email",
+              "kind": "email",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "company": {
+              "key": "company",
+              "label": "Company",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "phone": {
+              "key": "phone",
+              "label": "Phone",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "notes": {
+              "key": "notes",
+              "label": "Notes",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "client": {
+              "key": "client",
+              "label": "Client",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "commenter": {
+              "key": "commenter",
+              "label": "Commenter",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "scopes": {
+              "key": "scopes",
+              "label": "Scopes",
+              "kind": "number",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "source": {
+              "key": "source",
+              "label": "Source",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "external_id": {
+              "key": "external_id",
+              "label": "External ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "created": {
+              "key": "created",
+              "label": "Created",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "updated": {
+              "key": "updated",
+              "label": "Changed",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Contact ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        },
+        "Scope": {
+          "label": "Scope",
+          "creatable": true,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Draft": "slate",
+            "Estimate": "violet",
+            "Sent": "blue",
+            "Link expired": "amber",
+            "Signed": "green",
+            "Declined": "red"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted",
+            "sent": "Sent",
+            "signed": "Signed",
+            "declined": "Declined",
+            "link_expired": "Link expired",
+            "reopened": "Reopened",
+            "estimate_shared": "Estimate shared"
+          },
+          "fields": {
+            "title": {
+              "key": "title",
+              "label": "Title",
+              "kind": "text",
+              "writable": true,
+              "required": true,
+              "hint": "",
+              "readable": true
+            },
+            "client": {
+              "key": "client",
+              "label": "Contact name",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "Written to the contact",
+              "readable": true
+            },
+            "email": {
+              "key": "email",
+              "label": "Contact email",
+              "kind": "email",
+              "writable": true,
+              "required": false,
+              "hint": "Finds the contact, or adds it; without one, the contact of that name",
+              "readable": false
+            },
+            "company": {
+              "key": "company",
+              "label": "Company",
+              "kind": "text",
+              "writable": true,
+              "required": false,
+              "hint": "Written to the contact",
+              "readable": false
+            },
+            "contact_id": {
+              "key": "contact_id",
+              "label": "Contact ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "total": {
+              "key": "total",
+              "label": "Total",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "total_low": {
+              "key": "total_low",
+              "label": "Lowest total",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "total_high": {
+              "key": "total_high",
+              "label": "Highest total",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "currency": {
+              "key": "currency",
+              "label": "Currency",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "billing": {
+              "key": "billing",
+              "label": "Billing",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "estimate_shared": {
+              "key": "estimate_shared",
+              "label": "Estimate shared",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "estimate_expires": {
+              "key": "estimate_expires",
+              "label": "Estimate expires",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "sent": {
+              "key": "sent",
+              "label": "Sent",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "link_expires": {
+              "key": "link_expires",
+              "label": "Link expires",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "signed": {
+              "key": "signed",
+              "label": "Signed",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "signer": {
+              "key": "signer",
+              "label": "Signed by",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "declined": {
+              "key": "declined",
+              "label": "Declined",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "declined_reason": {
+              "key": "declined_reason",
+              "label": "Reason declined",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "open_comments": {
+              "key": "open_comments",
+              "label": "Open comments",
+              "kind": "number",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "source": {
+              "key": "source",
+              "label": "Source",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "external_id": {
+              "key": "external_id",
+              "label": "External ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "created": {
+              "key": "created",
+              "label": "Created",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "updated": {
+              "key": "updated",
+              "label": "Changed",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Scope ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {
+            "contact_id": {
+              "entity": "Contact",
+              "label": "Contact"
+            }
+          }
+        },
+        "Invoice": {
+          "label": "Invoice",
+          "creatable": false,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": true,
+          "statuses": {
+            "Draft": "slate",
+            "Sent": "blue",
+            "Overdue": "red",
+            "Paid": "green",
+            "Void": "slate"
+          },
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted",
+            "sent": "Sent",
+            "viewed": "Viewed",
+            "overdue": "Overdue",
+            "paid": "Paid",
+            "voided": "Void"
+          },
+          "fields": {
+            "number": {
+              "key": "number",
+              "label": "Invoice no.",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "client": {
+              "key": "client",
+              "label": "Client",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "client_email": {
+              "key": "client_email",
+              "label": "Client email",
+              "kind": "email",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "client_company": {
+              "key": "client_company",
+              "label": "Client company",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "status": {
+              "key": "status",
+              "label": "Status",
+              "kind": "status",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "total": {
+              "key": "total",
+              "label": "Total",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "currency": {
+              "key": "currency",
+              "label": "Currency",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "lines": {
+              "key": "lines",
+              "label": "Lines",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "issue_date": {
+              "key": "issue_date",
+              "label": "Issued",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "due_date": {
+              "key": "due_date",
+              "label": "Due date",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "terms": {
+              "key": "terms",
+              "label": "Terms",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "sent": {
+              "key": "sent",
+              "label": "Sent",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "viewed": {
+              "key": "viewed",
+              "label": "Viewed",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "paid": {
+              "key": "paid",
+              "label": "Paid",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "voided": {
+              "key": "voided",
+              "label": "Voided",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "milestone": {
+              "key": "milestone",
+              "label": "Payment milestone",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "payment_link": {
+              "key": "payment_link",
+              "label": "Payment link",
+              "kind": "url",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "notes": {
+              "key": "notes",
+              "label": "Notes",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "footer": {
+              "key": "footer",
+              "label": "Footer notes",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "created": {
+              "key": "created",
+              "label": "Created",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "updated": {
+              "key": "updated",
+              "label": "Changed",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Invoice ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {
+            "contact_id": {
+              "entity": "Contact",
+              "label": "Contact"
+            },
+            "scope_id": {
+              "entity": "Scope",
+              "label": "Scope"
+            }
+          }
+        },
+        "ScheduleItem": {
+          "label": "Schedule item",
+          "creatable": false,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": false,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "label": {
+              "key": "label",
+              "label": "Label",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "start": {
+              "key": "start",
+              "label": "Start",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "end": {
+              "key": "end",
+              "label": "End",
+              "kind": "date",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "position": {
+              "key": "position",
+              "label": "Position",
+              "kind": "number",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Schedule item ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        },
+        "PaymentMilestone": {
+          "label": "Payment milestone",
+          "creatable": false,
+          "updatable": false,
+          "files": false,
+          "uploads": false,
+          "searchable": false,
+          "statuses": {},
+          "events": {
+            "created": "Created",
+            "updated": "Changed",
+            "deleted": "Deleted"
+          },
+          "fields": {
+            "label": {
+              "key": "label",
+              "label": "Label",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "percent": {
+              "key": "percent",
+              "label": "Percent",
+              "kind": "number",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "amount": {
+              "key": "amount",
+              "label": "Amount",
+              "kind": "money",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "invoiced": {
+              "key": "invoiced",
+              "label": "Invoiced",
+              "kind": "bool",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "position": {
+              "key": "position",
+              "label": "Position",
+              "kind": "number",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            },
+            "id": {
+              "key": "id",
+              "label": "Payment milestone ID",
+              "kind": "text",
+              "writable": false,
+              "required": false,
+              "hint": "",
+              "readable": true
+            }
+          },
+          "lines": {},
+          "links": {}
+        }
+      }
+    },
+    "slack": {
+      "label": "Slack",
+      "create_settings": [],
+      "choices": {
+        "channels": "Channels"
+      },
+      "write_targets": {},
+      "imports": {},
+      "entities": {}
+    },
+    "ssh": {
+      "label": "SSH",
+      "create_settings": [],
+      "choices": {},
+      "write_targets": {},
+      "imports": {},
+      "entities": {}
+    }
+  }
+}

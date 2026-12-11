@@ -2,6 +2,7 @@
  *  original's order. */
 import "./dropbox";
 import "./gdrive";
+import "./github";
 import "./paddle";
 import "./quickbooks";
 import "./scope";

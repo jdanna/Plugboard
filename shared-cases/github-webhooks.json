@@ -1,0 +1,1952 @@
+{
+ "about": "GitHub webhook bodies (trimmed) and the SyncHints that the platform sends with requestIntegrationSync. The platform (platform/src/integrations/githubHints.ts hintsOf) and the app's copy of the parser must both give `hints` for each case. `event` is the header X-GitHub-Event. `installation`: the installation id as text that the platform reads (installationOf), or null: then the platform calls no customer. SyncHints: `nodes` holds GraphQL node ids only (opaque strings), in this order and without repeats: the record (issue, pull request, milestone, workflow run, release; for pull_request_review the pull request; for sub_issues the sub-issue, then the parent issue), the record's milestone, the event's own `milestone`, then the repository. installation_repositories: the repositories added and removed. installation, github_app_authorization and other events: none. At most 100. `events`: one string, `<event>.<action>`, or the event name alone without an action (status). `refs` (absent when empty, at most 20): the head commit as `<owner>/<repo>@<sha>` for status, check_suite and workflow_run, whose pull_requests carry no node id; the issue as `<owner>/<repo>#<number>` for issues.deleted and issues.transferred (an old issue's node id can be a legacy id that the cache does not hold). A node id that is not [A-Za-z0-9_+/=-], or a sha that is not 40 or 64 hex digits, is left out.",
+ "cases": [
+  {
+   "name": "issues.opened: the issue, its milestone, the repository",
+   "event": "issues",
+   "installation": "51234567",
+   "body": {
+    "action": "opened",
+    "issue": {
+     "id": 2701234567,
+     "node_id": "I_kwDOMG9xTs6hAbCd",
+     "number": 120,
+     "title": "Export fails on large boards",
+     "state": "open",
+     "state_reason": null,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": {
+      "id": 11223344,
+      "node_id": "MI_kwDOMG9xTs4Asu5Q",
+      "number": 3,
+      "title": "v1.2",
+      "state": "open",
+      "open_issues": 4,
+      "closed_issues": 9,
+      "due_on": "2027-01-31T08:00:00Z"
+     },
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": null,
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "I_kwDOMG9xTs6hAbCd",
+     "MI_kwDOMG9xTs4Asu5Q",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "issues.opened"
+    ]
+   }
+  },
+  {
+   "name": "issues.closed: no milestone",
+   "event": "issues",
+   "installation": "51234567",
+   "body": {
+    "action": "closed",
+    "issue": {
+     "id": 2701234567,
+     "node_id": "I_kwDOMG9xTs6hAbCd",
+     "number": 120,
+     "title": "Export fails on large boards",
+     "state": "closed",
+     "state_reason": "completed",
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": null,
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": "2026-12-10T10:00:00Z",
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "I_kwDOMG9xTs6hAbCd",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "issues.closed"
+    ]
+   }
+  },
+  {
+   "name": "issues.deleted: an old issue's legacy node id, and the issue as a ref owner/repo#number",
+   "event": "issues",
+   "installation": "51234567",
+   "body": {
+    "action": "deleted",
+    "issue": {
+     "id": 2701234567,
+     "node_id": "MDU6SXNzdWUxMjM0NTY3ODk=",
+     "number": 120,
+     "title": "Export fails on large boards",
+     "state": "closed",
+     "state_reason": "completed",
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": null,
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": "2026-12-10T10:00:00Z",
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "MDU6SXNzdWUxMjM0NTY3ODk=",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "issues.deleted"
+    ],
+    "refs": [
+     "acme-co/widgets#120"
+    ]
+   }
+  },
+  {
+   "name": "issues.transferred: the issue as a ref owner/repo#number too",
+   "event": "issues",
+   "installation": "51234567",
+   "body": {
+    "action": "transferred",
+    "issue": {
+     "id": 2701234567,
+     "node_id": "I_kwDOMG9xTs6hAbCd",
+     "number": 120,
+     "title": "Export fails on large boards",
+     "state": "closed",
+     "state_reason": "completed",
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": null,
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": "2026-12-10T10:00:00Z",
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "I_kwDOMG9xTs6hAbCd",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "issues.transferred"
+    ],
+    "refs": [
+     "acme-co/widgets#120"
+    ]
+   }
+  },
+  {
+   "name": "issues.milestoned: the event's milestone once",
+   "event": "issues",
+   "installation": "51234567",
+   "body": {
+    "action": "milestoned",
+    "issue": {
+     "id": 2701234567,
+     "node_id": "I_kwDOMG9xTs6hAbCd",
+     "number": 120,
+     "title": "Export fails on large boards",
+     "state": "open",
+     "state_reason": null,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": {
+      "id": 11223344,
+      "node_id": "MI_kwDOMG9xTs4Asu5Q",
+      "number": 3,
+      "title": "v1.2",
+      "state": "open",
+      "open_issues": 4,
+      "closed_issues": 9,
+      "due_on": "2027-01-31T08:00:00Z"
+     },
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": null,
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "milestone": {
+     "id": 11223344,
+     "node_id": "MI_kwDOMG9xTs4Asu5Q",
+     "number": 3,
+     "title": "v1.2",
+     "state": "open",
+     "open_issues": 4,
+     "closed_issues": 9,
+     "due_on": "2027-01-31T08:00:00Z"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "I_kwDOMG9xTs6hAbCd",
+     "MI_kwDOMG9xTs4Asu5Q",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "issues.milestoned"
+    ]
+   }
+  },
+  {
+   "name": "issues.demilestoned: the removed milestone",
+   "event": "issues",
+   "installation": "51234567",
+   "body": {
+    "action": "demilestoned",
+    "issue": {
+     "id": 2701234567,
+     "node_id": "I_kwDOMG9xTs6hAbCd",
+     "number": 120,
+     "title": "Export fails on large boards",
+     "state": "open",
+     "state_reason": null,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": null,
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": null,
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "milestone": {
+     "id": 11223345,
+     "node_id": "MI_kwDOMG9xTs4Asu5R",
+     "number": 2,
+     "title": "v1.1",
+     "state": "open",
+     "open_issues": 4,
+     "closed_issues": 9,
+     "due_on": "2027-01-31T08:00:00Z"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "I_kwDOMG9xTs6hAbCd",
+     "MI_kwDOMG9xTs4Asu5R",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "issues.demilestoned"
+    ]
+   }
+  },
+  {
+   "name": "issues.labeled",
+   "event": "issues",
+   "installation": "51234567",
+   "body": {
+    "action": "labeled",
+    "issue": {
+     "id": 2701234567,
+     "node_id": "I_kwDOMG9xTs6hAbCd",
+     "number": 120,
+     "title": "Export fails on large boards",
+     "state": "open",
+     "state_reason": null,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": null,
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": null,
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "label": {
+     "id": 1,
+     "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+     "name": "bug"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "I_kwDOMG9xTs6hAbCd",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "issues.labeled"
+    ]
+   }
+  },
+  {
+   "name": "pull_request.opened",
+   "event": "pull_request",
+   "installation": "51234567",
+   "body": {
+    "action": "opened",
+    "number": 121,
+    "pull_request": {
+     "id": 2209876543,
+     "node_id": "PR_kwDOMG9xTs6Dv1Xy",
+     "number": 121,
+     "title": "Fix the export of large boards",
+     "state": "open",
+     "draft": false,
+     "merged": false,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "milestone": null,
+     "head": {
+      "ref": "fix/export",
+      "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+     },
+     "base": {
+      "ref": "main",
+      "sha": "9049f1265b7d61be4a8904a9a27120d2064dab3b"
+     },
+     "html_url": "https://github.com/acme-co/widgets/pull/121",
+     "created_at": "2026-12-09T14:00:00Z",
+     "updated_at": "2026-12-10T09:30:00Z"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "PR_kwDOMG9xTs6Dv1Xy",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "pull_request.opened"
+    ]
+   }
+  },
+  {
+   "name": "pull_request.closed (merged): the pull request and its milestone",
+   "event": "pull_request",
+   "installation": "51234567",
+   "body": {
+    "action": "closed",
+    "number": 121,
+    "pull_request": {
+     "id": 2209876543,
+     "node_id": "PR_kwDOMG9xTs6Dv1Xy",
+     "number": 121,
+     "title": "Fix the export of large boards",
+     "state": "closed",
+     "draft": false,
+     "merged": true,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "milestone": {
+      "id": 11223344,
+      "node_id": "MI_kwDOMG9xTs4Asu5Q",
+      "number": 3,
+      "title": "v1.2",
+      "state": "open",
+      "open_issues": 4,
+      "closed_issues": 9,
+      "due_on": "2027-01-31T08:00:00Z"
+     },
+     "head": {
+      "ref": "fix/export",
+      "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+     },
+     "base": {
+      "ref": "main",
+      "sha": "9049f1265b7d61be4a8904a9a27120d2064dab3b"
+     },
+     "html_url": "https://github.com/acme-co/widgets/pull/121",
+     "created_at": "2026-12-09T14:00:00Z",
+     "updated_at": "2026-12-10T09:30:00Z",
+     "merged_at": "2026-12-10T11:00:00Z"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "PR_kwDOMG9xTs6Dv1Xy",
+     "MI_kwDOMG9xTs4Asu5Q",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "pull_request.closed"
+    ]
+   }
+  },
+  {
+   "name": "pull_request.review_requested",
+   "event": "pull_request",
+   "installation": "51234567",
+   "body": {
+    "action": "review_requested",
+    "number": 121,
+    "pull_request": {
+     "id": 2209876543,
+     "node_id": "PR_kwDOMG9xTs6Dv1Xy",
+     "number": 121,
+     "title": "Fix the export of large boards",
+     "state": "open",
+     "draft": false,
+     "merged": false,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "milestone": null,
+     "head": {
+      "ref": "fix/export",
+      "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+     },
+     "base": {
+      "ref": "main",
+      "sha": "9049f1265b7d61be4a8904a9a27120d2064dab3b"
+     },
+     "html_url": "https://github.com/acme-co/widgets/pull/121",
+     "created_at": "2026-12-09T14:00:00Z",
+     "updated_at": "2026-12-10T09:30:00Z"
+    },
+    "requested_reviewer": {
+     "login": "priya-k",
+     "id": 7654321,
+     "node_id": "MDQ6VXNlcjc2NTQzMjE=",
+     "type": "User"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "PR_kwDOMG9xTs6Dv1Xy",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "pull_request.review_requested"
+    ]
+   }
+  },
+  {
+   "name": "pull_request.ready_for_review",
+   "event": "pull_request",
+   "installation": "51234567",
+   "body": {
+    "action": "ready_for_review",
+    "number": 121,
+    "pull_request": {
+     "id": 2209876543,
+     "node_id": "PR_kwDOMG9xTs6Dv1Xy",
+     "number": 121,
+     "title": "Fix the export of large boards",
+     "state": "open",
+     "draft": false,
+     "merged": false,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "milestone": null,
+     "head": {
+      "ref": "fix/export",
+      "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+     },
+     "base": {
+      "ref": "main",
+      "sha": "9049f1265b7d61be4a8904a9a27120d2064dab3b"
+     },
+     "html_url": "https://github.com/acme-co/widgets/pull/121",
+     "created_at": "2026-12-09T14:00:00Z",
+     "updated_at": "2026-12-10T09:30:00Z"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "PR_kwDOMG9xTs6Dv1Xy",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "pull_request.ready_for_review"
+    ]
+   }
+  },
+  {
+   "name": "pull_request_review.submitted: the pull request, not the review",
+   "event": "pull_request_review",
+   "installation": "51234567",
+   "body": {
+    "action": "submitted",
+    "review": {
+     "id": 2401234567,
+     "node_id": "PRR_kwDOMG9xTs6PqRsT",
+     "state": "approved",
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "submitted_at": "2026-12-10T10:30:00Z"
+    },
+    "pull_request": {
+     "id": 2209876543,
+     "node_id": "PR_kwDOMG9xTs6Dv1Xy",
+     "number": 121,
+     "title": "Fix the export of large boards",
+     "state": "open",
+     "draft": false,
+     "merged": false,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "milestone": null,
+     "head": {
+      "ref": "fix/export",
+      "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+     },
+     "base": {
+      "ref": "main",
+      "sha": "9049f1265b7d61be4a8904a9a27120d2064dab3b"
+     },
+     "html_url": "https://github.com/acme-co/widgets/pull/121",
+     "created_at": "2026-12-09T14:00:00Z",
+     "updated_at": "2026-12-10T09:30:00Z"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "PR_kwDOMG9xTs6Dv1Xy",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "pull_request_review.submitted"
+    ]
+   }
+  },
+  {
+   "name": "check_suite.completed: its pull requests have no node id, so the commit is a ref",
+   "event": "check_suite",
+   "installation": "51234567",
+   "body": {
+    "action": "completed",
+    "check_suite": {
+     "id": 31234567890,
+     "node_id": "CS_kwDOMG9xTs8AAAAHRzqb0g",
+     "head_branch": "fix/export",
+     "head_sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+     "status": "completed",
+     "conclusion": "failure",
+     "pull_requests": [
+      {
+       "url": "https://api.github.com/repos/acme-co/widgets/pulls/121",
+       "id": 2209876543,
+       "number": 121,
+       "head": {
+        "ref": "fix/export",
+        "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+        "repo": {
+         "id": 812345678,
+         "url": "https://api.github.com/repos/acme-co/widgets",
+         "name": "widgets"
+        }
+       },
+       "base": {
+        "ref": "main",
+        "sha": "9049f1265b7d61be4a8904a9a27120d2064dab3b",
+        "repo": {
+         "id": 812345678,
+         "url": "https://api.github.com/repos/acme-co/widgets",
+         "name": "widgets"
+        }
+       }
+      }
+     ],
+     "app": {
+      "id": 15368,
+      "slug": "github-actions",
+      "node_id": "MDM6QXBwMTUzNjg="
+     }
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "check_suite.completed"
+    ],
+    "refs": [
+     "acme-co/widgets@6dcb09b5b57875f334f61aebed695e2e4193db5e"
+    ]
+   }
+  },
+  {
+   "name": "check_suite.completed without pull requests",
+   "event": "check_suite",
+   "installation": "51234567",
+   "body": {
+    "action": "completed",
+    "check_suite": {
+     "id": 31234567890,
+     "node_id": "CS_kwDOMG9xTs8AAAAHRzqb0g",
+     "head_branch": "main",
+     "head_sha": "9049f1265b7d61be4a8904a9a27120d2064dab3b",
+     "status": "completed",
+     "conclusion": "success",
+     "pull_requests": [],
+     "app": {
+      "id": 15368,
+      "slug": "github-actions",
+      "node_id": "MDM6QXBwMTUzNjg="
+     }
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "check_suite.completed"
+    ],
+    "refs": [
+     "acme-co/widgets@9049f1265b7d61be4a8904a9a27120d2064dab3b"
+    ]
+   }
+  },
+  {
+   "name": "status: no action, the commit as a ref",
+   "event": "status",
+   "installation": "51234567",
+   "body": {
+    "id": 21234567890,
+    "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+    "name": "acme-co/widgets",
+    "state": "failure",
+    "context": "ci/jenkins",
+    "description": "Build failed",
+    "target_url": "https://ci.example.com/build/88",
+    "branches": [
+     {
+      "name": "fix/export",
+      "commit": {
+       "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+      }
+     }
+    ],
+    "commit": {
+     "sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+     "node_id": "C_kwDOMG9xTtoAKDZkY2IwOWI1YjU3ODc1ZjMzNGY2MWFlYmVkNjk1ZTJlNDE5M2RiNWU"
+    },
+    "created_at": "2026-12-10T10:40:00Z",
+    "updated_at": "2026-12-10T10:40:00Z",
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "status"
+    ],
+    "refs": [
+     "acme-co/widgets@6dcb09b5b57875f334f61aebed695e2e4193db5e"
+    ]
+   }
+  },
+  {
+   "name": "milestone.closed",
+   "event": "milestone",
+   "installation": "51234567",
+   "body": {
+    "action": "closed",
+    "milestone": {
+     "id": 11223344,
+     "node_id": "MI_kwDOMG9xTs4Asu5Q",
+     "number": 3,
+     "title": "v1.2",
+     "state": "closed",
+     "open_issues": 0,
+     "closed_issues": 9,
+     "due_on": "2027-01-31T08:00:00Z"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "MI_kwDOMG9xTs4Asu5Q",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "milestone.closed"
+    ]
+   }
+  },
+  {
+   "name": "installation.created: no nodes",
+   "event": "installation",
+   "installation": "51234567",
+   "body": {
+    "action": "created",
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc=",
+     "account": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "repository_selection": "selected",
+     "app_id": 1012345,
+     "app_slug": "plugboard",
+     "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write",
+      "checks": "read",
+      "statuses": "read"
+     },
+     "events": [
+      "issues",
+      "pull_request"
+     ]
+    },
+    "repositories": [
+     {
+      "id": 812345678,
+      "node_id": "R_kgDOMG9xTg",
+      "name": "widgets",
+      "full_name": "acme-co/widgets",
+      "private": true
+     },
+     {
+      "id": 812345679,
+      "node_id": "R_kgDOMG9xTw",
+      "name": "gadgets",
+      "full_name": "acme-co/gadgets",
+      "private": false
+     }
+    ],
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "installation.created"
+    ]
+   }
+  },
+  {
+   "name": "installation.deleted",
+   "event": "installation",
+   "installation": "51234567",
+   "body": {
+    "action": "deleted",
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc=",
+     "account": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "repository_selection": "selected",
+     "app_id": 1012345,
+     "app_slug": "plugboard",
+     "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write",
+      "checks": "read",
+      "statuses": "read"
+     },
+     "events": [
+      "issues",
+      "pull_request"
+     ]
+    },
+    "repositories": [
+     {
+      "id": 812345678,
+      "node_id": "R_kgDOMG9xTg",
+      "name": "widgets",
+      "full_name": "acme-co/widgets",
+      "private": true
+     },
+     {
+      "id": 812345679,
+      "node_id": "R_kgDOMG9xTw",
+      "name": "gadgets",
+      "full_name": "acme-co/gadgets",
+      "private": false
+     }
+    ],
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "installation.deleted"
+    ]
+   }
+  },
+  {
+   "name": "installation.suspend",
+   "event": "installation",
+   "installation": "51234567",
+   "body": {
+    "action": "suspend",
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc=",
+     "account": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "repository_selection": "selected",
+     "app_id": 1012345,
+     "app_slug": "plugboard",
+     "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write",
+      "checks": "read",
+      "statuses": "read"
+     },
+     "events": [
+      "issues",
+      "pull_request"
+     ]
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "installation.suspend"
+    ]
+   }
+  },
+  {
+   "name": "installation.unsuspend",
+   "event": "installation",
+   "installation": "51234567",
+   "body": {
+    "action": "unsuspend",
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc=",
+     "account": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "repository_selection": "selected",
+     "app_id": 1012345,
+     "app_slug": "plugboard",
+     "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write",
+      "checks": "read",
+      "statuses": "read"
+     },
+     "events": [
+      "issues",
+      "pull_request"
+     ]
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "installation.unsuspend"
+    ]
+   }
+  },
+  {
+   "name": "installation.new_permissions_accepted",
+   "event": "installation",
+   "installation": "51234567",
+   "body": {
+    "action": "new_permissions_accepted",
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc=",
+     "account": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "repository_selection": "selected",
+     "app_id": 1012345,
+     "app_slug": "plugboard",
+     "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write",
+      "checks": "read",
+      "statuses": "read"
+     },
+     "events": [
+      "issues",
+      "pull_request"
+     ]
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "installation.new_permissions_accepted"
+    ]
+   }
+  },
+  {
+   "name": "installation_repositories.added",
+   "event": "installation_repositories",
+   "installation": "51234567",
+   "body": {
+    "action": "added",
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc=",
+     "account": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "repository_selection": "selected",
+     "app_id": 1012345,
+     "app_slug": "plugboard",
+     "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write",
+      "checks": "read",
+      "statuses": "read"
+     },
+     "events": [
+      "issues",
+      "pull_request"
+     ]
+    },
+    "repository_selection": "selected",
+    "repositories_added": [
+     {
+      "id": 812345679,
+      "node_id": "R_kgDOMG9xTw",
+      "name": "gadgets",
+      "full_name": "acme-co/gadgets",
+      "private": false
+     }
+    ],
+    "repositories_removed": [],
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    }
+   },
+   "hints": {
+    "nodes": [
+     "R_kgDOMG9xTw"
+    ],
+    "events": [
+     "installation_repositories.added"
+    ]
+   }
+  },
+  {
+   "name": "installation_repositories.removed",
+   "event": "installation_repositories",
+   "installation": "51234567",
+   "body": {
+    "action": "removed",
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc=",
+     "account": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "repository_selection": "selected",
+     "app_id": 1012345,
+     "app_slug": "plugboard",
+     "permissions": {
+      "issues": "write",
+      "metadata": "read",
+      "pull_requests": "write",
+      "checks": "read",
+      "statuses": "read"
+     },
+     "events": [
+      "issues",
+      "pull_request"
+     ]
+    },
+    "repository_selection": "selected",
+    "repositories_added": [],
+    "repositories_removed": [
+     {
+      "id": 812345678,
+      "node_id": "R_kgDOMG9xTg",
+      "name": "widgets",
+      "full_name": "acme-co/widgets",
+      "private": true
+     },
+     {
+      "id": 812345679,
+      "node_id": "R_kgDOMG9xTw",
+      "name": "gadgets",
+      "full_name": "acme-co/gadgets",
+      "private": false
+     }
+    ],
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    }
+   },
+   "hints": {
+    "nodes": [
+     "R_kgDOMG9xTg",
+     "R_kgDOMG9xTw"
+    ],
+    "events": [
+     "installation_repositories.removed"
+    ]
+   }
+  },
+  {
+   "name": "github_app_authorization.revoked: no installation, so no customer is called",
+   "event": "github_app_authorization",
+   "installation": null,
+   "body": {
+    "action": "revoked",
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "github_app_authorization.revoked"
+    ]
+   }
+  },
+  {
+   "name": "workflow_run.completed",
+   "event": "workflow_run",
+   "installation": "51234567",
+   "body": {
+    "action": "completed",
+    "workflow_run": {
+     "id": 12345678901,
+     "node_id": "WFR_kwLOMG9xTs8AAAAC3_Xu1Q",
+     "name": "CI",
+     "head_branch": "fix/export",
+     "head_sha": "6dcb09b5b57875f334f61aebed695e2e4193db5e",
+     "run_number": 88,
+     "run_attempt": 1,
+     "event": "pull_request",
+     "status": "completed",
+     "conclusion": "failure",
+     "workflow_id": 4567890,
+     "html_url": "https://github.com/acme-co/widgets/actions/runs/12345678901",
+     "pull_requests": [
+      {
+       "id": 2209876543,
+       "number": 121
+      }
+     ],
+     "created_at": "2026-12-10T10:20:00Z",
+     "updated_at": "2026-12-10T10:39:00Z",
+     "actor": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     }
+    },
+    "workflow": {
+     "id": 4567890,
+     "node_id": "W_kwDOMG9xTs4AReWS",
+     "name": "CI",
+     "path": ".github/workflows/ci.yml"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "WFR_kwLOMG9xTs8AAAAC3_Xu1Q",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "workflow_run.completed"
+    ],
+    "refs": [
+     "acme-co/widgets@6dcb09b5b57875f334f61aebed695e2e4193db5e"
+    ]
+   }
+  },
+  {
+   "name": "sub_issues.sub_issue_added: the sub-issue and the parent",
+   "event": "sub_issues",
+   "installation": "51234567",
+   "body": {
+    "action": "sub_issue_added",
+    "sub_issue_id": 2701234567,
+    "sub_issue": {
+     "id": 2701234567,
+     "node_id": "I_kwDOMG9xTs6hAbCd",
+     "number": 120,
+     "title": "Export fails on large boards",
+     "state": "open",
+     "state_reason": null,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": null,
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": null,
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "sub_issue_repo": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "parent_issue_id": 2701234500,
+    "parent_issue": {
+     "id": 2701234500,
+     "node_id": "I_kwDOMG9xTs6hAaAa",
+     "number": 100,
+     "title": "Exports",
+     "state": "open",
+     "state_reason": null,
+     "user": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "labels": [
+      {
+       "id": 1,
+       "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+       "name": "bug"
+      }
+     ],
+     "assignees": [],
+     "milestone": null,
+     "comments": 2,
+     "created_at": "2026-12-01T10:00:00Z",
+     "updated_at": "2026-12-10T09:00:00Z",
+     "closed_at": null,
+     "html_url": "https://github.com/acme-co/widgets/issues/120"
+    },
+    "parent_issue_repo": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "I_kwDOMG9xTs6hAbCd",
+     "I_kwDOMG9xTs6hAaAa",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "sub_issues.sub_issue_added"
+    ]
+   }
+  },
+  {
+   "name": "release.published",
+   "event": "release",
+   "installation": "51234567",
+   "body": {
+    "action": "published",
+    "release": {
+     "id": 187654321,
+     "node_id": "RE_kwDOMG9xTs4LLv2x",
+     "tag_name": "v1.2.0",
+     "target_commitish": "main",
+     "name": "v1.2.0",
+     "draft": false,
+     "prerelease": false,
+     "author": {
+      "login": "octo-dev",
+      "id": 1234567,
+      "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+      "type": "User"
+     },
+     "created_at": "2026-12-10T12:00:00Z",
+     "published_at": "2026-12-10T12:05:00Z",
+     "html_url": "https://github.com/acme-co/widgets/releases/tag/v1.2.0"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [
+     "RE_kwDOMG9xTs4LLv2x",
+     "R_kgDOMG9xTg"
+    ],
+    "events": [
+     "release.published"
+    ]
+   }
+  },
+  {
+   "name": "ping: an app's ping has no installation",
+   "event": "ping",
+   "installation": null,
+   "body": {
+    "zen": "Keep it logically awesome.",
+    "hook_id": 456789,
+    "hook": {
+     "type": "App",
+     "id": 456789,
+     "app_id": 1012345,
+     "active": true,
+     "events": [
+      "issues"
+     ]
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "ping"
+    ]
+   }
+  },
+  {
+   "name": "an unknown event without an action: the event name only",
+   "event": "label",
+   "installation": "51234567",
+   "body": {
+    "action": "created",
+    "label": {
+     "id": 1,
+     "node_id": "LA_kwDOMG9xTs8AAAABcdEfGg",
+     "name": "bug"
+    },
+    "repository": {
+     "id": 812345678,
+     "node_id": "R_kgDOMG9xTg",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "label.created"
+    ]
+   }
+  },
+  {
+   "name": "a bad node id and a bad sha are left out",
+   "event": "status",
+   "installation": "51234567",
+   "body": {
+    "sha": "not-a-sha",
+    "repository": {
+     "id": 812345678,
+     "node_id": "R kg<script>",
+     "name": "widgets",
+     "full_name": "acme-co/widgets",
+     "private": true,
+     "owner": {
+      "login": "acme-co",
+      "id": 9876543,
+      "node_id": "O_kgDOAJbQnw",
+      "type": "Organization"
+     },
+     "html_url": "https://github.com/acme-co/widgets",
+     "default_branch": "main"
+    },
+    "sender": {
+     "login": "octo-dev",
+     "id": 1234567,
+     "node_id": "MDQ6VXNlcjEyMzQ1Njc=",
+     "type": "User"
+    },
+    "installation": {
+     "id": 51234567,
+     "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNTEyMzQ1Njc="
+    }
+   },
+   "hints": {
+    "nodes": [],
+    "events": [
+     "status"
+    ]
+   }
+  }
+ ]
+}

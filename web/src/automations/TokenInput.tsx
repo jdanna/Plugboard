@@ -18,6 +18,25 @@ export const SubitemTokensContext = createContext<Field[] | null>(null);
  *  those set (`TokenMeta.step`, `{$ssh.output}`) only after one (AutomationEditor provides it). */
 export const EarlierStepsContext = createContext<ReadonlySet<string>>(new Set());
 
+/** Whether a record of a service starts the automation (its trigger is one of `/meta` `record_triggers`): the picker
+ *  then offers the record tokens (`TokenMeta.record`, `{$record.id}`). AutomationEditor provides it. */
+export const RecordTokensContext = createContext(false);
+
+/** The special tokens the picker offers: a subitem's only with a subitem trigger, a step's only after that step, a
+ *  record's only when a record starts the automation. */
+export function offeredTokens<T extends { subitem?: boolean | null; step?: string | null }>(tokens: T[], opts: {
+  subitems: boolean; earlier: ReadonlySet<string>; record: boolean;
+}): T[] {
+  return tokens.filter((t) => (!t.subitem || opts.subitems) && (!t.step || opts.earlier.has(t.step))
+    && (!(t as { record?: boolean }).record || opts.record));
+}
+
+/** The triggers whose runs a record starts (`/meta` `record_triggers`; absent on an older server: none). */
+export function recordTriggers(meta: unknown): ReadonlySet<string> {
+  const list = (meta as { record_triggers?: unknown } | null | undefined)?.record_triggers;
+  return new Set(Array.isArray(list) ? list.filter((k): k is string => typeof k === "string") : []);
+}
+
 /** The token reference in a window of its own (one, reused), beside the editor: following the link must never leave an
  *  automation being edited. Falls back to the link's new tab if the window can't open. */
 function openReference(e: React.MouseEvent<HTMLAnchorElement>) {
@@ -49,6 +68,7 @@ export function TokenInput({ value, onChange, fields, boards = [], multiline, ro
   };
   const subitemFields = useContext(SubitemTokensContext);
   const earlier = useContext(EarlierStepsContext);
+  const record = useContext(RecordTokensContext);
   const ref = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const [opened, setOpened] = useState<string | null>(null);
   const lookup = (id: string) => fields.find((f) => f.id === id) ?? boards.flatMap((b) => b.fields).find((f) => f.id === id);
@@ -127,7 +147,7 @@ export function TokenInput({ value, onChange, fields, boards = [], multiline, ro
             )}
             <div className="tag" style={{ margin: "10px 0 6px" }}>Special</div>
             <HoverScroll className="token-grid">
-              {(meta.data?.tokens ?? []).filter((t) => (!t.subitem || subitemFields) && (!t.step || earlier.has(t.step))).map((t) => (
+              {offeredTokens(meta.data?.tokens ?? [], { subitems: !!subitemFields, earlier, record }).map((t) => (
                 <button key={t.token} className="token-chip" title={t.label} onClick={() => insert(`{${t.token}}`)}>{t.token}</button>
               ))}
               <button className="token-chip" title={'A random code of 8 letters and digits: RANDOMID(length, "numbers" or "letters"). New each run; not checked for uniqueness'}

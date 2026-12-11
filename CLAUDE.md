@@ -44,7 +44,7 @@ Do not describe how to use a security bug in a public commit message: say what t
 | `services/` | Business logic. `entitlements.ts`: limits, which do nothing without a record (always here) |
 | `fields/`, `formula/` | Column types and the formula language |
 | `automations/` | Triggers, conditions, actions, engine, schedule |
-| `integrations/` | Providers: dropbox, gdrive, quickbooks, scope, slack, ssh |
+| `integrations/` | Providers: dropbox, gdrive, github, quickbooks, scope, slack, ssh |
 | `jobs.ts` | `job` table runner: `registerJob`, `registerPass`, `runDue`, `nextWake` |
 | `realtime.ts` | Hibernating WebSocket hub (`GET /api/ws`) |
 | `storage.ts` | `r2Key`: every R2 key is `t/<tenant id>/<key>` |
@@ -158,6 +158,10 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
   key: the connection's fields, or `GDRIVE_APP_ID` and `GDRIVE_API_KEY`. The picker route gives the browser a token
   only for a `drive.file` connection.
 - `edition.oauthApps` is a hook for a server that supplies the OAuth app. A self-hosted server leaves it empty.
+  `edition.linkApps` (the GitHub link through another database) is empty here too.
+- Every OAuth state carries `s`, the tag of the browser session that started it (`sessionTag` in `api/deps.ts`).
+  `complete` refuses a state from another session (`checkStateSession` in `integrations/connections.ts`). A state
+  without `s` passes only for providers without `appTokens`, until it expires.
 - `edition.identity` is a hook for a server that passes a checked request from one object to another. A self-hosted
   server leaves it empty, and `authenticate` then checks the cookie or the API key as before. The hooks `liveKeep`,
   `liveUser` (the live feed's socket), `usageElsewhere` (the limits), `sharedBucket` (several databases under one
@@ -169,6 +173,60 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
   socket of their own in `feeds`; this server names none.
 - Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
 - Do not put secrets in the repository. `.env` is git-ignored.
+
+### GitHub
+
+`app/src/integrations/github/` is the provider. Its files: `index.ts` (connect, tokens, sync, poll, imports, writes),
+`entities.ts`, `graphql.ts`, `status.ts`, `hints.ts` and `hintFilter.ts`, `keys.ts` and `namedItems.ts` (item keys),
+`repos.ts`, `actions.ts`, `people.ts`, `actions3.ts`, `stage3.ts` (workflow runs, releases), `identity.ts` ("Link
+GitHub"), `manifest.ts` and `jwt.ts`, `markdown.ts`, `isWrite.ts`, `applied.ts`.
+
+- A server connects GitHub through a GitHub App of its own. Each connection holds the app's keys: `app_id`, `app_slug`,
+  `client_id`, `client_secret`, `private_key`, `webhook_secret`. The provider signs the app JWT itself (`jwt.ts`,
+  RS256; a PKCS#1 key becomes PKCS#8). Installation tokens last 1 hour; `http.ts` makes a new one after a 401.
+- The `GITHUB_*` variables are for sign-in with GitHub (`auth/auth.ts`). The integration ignores them.
+- "Create the GitHub App for me" (`manifest.ts`, `api/routes/githubApps.ts`) needs `PUBLIC_URL`. The form posts to
+  GitHub's two manifest pages: the CSP `form-action` allows only these (`FORM_TARGETS` in `worker.ts`,
+  `app/test/cspFormAction.test.ts`). The manifest asks for every permission the integration uses, with Actions and
+  Contents, and never for Workflows. An app made by hand can lack Actions or Contents: the connection page then shows
+  a notice until the owner approves them (`stage3Notice`).
+- The claim check (`claimOwn`): the person who connects must be the account itself or an admin of the organization.
+- Webhooks reach the connection's own address (`/api/integrations/hooks/<token>`, checked with `webhook_secret`) only
+  when GitHub reaches `PUBLIC_URL`. `webhookHints` reads the hints. `app/src/integrations/github/hints.ts` must pass
+  `shared-cases/github-webhooks.json`. `hintsWanted` drops a webhook that concerns no cached record and no automation.
+- Without webhooks, the poll does the work: every 5 minutes, or `settings.poll_minutes`; with webhooks, at least every
+  30 minutes. It reads only watched repositories (linked records, "add new" automations), at most 20 per sync.
+- Records are keyed by the GraphQL `id` (an opaque string; requests send `X-Github-Next-Global-ID: 1`). Only a
+  `NOT_FOUND` node whose id is in the cache is a deletion; a `FORBIDDEN` node is `UNREACHABLE`.
+- Item keys (`<prefix>-<row number>`, `settings.item_prefix`; `RESERVED_PREFIXES` refused): a pull request of the
+  repository's people names items, and the sync sends `record.named` to boards with a `github.record_named` automation.
+  The sync never adds subitems: the step `github.named_subitem` does. Branch names follow
+  `shared-cases/github-branch-names.json`.
+- People: table `integration_identity` (migration 12), linked through "Link GitHub" (PKCE, the session tag, no token
+  kept). Steps match people by GitHub account id only. Audit events `identity.linked`, `identity.unlinked`.
+- Safety: board values in GitHub Markdown pass `escapeValue` (`markdown.ts`). No step merges, pushes, publishes a
+  release or deletes. A read-only connection refuses writes (`isWrite`: a GraphQL query is a read).
+- `GITHUB_API_BASE` and `GITHUB_WEB_BASE` replace GitHub's addresses only with `MODE=dev` (pass them with `--var`).
+- Tests use an in-memory GitHub (`app/test/fakeGithub.ts`, `fakeGithubStage3.ts`). The repository has no `graphql`
+  dependency: check a changed GraphQL document by hand against GitHub's public schema
+  (`https://docs.github.com/public/fpt/schema.docs.graphql`).
+
+### Integrations framework
+
+- The base class `Provider` (`integrations/base.ts`) holds every hook, with defaults that keep older providers as they
+  were: `appTokens`, `readsHints`, `webhookHints`, `hintsWanted`, `syncMinutes`, `ImportSpec.extraFilters`,
+  `ImportSpec.newStatuses`, `ImportChild.sameKind`, `waitWhere`, `listChoices` with a context, `isWrite` with a body,
+  `connectionDetails`, `connectionFields`, `connectionSettings`, `matchesFor`, `notApplied`, `mentions`, `resolveKey`,
+  `mentionLabel`, `mentionNote`, `usableByHelp`.
+- The cursor's hints (`CursorHints`): the provider returns in its new cursor only the hints it did not read.
+- Baseline tests pin the behaviour of the older providers. Never edit them to make a change pass:
+  `app/test/automationMeta.test.ts`, `automationMetaSnapshot.ts`, `fixtures/automationMeta.baseline.json`,
+  `automationDefinitions.test.ts`, `automationMatching.test.ts`, `automationGuards.test.ts`, `remoteActionRuns.test.ts`,
+  `syncDispatchBaseline.test.ts`, `syncCache.test.ts`, `syncGuards.test.ts`, `integrationImportBaseline.test.ts`,
+  `integrationImportCases.ts`, `integrationBaselineWorld.ts`.
+- `checkAutomations` (`automations/check.ts`) runs the checks of a save on every saved automation, in a transaction it
+  rolls back, and lists those that fail (ids, trigger keys, reasons; never a name). No route of this edition calls it:
+  call it from a test on a copy of the database. No automation that passed on the old code may fail on the new code.
 
 ### Audit log
 

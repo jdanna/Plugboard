@@ -26,6 +26,8 @@ export interface PublicApp {
   /** Google Drive: the project number and the browser API key of the file picker. */
   app_id?: string;
   api_key?: string;
+  /** GitHub only: the app's name in its addresses (`https://github.com/apps/<app_slug>`), for the install page. */
+  app_slug?: string;
 }
 
 export interface Entitlements {

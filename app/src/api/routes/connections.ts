@@ -129,7 +129,7 @@ router.post("/integrations/oauth/complete", async (c) => {
   const act = actorOf(c);
   browserOnly(act);
   const b = await body(c, OAuthCompleteIn);
-  if (b.error) throw new Invalid(`The sign-in was canceled or refused (${b.error.slice(0, 100)})`);
+  if (b.error) throw new Invalid(await connections.callbackRefusal(ctx, b.state, b.error));
   const conn = await connections.complete(ctx, b.state, b.code, b.params, act);
   return c.json(await connections.serialize(ctx, conn, { admin: true }));
 });
@@ -152,9 +152,21 @@ router.get("/connections/:connection_id/choices/:kind", async (c) => {
   const kind = c.req.param("kind");
   if (!(kind in provider.choices)) throw new NotFound("No such list");
   ratelimit.check(ctx, `choices:${act.user_id}`, 30);
-  const found = await provider.listChoices(await connections.api(ctx, conn), kind);
+  const found = await provider.listChoices(await connections.api(ctx, conn), kind, choiceContext(new URL(c.req.url).searchParams));
   return c.json(found.map((x) => ({ value: x.value, label: x.label, hint: x.hint })));
 });
+
+/** What a list of choices depends on (`Provider.listChoices` `context`), from the query: `?repo=owner/name`. At most
+ *  `MAX_CONTEXT` short keys of short values; the rest is left out. */
+const MAX_CONTEXT = 10;
+export function choiceContext(query: URLSearchParams): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of query) {
+    if (Object.keys(out).length >= MAX_CONTEXT) break;
+    if (/^[a-z][a-z0-9_]{0,39}$/.test(k) && !(k in out) && v.length <= 500) out[k] = v;
+  }
+  return out;
+}
 
 /** The record column of the request, for a member who may write on its board: its connection, provider and kind of
  *  record. Counts against the member's record requests. */
@@ -270,8 +282,19 @@ publicRouter.post("/integrations/hooks/:token", async (c) => {
   const headers: Record<string, string> = {};
   c.req.raw.headers.forEach((v, k) => (headers[k.toLowerCase()] = v));
   if (!provider.webhooks || !(await provider.verifyWebhook(creds, headers, raw))) throw new Forbidden("Bad signature");
+  // What the webhook says changed, for the next sync to read first (the same cursor as the hosted platform's hints).
+  let hints: unknown = null;
+  try {
+    hints = provider.readsHints ? provider.webhookHints(headers, raw) : null;
+  } catch (e) {
+    console.warn(`webhook hints of ${provider.key} could not be read: ${e instanceof Error ? e.name : "Error"}`); // the sync polls
+  }
   const queued = ctx.db.tx(() => {
     const now = connections.getConnection(ctx, conn.id);
+    // Hints that do not concern the connection (`Provider.hintsWanted`: a workflow run nobody watches) queue nothing.
+    const clean = hints ? sync.cleanHints(hints) : null;
+    if (now && clean && !provider.hintsWanted(ctx, now, clean)) return false;
+    if (now && now.status === "connected" && hints) sync.addHints(ctx, now, hints);
     return Boolean(now && now.status === "connected" && sync.requestSync(ctx, now));
   });
   return c.json({ ok: true, queued });

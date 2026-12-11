@@ -12,7 +12,7 @@
  *  (uploads) and `ReadableStream`s (downloads): a Worker has no file objects. HMACs come from WebCrypto, so
  *  `verifyWebhook` may return a promise. */
 import type { Ctx } from "../ctx";
-import { edition } from "../edition";
+import { type AppTokenRequest, edition } from "../edition";
 import { DateTime, toDate } from "../formula/values";
 import type { Env } from "../env";
 import type { IntegrationConnection } from "../models";
@@ -129,6 +129,10 @@ export interface ImportChild {
   entity: string;
   parentField: string;
   fields: string[];
+  /** The subitems are records of the import's own kind (GitHub's sub-issues, plan F5). Without it, the registry refuses
+   *  a child of the same kind. With it, a record that is also a subitem of another imported record comes in once, as
+   *  that subitem (one level: a subitem of a subitem stays an item). */
+  sameKind?: boolean;
 }
 
 /** A record column an import can add beside the main one, linking the record whose id the main record's `field` holds. */
@@ -136,6 +140,20 @@ export interface ImportRelated {
   field: string;
   entity: string;
   label: string;
+}
+
+/** A filter of an import that the provider defines, beside `IMPORT_FILTERS` (a GitHub import's repositories): the import
+ *  dialog shows the entries of the provider's list `choices` (`Provider.choices`, read through `listChoices`) to pick
+ *  from. What the person picks reaches `listRecords` and `countRecords` as `where[key]`: a list of the chosen values
+ *  (`multiple`), else one value. Nothing picked: the key is absent. */
+export interface ImportFilter {
+  key: string;
+  label: string;
+  choices: string;
+  multiple: boolean;
+  /** Keys of other filters of the same import whose chosen values the list depends on (GitHub's labels: the chosen
+   *  repositories). The import dialog sends them as the list's context (`?repositories=a,b`). Absent: none. */
+  context?: string[];
 }
 
 /** A board an import makes from a provider's records: one item per record of `entity`. */
@@ -151,11 +169,16 @@ export interface ImportSpec {
   defaultStatuses: string[];
   children: ImportChild[];
   related: ImportRelated[];
+  /** The provider's own filters (`ImportFilter`). Absent: none. */
+  extraFilters?: ImportFilter[];
+  /** The import's "add new ones" automation keeps the chosen statuses too (`trigger.statuses`): a new record gets an
+   *  item only with one of them (GitHub's failed workflow runs). Absent: any status, as before. */
+  newStatuses?: boolean;
 }
 
 export function importSpec(key: string, label: string, description: string, entity: string, opts: Partial<ImportSpec> = {}): ImportSpec {
   return { key, label, description, entity, fields: [], groupBy: [], filters: [], sinceLabel: "Created on or after", defaultStatuses: [],
-    children: [], related: [], ...opts };
+    children: [], related: [], extraFilters: [], ...opts };
 }
 
 export function describeImport(s: ImportSpec): Record<string, unknown> {
@@ -164,6 +187,10 @@ export function describeImport(s: ImportSpec): Record<string, unknown> {
     filters: s.filters, since_label: s.sinceLabel, default_statuses: s.defaultStatuses,
     children: s.children.map((c) => ({ key: c.key, label: c.label, entity: c.entity, fields: c.fields })),
     related: s.related.map((r) => ({ field: r.field, entity: r.entity, label: r.label })),
+    // Only when the import has some, so the description of every other import stays as it was.
+    ...(s.extraFilters?.length ? { extra_filters: s.extraFilters.map((f) => ({ key: f.key, label: f.label, choices: f.choices, multiple: f.multiple,
+      // Only a filter whose list depends on other filters names them: every other filter is described as before.
+      ...(f.context?.length ? { context: [...f.context] } : {}) })) } : {}),
   };
 }
 
@@ -216,6 +243,34 @@ export interface RemoteChange {
   record: RecordData;
   /** created | updated | deleted | seen (created when the cache lacks it, else updated: a feed that can't tell). */
   op: string;
+}
+
+/** What a webhook says changed (`Provider.webhookHints`, the hosted `requestIntegrationSync`): ids of the records it is
+ *  about (`nodes`), its event names (`events`), and other references (`refs`, a GitHub commit as `owner/repo@sha`). The
+ *  sync keeps them in the connection's cursor as `cursor.hints` (`CursorHints`) until a sync reads them. */
+export interface SyncHints {
+  nodes: string[];
+  events: string[];
+  refs?: string[];
+}
+
+/** The hints a connection's cursor holds (`cursor.hints`, src/integrations/sync.ts `addHints`): sets without repeats,
+ *  in the order they came, at most `HINT_LIMITS` each. `overflow`: more came than a set holds, so some were dropped (a
+ *  poll finds them). Absent when there are none. A provider with `readsHints` reads them in `changes` and returns in
+ *  its cursor's `hints` only those it did not read yet (no `hints`: it read them all). */
+export interface CursorHints {
+  nodes: string[];
+  events: string[];
+  refs: string[];
+  overflow?: boolean;
+}
+
+/** Facts about a connection for its settings page (`Provider.connectionDetails`): lines of label and value, an optional
+ *  list (`more`: how many entries the list leaves out), and an optional link to the service's own settings. */
+export interface ConnectionDetails {
+  facts: { label: string; value: string }[];
+  list?: { label: string; items: string[]; more: number } | null;
+  link?: { label: string; url: string } | null;
 }
 
 /** `more`: the provider stopped at a page's end; the sync asks again right away. */
@@ -281,6 +336,33 @@ export class Provider {
   /** What steps without a record column change, for `writeAccess` to name beside entity keys: key → label. */
   writeTargets: Record<string, string> = {};
 
+  /** The access token comes from the app, not from the OAuth refresh flow (a GitHub App's installation token).
+   *  `refreshTokens` then asks for a new token (`appTokenRequest`): through the server's app (`OAuthApps.appToken`)
+   *  for a connection on it, else with the connection's own app keys (`appToken`). `http.ts` asks for one before the
+   *  token expires and once after a 401, as for OAuth. The sign-in is an installation: `signInUrl` starts it and
+   *  `finishInstall` finishes it, in place of a code exchange. Needs `oauth` too (the app's own sign-in), which the
+   *  rest of the connect flow (own app keys or the server's app, the state) uses as for any OAuth provider. */
+  appTokens = false;
+  /** `changes` reads the webhook hints in `cursor.hints` (`CursorHints`). Without it, no hint is kept for the
+   *  provider's connections. */
+  readsHints = false;
+  /** The noun of a record that names items (`mentions`), in the names of its trigger and steps: "GitHub: when a pull
+   *  request names the item". Only a provider that overrides `mentions` uses it. */
+  mentionLabel = "record";
+  /** A warning for the setting "Who can use it" of a connection (`usable_by`): what a member can do with it (GitHub:
+   *  start any workflow). Shown under the setting. */
+  usableByHelp = "";
+  /** A sentence added to the help of the trigger "when a <record> names the item": which records name items (GitHub:
+   *  only pull requests of people of the repository). */
+  mentionNote = "";
+  /** Settings of a connection that the provider owns, shown on the connection page beside the common ones (GitHub's
+   *  item key prefix): automation settings' shape (`key`, `type` "text", `label`, `help`, `placeholder`). Their values
+   *  live in `settings` and pass `connectionSettings`. */
+  connectionFields: CredentialField[] = [];
+  /** The service can make the admin's own app from a manifest ("Create the GitHub App for me"): the connect dialog offers
+   *  it with own keys (`POST /workspaces/{id}/integrations/<key>/manifest`). */
+  createsApp = false;
+
   /** Credential fields that a connection on the server's OAuth app (`usesPlatformApp`) does not have: the app supplies
    *  them, or the server does their work (QuickBooks' webhook verifier). */
   platformFields: string[] = ["client_id", "client_secret"];
@@ -310,10 +392,28 @@ export class Provider {
       server_app: this.oauth !== null && (platform || Boolean(supplied.client_id)),
       oauth: this.oauth !== null, webhooks: this.webhooks, registers_webhooks: this.registersWebhooks,
       multiple_connections: this.multipleConnections,
+      connection_fields: this.connectionFields,
+      ...(this.usableByHelp ? { usable_by_help: this.usableByHelp } : {}),
+      creates_app: this.createsApp,
       write_targets: Object.entries(this.writeTargets).map(([key, label]) => ({ key, label })),
       entities: Object.values(this.entities).map((e) => ({ ...e.describe(), links: this.links(e.key) })),
       imports: this.imports.map(describeImport),
     };
+  }
+
+  /** The provider's own settings of a connection (`connectionFields`), checked: `values` is what an admin sent (only
+   *  the keys sent change), `current` the stored settings. `creating`: a new connection, which may get defaults. Runs in
+   *  the transaction that writes the connection, so a check against other connections holds. Returns the settings to
+   *  store. Throws Invalid or Conflict for a value it refuses. */
+  connectionSettings(_ctx: Ctx, _conn: Pick<IntegrationConnection, "id" | "workspace_id">, _values: Record<string, any>,
+    current: Record<string, any>, _creating: boolean): Record<string, any> {
+    return current;
+  }
+
+  /** The prefix of item keys (`WEB` of `WEB-120`) that the connection's records use to name items, or null. The item
+   *  view offers "Copy key" and "Copy branch name" with it. */
+  itemKeyPrefix(_conn: Pick<IntegrationConnection, "settings">): string | null {
+    return null;
   }
 
   /** The related records a record of this kind names (its imports' `related`), which steps can link in record columns. */
@@ -354,6 +454,7 @@ export class Provider {
   }
 
   async refreshTokens(api: Api): Promise<Record<string, any>> {
+    if (this.appTokens) return this.newAppToken(api);
     const refresh = api.tokens.refresh_token;
     if (!refresh) throw new OAuthError("No refresh token", "invalid_grant");
     return this.tokenRequest(api, { grant_type: "refresh_token", refresh_token: String(refresh) });
@@ -434,6 +535,129 @@ export class Provider {
       throw new IntegrationError(`Plugboard's sign-in service for ${this.label} did not answer (HTTP ${r.status}): try again in a minute`);
     }
     return { status: r.status, body };
+  }
+
+  /** Where the admin goes to sign in (or to install the app, `appTokens`). `state` is signed (with `<slug>~` in front
+   *  for a connection on the server's app). Default: `oauth.authorizeUrl` with `authorizeParams`. */
+  signInUrl(api: Api, redirectUri: string, state: string): string {
+    if (!this.oauth) throw new IntegrationError(`${this.label} has no sign-in`);
+    return `${this.oauth.authorizeUrl}?${new URLSearchParams(this.authorizeParams(api, redirectUri, state)).toString()}`;
+  }
+
+  /** `appTokens`: the browser came back from the installation to `/integrations/callback` (connections.ts `complete`
+   *  calls it after its checks of the state's MAC, nonce and user). `params`: the callback's query without `state`,
+   *  `code` and `error`. On the server's app, the account that `oauth.accountParam` names (`installation_id`) is the
+   *  one that the server checked and that this connection claimed with the server's one-time `grant` before this call;
+   *  `code` is empty. With own app keys there is no server: `code` is the person's sign-in code, and the provider must
+   *  check that the person may connect the installation. It sets in `api.settings` what the connection keeps (the
+   *  installation id for `appTokenRequest`; settings it changes there are stored, except `RESERVED_SETTINGS`), and may
+   *  set `api.tokens` (the first token; else the first request asks for one). `accountInfo(api, params)` runs after it. */
+  async finishInstall(_api: Api, _code: string, _params: Record<string, string>, _redirectUri: string): Promise<void> {
+    throw new IntegrationError(`${this.label} can't finish an installation`);
+  }
+
+  /** The text for an error code that the callback brought (`error`) for this provider, or null for the default text.
+   *  Only asked for `appTokens` providers. */
+  callbackError(_code: string): string | null {
+    return null;
+  }
+
+  // ── app tokens (`appTokens`) ──
+  /** What the next app token is for. Default: the connection's installation (`settings.installation_id`). */
+  appTokenRequest(api: Api): AppTokenRequest {
+    return { installation_id: String(api.settings.installation_id ?? "") };
+  }
+
+  /** A new app token made with the connection's own app keys (no server app: a self-hosted server, or a connection with
+   *  its own keys). Returns the tokens to keep, as `appTokenFrom` gives them. Throw OAuthError with code
+   *  `invalid_grant` when the installation is gone (the connection then needs reconnecting); any other error passes. */
+  async appToken(_api: Api, _request: AppTokenRequest): Promise<Record<string, any>> {
+    throw new IntegrationError(`${this.label}: this connection has no app keys to make a token with`);
+  }
+
+  /** The tokens to keep from the provider's token answer: `access_token` (its `token` or `access_token`) and
+   *  `expires_at` in seconds (its `expires_at` as a time or in seconds, else `expires_in`, else an hour). */
+  appTokenFrom(body: Record<string, any>): Record<string, any> {
+    const token = body.token ?? body.access_token;
+    if (typeof token !== "string" || !token) throw new IntegrationError(`${this.label} gave no token`);
+    const now = Date.now() / 1000;
+    let expires = NaN;
+    if (typeof body.expires_at === "string") expires = Date.parse(body.expires_at) / 1000;
+    else if (typeof body.expires_at === "number") expires = body.expires_at > 1e11 ? body.expires_at / 1000 : body.expires_at;
+    if (!Number.isFinite(expires) && Number(body.expires_in) > 0) expires = now + Math.trunc(Number(body.expires_in));
+    return { access_token: token, expires_at: Number.isFinite(expires) ? expires : now + 3600 };
+  }
+
+  /** The provider refused (its status of 400 or more, and its body) to make a token or to show the installation. A
+   *  404 or a 410 (the installation is gone) needs reconnecting (OAuthError `invalid_grant`); anything else passes,
+   *  and a later sync tries again. */
+  appTokenRefused(status: number, body: Record<string, any>): IntegrationError {
+    const why = typeof body.message === "string" && body.message ? `: ${body.message.slice(0, 200)}` : "";
+    if (status === 404 || status === 410) return new OAuthError(`${this.label} no longer reaches this installation (HTTP ${status})${why}`, "invalid_grant");
+    const e = new IntegrationError(`${this.label} refused a token (HTTP ${status})${why}`);
+    e.remoteStatus = status;
+    return e;
+  }
+
+  /** A new app token for the connection (`appTokens`), through the server's app or the connection's own keys. */
+  async newAppToken(api: Api): Promise<Record<string, any>> {
+    const request = this.appTokenRequest(api);
+    if (!request.installation_id) throw new OAuthError(`${this.label}: this connection has no installation`, "invalid_grant");
+    if (!api.platform) return this.appToken(api, request);
+    const r = await this.askPlatform(api, (apps) => apps.appToken?.(api.ctx, this.key, request));
+    if (r.status >= 400) throw this.appTokenRefused(r.status, r.body);
+    return this.appTokenFrom(r.body);
+  }
+
+  /** The installation as the server's app sees it (a connection on the server's app only): the provider's answer
+   *  (GitHub's `GET /app/installations/{id}`). With own app keys, the provider reads it itself. */
+  async appInstallation(api: Api, installationId: string): Promise<Record<string, any>> {
+    if (!api.platform) throw new IntegrationError(`${this.label}: only a connection on Plugboard's app reads the installation through Plugboard`);
+    const r = await this.askPlatform(api, (apps) => apps.appInstallation?.(api.ctx, this.key, installationId));
+    if (r.status >= 400) throw this.appTokenRefused(r.status, r.body);
+    return r.body;
+  }
+
+  /** A call of the server's app for an app-token provider. The provider's answer comes back as it is. The server's own
+   *  refusals (a body with an `error` text) pass as IntegrationError, so the connection stays connected; only
+   *  `installation_unknown` (the server no longer maps the installation to this customer) needs reconnecting. */
+  private async askPlatform(api: Api, call: (apps: NonNullable<typeof edition.oauthApps>) => Promise<Response | null> | undefined): Promise<{ status: number; body: Record<string, any> }> {
+    const apps = edition.oauthApps;
+    const gone = () => new IntegrationError(`Plugboard's ${this.label} app is not available for this workspace now. ` +
+      "The connection works again when the app is back. To use your own app keys, add a new connection");
+    if (!apps || !apps.app(api.ctx, this.key)) throw gone();
+    let r: Response | null | undefined;
+    let text: string;
+    try {
+      r = await call(apps);
+      text = r ? await r.text() : "";
+    } catch (e) {
+      throw new IntegrationError(`Couldn't reach Plugboard's ${this.label} app: ${e instanceof Error ? e.name : "Error"}`);
+    }
+    if (!r) throw new IntegrationError(`Plugboard's ${this.label} app is not set up on this server`);
+    let body: Record<string, any> = {};
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
+    } catch {
+      // not JSON: the status decides
+    }
+    const error = body.error;
+    if (error === "app_unavailable") throw gone();
+    if (error === "rate_limited") throw new IntegrationError(`Too many token requests for ${this.label}: try again in a minute`);
+    if (error === "installation_unknown") {
+      throw new OAuthError(`Plugboard's ${this.label} app no longer reaches this installation: connect again`, "invalid_grant");
+    }
+    if (r.status >= 500 || (r.status >= 400 && typeof error === "string")) {
+      throw new IntegrationError(`Plugboard's ${this.label} app did not answer (HTTP ${r.status}): try again in a minute`);
+    }
+    return { status: r.status, body };
+  }
+
+  /** The account id that the server's webhooks name for this connection (the hosted accounts report, `OAuthApps.account`).
+   *  Default: the connection's account. GitHub: its installation. */
+  routingAccount(conn: Pick<IntegrationConnection, "account_id" | "settings">): string | null {
+    return conn.account_id;
   }
 
   /** The account connected (id, name), once tokens exist (OAuth; `params` are the callback's) or once credentials are
@@ -526,8 +750,10 @@ export class Provider {
     return Object.entries(spec.events).filter(([, label]) => label === after).map(([k]) => k);
   }
 
-  /** The entries of one of `choices` (Slack's channels), for a step's picker. */
-  async listChoices(_api: Api, kind: string): Promise<Choice[]> {
+  /** The entries of one of `choices` (Slack's channels), for a step's picker or an import's filter. `context`: what the
+   *  list depends on, from the query of the choices route (`{repo: "owner/name"}` for a repository's labels); empty
+   *  when the caller sends none. A list that does not depend on anything ignores it. */
+  async listChoices(_api: Api, kind: string, _context: Record<string, string> = {}): Promise<Choice[]> {
     throw new IntegrationError(`${this.label} has no list of ${kind}`);
   }
 
@@ -535,6 +761,32 @@ export class Provider {
    *  returned) for a provider that registers its own. `headers`: lowercase names. */
   verifyWebhook(_creds: Record<string, any>, _headers: Record<string, string>, _body: Uint8Array): boolean | Promise<boolean> {
     return false;
+  }
+
+  /** What a webhook that `verifyWebhook` accepted says changed (the connection's own webhook address), for a provider
+   *  with `readsHints`. null: nothing (the sync reads the feed as usual). */
+  webhookHints(_headers: Record<string, string>, _body: Uint8Array): SyncHints | null {
+    return null;
+  }
+
+  /** Whether a webhook's hints (`SyncHints`, from the server or the connection's own webhook address) concern this
+   *  connection at all. false: they are dropped and no sync is queued (GitHub: a workflow run of a repository that no
+   *  board watches). Synchronous: it may read the database, never the network. Default: true. */
+  hintsWanted(_ctx: Ctx, _conn: IntegrationConnection, _hints: SyncHints): boolean {
+    return true;
+  }
+
+  /** What a write asked that the record read again after it does not show (the service dropped it without an error),
+   *  for the run log of "Update the linked record". Default: nothing. */
+  notApplied(_entity: string, _values: Record<string, unknown>, _after: RecordData): Record<string, unknown> {
+    return {};
+  }
+
+  /** The minutes from the end of a good sync to the next one (`next_sync_at`). `poll`: the admin's or the provider's
+   *  interval (`pollMinutes`); `cursor`: the provider's cursor after the sync. Default: `poll`. A provider whose webhooks
+   *  bring the changes can wait longer, since each webhook queues a sync of its own (GitHub). */
+  syncMinutes(_api: Api, _cursor: Record<string, any>, poll: number, _now: Date): number {
+    return poll;
   }
 
   /** With `registersWebhooks`: have the service call `url` when records change, at each sign-in. `kept`: what the last
@@ -577,6 +829,38 @@ export class Provider {
     throw new IntegrationError(`${this.label} can't remove files`);
   }
 
+  /** The items a record of this kind names, from its fields (F7, src/integrations/sync.ts `dispatch`). `rows`: item ids
+   *  that the record names by their address. `keys`: item keys that the provider cannot resolve itself (`WEB-120`):
+   *  `resolveKey` resolves them for a connection. `closes`: the part of `rows` and `keys` that the record closes. null:
+   *  records of this kind name no items. The sync calls it with empty fields (`{}`) to learn which kinds can name
+   *  items: give empty lists then, not null, for such a kind. The default: no kind names items. */
+  mentions(_entity: string, _fields: Record<string, any>): { rows: string[]; keys: string[]; closes: string[] } | null {
+    return null;
+  }
+
+  /** The item (a row id) that `key` (one of `mentions`' `keys`) names for this connection, or null. The sync then
+   *  keeps it only when it is a live top-level item of a board in the connection's workspace. Synchronous: it may read
+   *  the database (`ctx.db`), never the network. */
+  resolveKey(_ctx: Ctx, _conn: IntegrationConnection, _key: string): string | null {
+    return null;
+  }
+
+  /** `matches` for a record of the connection `conn`, from the sync. A provider can read the connection's settings here
+   *  (GitHub: a repository that a filter names by an earlier name). Default: `matches`. */
+  matchesFor(_conn: IntegrationConnection, entity: string, record: RecordData, where: Record<string, any>): boolean {
+    return this.matches(entity, record, where);
+  }
+
+  /** The part of a record-created trigger's `where` (`whereOf`) that a refused record must pass now to be asked again at
+   *  its next change (records.ts `HELD`): what a later change of the record can still make true is left out. null: the
+   *  record never waits. Default: the trigger's statuses (an import's `newStatuses`) can change; without statuses it
+   *  never waits. */
+  waitWhere(where: Record<string, any>): Record<string, any> | null {
+    if (!Array.isArray(where.statuses) || !where.statuses.length) return null;
+    const { statuses: _statuses, ...rest } = where;
+    return rest;
+  }
+
   /** Whether a record passes an import's filters: the import's "add new ones" automation adds items only for those. */
   matches(_entity: string, record: RecordData, where: Record<string, any>): boolean {
     const statuses = where.statuses as string[] | undefined;
@@ -597,13 +881,21 @@ export class Provider {
     return null;
   }
 
+  /** What the connection page shows of the connected account beyond its name (GitHub: the repositories the
+   *  installation reaches, and where to change them), from the connection's settings. null: nothing more. */
+  connectionDetails(_ctx: Ctx, _conn: IntegrationConnection): ConnectionDetails | null {
+    return null;
+  }
+
   /** Where the record opens in the provider's own app. `fields`: the cached record's, when the address needs them. */
   webUrl(_conn: IntegrationConnection, _entity: string, _externalId: string, _fields: Record<string, any> | null = null): string | null {
     return null;
   }
 
-  /** Whether a request could change something in the service: a read-only connection refuses those. */
-  isWrite(method: string, _url: string): boolean {
+  /** Whether a request could change something in the service: a read-only connection refuses those. `body`: what the
+   *  request sends (`RequestOpts.json`, `data` or `content`; a `Blob` for `Api.stream`), for a service whose reads can be
+   *  POSTs (GitHub's GraphQL queries). Providers that do not need it ignore it. */
+  isWrite(method: string, _url: string, _body?: unknown): boolean {
     return !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
   }
 }

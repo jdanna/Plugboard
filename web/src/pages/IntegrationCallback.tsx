@@ -5,8 +5,10 @@ import { useToast } from "../components/ui/toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, errorMessage } from "../lib/api";
 import type { Connection } from "../lib/types";
+import { callbackRequest, openableUrl } from "./integrationCallback";
 
 const BACK = "/settings/workspace/integrations";
+const ACCOUNT = "/settings/account/profile";
 
 /** /integrations/callback: where a provider sends an admin back after signing in. What it sent goes to the API (a POST:
  *  GETs never write), once, then back to Settings → Integrations. */
@@ -21,9 +23,30 @@ export function IntegrationCallback() {
   useEffect(() => {
     if (sent.current) return;  // a code can be spent once (StrictMode runs effects twice)
     sent.current = true;
-    const all = Object.fromEntries(params.entries());
-    const { state = "", code = "", error: denied, ...rest } = all;
-    api.post<Connection>("/integrations/oauth/complete", { state, code, error: denied ?? null, params: rest })
+    const req = callbackRequest(Object.fromEntries(params.entries()));
+    if (req.kind === "link") {
+      api.post(req.path, req.body)
+        .then(() => {
+          qc.invalidateQueries({ queryKey: ["identities"] });
+          toast.info("GitHub linked");
+          navigate(ACCOUNT, { replace: true });
+        })
+        .catch((e) => setError(errorMessage(e)));
+      return;
+    }
+    if (req.kind === "manifest_denied") return setError("GitHub did not create the app");
+    if (req.kind === "manifest") {
+      api.post<{ connection: Connection; authorize_url: string | null }>(req.path, req.body)
+        .then((r) => {
+          qc.invalidateQueries({ queryKey: ["connections", r.connection.workspace_id] });
+          // Install the new app: GitHub then comes back here as for any connection.
+          if (openableUrl(r.authorize_url)) window.location.assign(r.authorize_url);
+          else navigate(BACK, { replace: true });
+        })
+        .catch((e) => setError(errorMessage(e)));
+      return;
+    }
+    api.post<Connection>(req.path, req.body)
       .then((c) => {
         qc.invalidateQueries({ queryKey: ["connections", c.workspace_id] });
         toast.info(`Connected ${c.account_name ?? c.name}`);

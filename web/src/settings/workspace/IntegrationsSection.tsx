@@ -28,6 +28,11 @@ const STATUS: Record<Connection["status"], { label: string; color: string }> = {
   needs_reauth: { label: "Needs reconnecting", color: "red" },
 };
 const USABLE_BY = [{ value: "admins", label: "Workspace admins" }, { value: "members", label: "Every member who can edit the board" }];
+
+/** The hint of "Who can use it": the provider's warning (`usable_by_help`: GitHub's workflows) after `base`. */
+function usableByHint(provider: ProviderMeta | null | undefined, base = ""): string | undefined {
+  return [base, provider?.usable_by_help ?? ""].filter(Boolean).join(" ") || undefined;
+}
 const POLL = ["1", "5", "15", "60", "1440"];
 const pollLabel = (m: string) => m === "1440" ? "day" : m === "60" ? "hour" : m === "1" ? "minute" : `${m} minutes`;
 
@@ -202,6 +207,15 @@ function ConnectDialog({ workspaceId, provider, onClose }: { workspaceId: string
     onError: (e) => setError(errorMessage(e)),
   });
   const missing = missingCredential(fields, values);
+  // "Create the app for me" (`creates_app`): the service makes the admin's own app from a manifest, so no keys are typed.
+  const [org, setOrg] = useState("");
+  const makeApp = useMutation({
+    mutationFn: () => api.post<{ action_url: string; manifest: string }>(`/workspaces/${workspaceId}/integrations/${provider!.key}/manifest`, {
+      organization: org.trim() || null, name, usable_by: usableBy, read_only: readOnly,
+    }),
+    onSuccess: (r) => postForm(r.action_url, { manifest: r.manifest }),
+    onError: (e) => setError(errorMessage(e)),
+  });
   return (
     <Modal open={!!provider} onOpenChange={(o) => !o && onClose()} wide title={`Connect ${provider?.label ?? ""}`}
       description={provider?.oauth === false ? `Plugboard checks the credentials with ${provider.label} when you connect.`
@@ -217,13 +231,24 @@ function ConnectDialog({ workspaceId, provider, onClose }: { workspaceId: string
       }>
       {provider && (
         <div className="stack">
+          {!simple && provider.creates_app && (
+            <div className="stack" style={{ gap: 8 }}>
+              <Field label={`Create the ${provider.label} App for me`} hint={`${provider.label} makes your own app with the right settings. Leave the organization empty for an app of your personal account. Then you install it.`}>
+                <div className="row">
+                  <input className="input grow" value={org} placeholder="Organization (optional)" onChange={(e) => setOrg(e.target.value)} />
+                  <button type="button" className="btn" disabled={makeApp.isPending} onClick={() => makeApp.mutate()}>Create the app</button>
+                </div>
+              </Field>
+              <p className="hint">Or set up the app yourself:</p>
+            </div>
+          )}
           {!simple && <HelpText text={provider.setup_help} values={{ redirect_uri: meta.data?.oauth_redirect_uri ?? "" }} />}
           <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></Field>
           {/* Fields marked `after_connect` (a webhook's verifier) need the connection first: its Settings ask for them. */}
           {fields.map((f) => (
             <CredentialInput key={f.key} setting={f} value={values[f.key] ?? ""} onChange={(v) => setValues({ ...values, [f.key]: v })} />
           ))}
-          <Field label="Who can use it" hint="In record columns and automations. Admins always can.">
+          <Field label="Who can use it" hint={usableByHint(provider, "In record columns and automations. Admins always can.")}>
             <Select value={usableBy} onChange={setUsableBy} options={USABLE_BY} />
           </Field>
           {holdsRecords(provider) && <ReadOnlyToggle value={readOnly} onChange={setReadOnly} provider={provider.label} />}
@@ -248,8 +273,11 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
   const [usableBy, setUsableBy] = useState("admins");
   const [poll, setPoll] = useState("5");
   const [readOnly, setReadOnly] = useState(false);
+  // The provider's own settings (`connection_fields`; GitHub's item key prefix).
+  const [own, setOwn] = useState<Record<string, string>>({});
   useEffect(() => {
     if (!connection) return;
+    setOwn(Object.fromEntries(Object.entries(connection.connection_settings ?? {}).map(([k, v]) => [k, v == null ? "" : String(v)])));
     setReadOnly(connection.read_only);
     setName(connection.name);
     setValues({ ...(connection.credentials ?? {}) });
@@ -265,8 +293,8 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
   const save = async () => {
     const r = await run(() => api.patch(`/connections/${connection.id}`, {
       name, credentials: ownKeys ? values : shownValues(fields, values),
-      settings: { usable_by: usableBy, poll_minutes: Number(poll) || 5, read_only: readOnly },
-    }), { failed: "Couldn't save", ok: "Saved", invalidate: [["connections", connection.workspace_id]] });
+      settings: { usable_by: usableBy, poll_minutes: Number(poll) || 5, read_only: readOnly, ...own },
+    }), { failed: "Couldn't save", ok: "Saved", invalidate: [["connections", connection.workspace_id], ["board"]] });
     if (r) onClose();
   };
   return (
@@ -274,11 +302,15 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
       footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn primary" onClick={save}>Save</button></>}>
       <div className="stack">
         <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        {connection.details && <ConnectionDetails details={connection.details} />}
         {fields.map((f) => (
           <CredentialInput key={f.key} setting={f} value={values[f.key] ?? ""} onChange={(v) => setValues({ ...values, [f.key]: v })}
             stored={connection.secrets_set?.includes(f.key)} />
         ))}
-        <Field label="Who can use it"><Select value={usableBy} onChange={setUsableBy} options={USABLE_BY} /></Field>
+        {(provider?.connection_fields ?? []).map((f) => (
+          <CredentialInput key={f.key as string} setting={f as SettingMeta} value={own[f.key as string] ?? ""} onChange={(v) => setOwn({ ...own, [f.key as string]: v })} />
+        ))}
+        <Field label="Who can use it" hint={usableByHint(provider)}><Select value={usableBy} onChange={setUsableBy} options={USABLE_BY} /></Field>
         {/* A service without records (Slack) has nothing to read or sync: Plugboard only posts to it. */}
         {holdsRecords(provider) && <ReadOnlyToggle value={readOnly} onChange={setReadOnly} provider={provider?.label} />}
         <WriteAccess provider={provider} connection={connection} />
@@ -306,6 +338,42 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
       </div>
     </Modal>
   );
+}
+
+/** What the provider shows of the connected account (`Connection.details`; GitHub: the repositories the installation
+ *  reaches, and a link to change them in GitHub). */
+function ConnectionDetails({ details }: { details: NonNullable<Connection["details"]> }) {
+  return (
+    <>
+      {details.facts.map((f) => <Field key={f.label} label={f.label}><div>{f.value}</div></Field>)}
+      {details.list && details.list.items.length > 0 && (
+        <Field label={details.list.label} hint={details.list.more ? `And ${details.list.more} more` : undefined}>
+          <ul className="subtle" style={{ margin: 0, paddingLeft: 18, maxHeight: 160, overflowY: "auto" }}>
+            {details.list.items.map((x) => <li key={x}>{x}</li>)}
+          </ul>
+        </Field>
+      )}
+      {details.link && (
+        <div><a className="btn ghost sm" href={details.link.url} target="_blank" rel="noopener noreferrer">{details.link.label}</a></div>
+      )}
+    </>
+  );
+}
+
+/** Send the browser to `action` with a form POST (a service's own page that takes a form, such as GitHub's new app page). */
+function postForm(action: string, fields: Record<string, string>): void {
+  const form = document.createElement("form");
+  form.method = "post";
+  form.action = action;
+  for (const [k, v] of Object.entries(fields)) {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = k;
+    input.value = v;
+    form.appendChild(input);
+  }
+  document.body.appendChild(form);
+  form.submit();
 }
 
 /** A credential field (`credential_fields` from /meta): secrets are never shown again, only whether one is stored. */

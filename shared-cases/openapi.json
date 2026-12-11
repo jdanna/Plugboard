@@ -1494,6 +1494,14 @@
      "workspace_id": {
       "title": "Workspace Id",
       "type": "string"
+     },
+     "item_keys": {
+      "items": {
+       "$ref": "#/components/schemas/ItemKeyPrefix"
+      },
+      "title": "Item Keys",
+      "type": "array",
+      "description": "Only in `GET /boards/{id}`: the item key prefixes of the workspace's connected connections, oldest first."
      }
     },
     "required": [
@@ -2856,6 +2864,23 @@
       ],
       "title": "Paused",
       "description": "\"plan\": the plan does not include the provider, so the connection makes no sync, import or upload. Null: not paused."
+     },
+     "details": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ConnectionDetails"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Only for a provider that has more to show (GitHub)."
+     },
+     "connection_settings": {
+      "additionalProperties": true,
+      "title": "Connection Settings",
+      "type": "object",
+      "description": "The provider's own settings (`ProviderMeta.connection_fields`; GitHub: `item_prefix`). Only for a provider that has them."
      }
     },
     "required": [
@@ -5361,6 +5386,13 @@
      "since_label": {
       "title": "Since Label",
       "type": "string"
+     },
+     "extra_filters": {
+      "items": {
+       "$ref": "#/components/schemas/ImportFilterMeta"
+      },
+      "title": "Extra Filters",
+      "type": "array"
      }
     },
     "required": [
@@ -5930,6 +5962,33 @@
        }
       ],
       "title": "Statuses"
+     },
+     "extra_filters": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "anyOf": [
+          {
+           "maxLength": 200,
+           "type": "string"
+          },
+          {
+           "items": {
+            "maxLength": 200,
+            "type": "string"
+           },
+           "type": "array"
+          }
+         ]
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "The provider's own filters (`extra_filters` of the import): key → the chosen values, or one value.",
+      "title": "Extra Filters"
      }
     },
     "required": [
@@ -6642,6 +6701,14 @@
        "$ref": "#/components/schemas/TriggerMeta"
       },
       "title": "Triggers",
+      "type": "array"
+     },
+     "record_triggers": {
+      "description": "The triggers whose runs have a record (the `record` tokens).",
+      "items": {
+       "type": "string"
+      },
+      "title": "Record Triggers",
       "type": "array"
      }
     },
@@ -8397,6 +8464,25 @@
       },
       "title": "Write Targets",
       "type": "array"
+     },
+     "connection_fields": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "title": "Connection Fields",
+      "type": "array",
+      "description": "Settings of a connection that the provider owns, in automation settings' shape: the connection page edits them in `settings`."
+     },
+     "creates_app": {
+      "title": "Creates App",
+      "type": "boolean",
+      "description": "The connect dialog can make the admin's own app from a manifest (GitHub: \"Create the GitHub App for me\")."
+     },
+     "usable_by_help": {
+      "description": "A warning for the setting \"Who can use it\" of a connection: what a member can do with it (GitHub: start any workflow). Absent for most providers.",
+      "title": "Usable By Help",
+      "type": "string"
      }
     },
     "required": [
@@ -9575,6 +9661,14 @@
       ],
       "description": "On an `integration` setting that `writes`: the provider's write target the step changes; connections whose `writable` leaves it out can't be chosen",
       "title": "Writes To"
+     },
+     "context": {
+      "description": "A `remote_choice` list that depends on other settings of the step: their keys, sent as query parameters (`?repo=…`).",
+      "items": {
+       "type": "string"
+      },
+      "title": "Context",
+      "type": "array"
      }
     },
     "required": [
@@ -10277,6 +10371,11 @@
      "token": {
       "title": "Token",
       "type": "string"
+     },
+     "record": {
+      "description": "A token of the record that started the run (`{$record.id}`, `{$record.name}`, `{$record.url}`): only with a trigger of `record_triggers`.",
+      "title": "Record",
+      "type": "boolean"
      }
     },
     "required": [
@@ -11243,6 +11342,351 @@
      "mode"
     ],
     "title": "WorkspaceRestoreIn",
+    "type": "object"
+   },
+   "ImportFilterMeta": {
+    "additionalProperties": false,
+    "description": "A filter that the provider of an import defines (GitHub: repositories, labels): entries of the connection's list `choices` (`GET /connections/{id}/choices/{kind}`). The import sends the chosen values in `extra_filters`.",
+    "properties": {
+     "choices": {
+      "title": "Choices",
+      "type": "string"
+     },
+     "key": {
+      "title": "Key",
+      "type": "string"
+     },
+     "label": {
+      "title": "Label",
+      "type": "string"
+     },
+     "multiple": {
+      "title": "Multiple",
+      "type": "boolean"
+     },
+     "context": {
+      "description": "Keys of other filters whose chosen values the list depends on (GitHub labels: repositories). The page sends them as the query of the list (`?repositories=owner/a,owner/b`). Absent: none.",
+      "items": {
+       "type": "string"
+      },
+      "title": "Context",
+      "type": "array"
+     }
+    },
+    "required": [
+     "key",
+     "label",
+     "choices",
+     "multiple"
+    ],
+    "title": "ImportFilterMeta",
+    "type": "object"
+   },
+   "ConnectionDetails": {
+    "additionalProperties": false,
+    "description": "What the connection page shows of the connected account beyond its name (GitHub: the account, the repositories the installation reaches, and where to change them).",
+    "properties": {
+     "facts": {
+      "items": {
+       "properties": {
+        "label": {
+         "type": "string"
+        },
+        "value": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "label",
+        "value"
+       ],
+       "type": "object"
+      },
+      "title": "Facts",
+      "type": "array"
+     },
+     "link": {
+      "anyOf": [
+       {
+        "properties": {
+         "label": {
+          "type": "string"
+         },
+         "url": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "label",
+         "url"
+        ],
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Link"
+     },
+     "list": {
+      "anyOf": [
+       {
+        "properties": {
+         "items": {
+          "items": {
+           "type": "string"
+          },
+          "type": "array"
+         },
+         "label": {
+          "type": "string"
+         },
+         "more": {
+          "type": "integer"
+         }
+        },
+        "required": [
+         "label",
+         "items",
+         "more"
+        ],
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "List"
+     }
+    },
+    "required": [
+     "facts"
+    ],
+    "title": "ConnectionDetails",
+    "type": "object"
+   },
+   "ItemKeyPrefix": {
+    "additionalProperties": false,
+    "description": "A prefix of item keys (`WEB` of `WEB-120`) that a connected connection of the workspace uses: the item view's \"Copy key\" and \"Copy branch name\".",
+    "properties": {
+     "prefix": {
+      "title": "Prefix",
+      "type": "string"
+     },
+     "provider": {
+      "title": "Provider",
+      "type": "string"
+     },
+     "connection_id": {
+      "title": "Connection Id",
+      "type": "string"
+     }
+    },
+    "required": [
+     "prefix",
+     "provider",
+     "connection_id"
+    ],
+    "title": "ItemKeyPrefix",
+    "type": "object"
+   },
+   "IdentityLink": {
+    "additionalProperties": false,
+    "description": "The person's link to an account in a service. `source`: `link` (Link GitHub) or `signin` (the person signs in with that account; Unlink does not remove it). `can_link`: this server can link one now (its GitHub app, or a connection with its own app keys).",
+    "properties": {
+     "linked": {
+      "type": "boolean",
+      "title": "Linked"
+     },
+     "login": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Login"
+     },
+     "external_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "External Id"
+     },
+     "source": {
+      "anyOf": [
+       {
+        "enum": [
+         "link",
+         "signin"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Source"
+     },
+     "linked_at": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Linked At"
+     },
+     "can_link": {
+      "type": "boolean",
+      "title": "Can Link"
+     }
+    },
+    "required": [
+     "linked",
+     "login",
+     "external_id",
+     "source",
+     "linked_at",
+     "can_link"
+    ],
+    "title": "IdentityLink",
+    "type": "object"
+   },
+   "Identities": {
+    "additionalProperties": false,
+    "properties": {
+     "github": {
+      "$ref": "#/components/schemas/IdentityLink"
+     }
+    },
+    "required": [
+     "github"
+    ],
+    "title": "Identities",
+    "type": "object"
+   },
+   "IdentityComplete": {
+    "additionalProperties": false,
+    "properties": {
+     "state": {
+      "type": "string",
+      "title": "State"
+     },
+     "code": {
+      "type": "string",
+      "title": "Code",
+      "default": ""
+     },
+     "params": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object",
+      "title": "Params",
+      "default": {}
+     }
+    },
+    "required": [
+     "state"
+    ],
+    "title": "IdentityComplete",
+    "type": "object"
+   },
+   "GithubManifestIn": {
+    "additionalProperties": false,
+    "properties": {
+     "app_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "App Name"
+     },
+     "organization": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Organization"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "usable_by": {
+      "type": "string",
+      "title": "Usable By"
+     },
+     "read_only": {
+      "type": "boolean",
+      "title": "Read Only"
+     }
+    },
+    "title": "GithubManifestIn",
+    "type": "object"
+   },
+   "GithubManifestForm": {
+    "additionalProperties": false,
+    "description": "Post the form field `manifest` to `action_url` from the browser (a top-level form, not a fetch).",
+    "properties": {
+     "action_url": {
+      "type": "string",
+      "title": "Action Url"
+     },
+     "manifest": {
+      "type": "string",
+      "title": "Manifest"
+     }
+    },
+    "required": [
+     "action_url",
+     "manifest"
+    ],
+    "title": "GithubManifestForm",
+    "type": "object"
+   },
+   "GithubManifestComplete": {
+    "additionalProperties": false,
+    "properties": {
+     "state": {
+      "type": "string",
+      "title": "State"
+     },
+     "code": {
+      "type": "string",
+      "title": "Code",
+      "default": ""
+     }
+    },
+    "required": [
+     "state"
+    ],
+    "title": "GithubManifestComplete",
     "type": "object"
    }
   }
@@ -21975,6 +22419,210 @@
     "summary": "Scan Database",
     "tags": [
      "instance"
+    ]
+   }
+  },
+  "/api/v1/me/identities": {
+   "get": {
+    "description": "The person's links to accounts in services (Settings → My account).",
+    "operationId": "identities_api_v1_me_identities_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Identities"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Identities",
+    "tags": [
+     "identities"
+    ]
+   }
+  },
+  "/api/v1/me/identities/github/link": {
+   "post": {
+    "description": "Start Link GitHub: open `authorize_url`. The browser comes back to /integrations/callback.",
+    "operationId": "link_github_api_v1_me_identities_github_link_post",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AuthorizeUrl"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Link Github",
+    "tags": [
+     "identities"
+    ]
+   }
+  },
+  "/api/v1/me/identities/github/complete": {
+   "post": {
+    "description": "The callback page posts what GitHub (or the server's app) sent back: `state`, `code`, and the rest in `params` (`grant`, `error`).",
+    "operationId": "complete_github_link_api_v1_me_identities_github_complete_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/IdentityComplete"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Identities"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Complete Github Link",
+    "tags": [
+     "identities"
+    ]
+   }
+  },
+  "/api/v1/me/identities/github": {
+   "delete": {
+    "description": "Unlink GitHub. A GitHub sign-in account stays a link.",
+    "operationId": "unlink_github_api_v1_me_identities_github_delete",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Identities"
+        }
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Unlink Github",
+    "tags": [
+     "identities"
+    ]
+   }
+  },
+  "/api/v1/workspaces/{workspace_id}/integrations/github/manifest": {
+   "post": {
+    "description": "Create the GitHub App for me: the form that the browser posts to GitHub. Workspace admins.",
+    "operationId": "github_manifest_api_v1_workspaces__workspace_id__integrations_github_manifest_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "workspace_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Workspace Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GithubManifestIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/GithubManifestForm"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Github Manifest",
+    "tags": [
+     "integrations"
+    ]
+   }
+  },
+  "/api/v1/integrations/github/manifest/complete": {
+   "post": {
+    "description": "GitHub created the app: make a connection with its keys. Then open `authorize_url` to install the app. The workspace is the one that the state names (checked with its MAC): the callback page never builds a path from the state. Only the browser session that started the setup can finish it.",
+    "operationId": "github_manifest_complete_api_v1_integrations_github_manifest_complete_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GithubManifestComplete"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ConnectionCreated"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Github Manifest Complete",
+    "tags": [
+     "integrations"
     ]
    }
   }

@@ -145,7 +145,8 @@ function checkTargets(ctx: Ctx, board: Board, actions: Step[], act: Actor, trigg
   for (const a of walkSteps(actions)) {
     const cls = ACTIONS.get(a.type);
     if (!cls) continue;
-    extensions.checkStep(ctx, board, a, cls.settings, act, { writes: cls.writes });
+    // `subitems`: a subitem starts the automation, so a remote step may act on the subitem's record (F12).
+    extensions.checkStep(ctx, board, a, cls.settings, act, { writes: cls.writes, subitems: Boolean(tcls?.subitems) });
     for (const s of cls.settings) {
       const v = a[s.key];
       if (s.type === "board" && v) {

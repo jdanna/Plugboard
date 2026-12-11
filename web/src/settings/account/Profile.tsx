@@ -6,6 +6,7 @@ import { Avatar, Field, Spinner } from "../../components/ui/primitives";
 import { api } from "../../lib/api";
 import { useApiAction, useMe } from "../../lib/hooks";
 import { SettingsCard, SettingsSection } from "../Section";
+import { LinkedAccounts } from "./LinkedAccounts";
 
 export function ProfileSection() {
   const me = useMe();
@@ -57,6 +58,7 @@ export function ProfileSection() {
           <button className="btn" disabled={!name?.trim() || name === user.name} onClick={saveName}>Save</button>
         </div>
       </SettingsCard>
+      <LinkedAccounts />
     </SettingsSection>
   );
 }

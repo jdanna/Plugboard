@@ -14,6 +14,7 @@ export function register<T extends Provider>(p: T): T {
   check(p.key && p.label && !p.key.includes("."), `${p.constructor.name}: key (no dots: step keys are '<key>.<step>') and label`);
   check(!p.logo || /^[a-z0-9-]+\.svg$/.test(p.logo), `${p.key}: logo is an SVG's name in web/public/integrations`);
   check(p.webhooks || !p.registersWebhooks, `${p.key}: registersWebhooks needs webhooks`);
+  check(!p.appTokens || p.oauth, `${p.key}: appTokens needs oauth (the app's sign-in)`);
   let clash = p.credentialFields.map((f) => f.key).filter((k) => RESERVED_SETTINGS.includes(k));
   check(!clash.length, `${p.key}: credential fields can't be named ${clash.sort().join(", ")}`);
   for (const e of Object.values(p.entities)) {
@@ -50,12 +51,24 @@ function checkImport(p: Provider, spec: ImportSpec): void {
   check(spec.defaultStatuses.every((s) => s in entity.statuses), `${where}: unknown default statuses`);
   for (const child of spec.children) {
     const kid = p.entities[child.entity];
-    check(kid && kid.key !== entity.key, `${where}: subitems of ${child.entity} need another entity`);
+    // Subitems of the same kind only when the child says so (`sameKind`, F5): every other import checks as before.
+    check(kid && (kid.key !== entity.key || child.sameKind === true), `${where}: subitems of ${child.entity} need another entity`);
+    check(child.sameKind === undefined || (child.sameKind === true && kid.key === entity.key), `${where}: sameKind is only for subitems of ${entity.key}`);
     const lacking = child.fields.filter((k) => !kid.field(k));
     check(!lacking.length, `${where}: ${kid.key} has no fields ${lacking.join(", ")}`);
   }
   for (const rel of spec.related) check(rel.entity in p.entities, `${where}: no related entity ${rel.entity}`);
+  const extra = spec.extraFilters ?? [];
+  for (const f of extra) {
+    check(/^[a-z][a-z0-9_]{0,39}$/.test(f.key) && !WHERE_KEYS.includes(f.key), `${where}: filter key ${f.key} is taken or not valid`);
+    check(f.label && f.choices in p.choices, `${where}: filter ${f.key} needs a label and one of the provider's choices`);
+    check((f.context ?? []).every((k) => k !== f.key && extra.some((x) => x.key === k)), `${where}: filter ${f.key} depends on a filter the import does not have`);
+  }
+  check(new Set(extra.map((f) => f.key)).size === extra.length, `${where}: filter keys must be unique`);
 }
+
+/** Keys of an import's `where` that Plugboard fills: a provider's own filter can't be named so. */
+export const WHERE_KEYS = [...IMPORT_FILTERS, "recursive", "parents", "parent_field"];
 
 export function getProvider(key: string): Provider {
   const p = PROVIDERS.get(key);

@@ -7,6 +7,9 @@ export interface Actor {
   depth: number;
   automation_id: string | null;
   workspace_scope?: string | null;
+  /** A person in the browser: the tag of the session (`sessionTag` in api/deps.ts). A sign-in to a service is bound to
+   *  it (integrations/connections.ts `stateSession`). Not carried into events. */
+  session?: string | null;
 }
 
 export function actor(a: Partial<Actor> & { type: Actor["type"] }): Actor {

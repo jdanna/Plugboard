@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 // The package's index registers every trigger and action when it loads.
 import { ACTIONS, TRIGGERS } from "../../automations";
-import { EXTRA_TOKENS, SUBITEM_TOKENS } from "../../automations/tokens";
+import { EXTRA_TOKENS, RECORD_EVENTS, RECORD_TOKENS, SUBITEM_TOKENS } from "../../automations/tokens";
 import type { Ctx } from "../../ctx";
 import { edition } from "../../edition";
 import { ROW_COLUMNS, type Board, type Field, type Row, type View } from "../../models";
@@ -13,7 +13,7 @@ import { Evaluator } from "../../formula/evaluator";
 import { DOCS } from "../../formula/functions";
 import { parse } from "../../formula/parser";
 import { FormulaError, toJson } from "../../formula/values";
-import { canonical, redirectUri } from "../../integrations/connections";
+import { canonical, itemKeyPrefixes, redirectUri } from "../../integrations/connections";
 // NEEDS(integrations): the provider modules register themselves when `integrations/providers.ts` is imported (by the
 // module that mounts the integrations); /meta lists the providers registered by then.
 import { PROVIDERS } from "../../integrations/registry";
@@ -68,10 +68,14 @@ function meta(ctx: Ctx): Record<string, unknown> {
     field_types: [...registeredTypes().values()].map((t) => t.describe()),
     formula_functions: Object.entries(DOCS).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, doc]) => ({ name, doc })),
     triggers: [...TRIGGERS.values()].map((t) => t.describe()),
+    /** The triggers whose runs a record of a service starts: they give the `record` tokens. */
+    record_triggers: [...TRIGGERS.values()].filter((t) => t.events.some((e) => RECORD_EVENTS.includes(e))).map((t) => t.key),
     actions: actions.map((a) => a.describe()),
     tokens: [
       ...Object.entries(EXTRA_TOKENS).map(([token, label]) => ({ token, label })),
       ...Object.entries(SUBITEM_TOKENS).map(([token, label]) => ({ token, label, subitem: true })),
+      // Only with a trigger of `record_triggers`: the record that starts the run (F10).
+      ...Object.entries(RECORD_TOKENS).map(([token, label]) => ({ token, label, record: true })),
       ...actions.flatMap((a) => Object.entries(a.outputs ?? {}).map(([token, label]) => ({ token, label, step: a.key }))),
     ],
     limits: { rows_per_board: MAX_BOARD_ROWS },
@@ -119,7 +123,9 @@ router.get("/boards/:board_id", (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);
   const board = requireBoard(ctx, uuidParam(c, "board_id"), act);
-  return c.json(boardDetail(ctx, board, visibleViews(ctx, board, act), getMembership(ctx, board.workspace_id, act.user_id), act));
+  // `item_keys`: the prefixes that name the board's items in connected services (the item view's "Copy key").
+  return c.json({ ...boardDetail(ctx, board, visibleViews(ctx, board, act), getMembership(ctx, board.workspace_id, act.user_id), act),
+    item_keys: itemKeyPrefixes(ctx, board.workspace_id) });
 });
 
 const BoardPatch = z.object({

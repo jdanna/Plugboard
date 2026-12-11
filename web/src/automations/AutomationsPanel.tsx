@@ -56,7 +56,8 @@ function AutomationCard({ board, a, onEdit }: { board: Board; a: Automation; onE
     },
     onError: (e) => toast.error("Couldn't delete", e),
   });
-  const fieldName = (id: string) => board.fields.find((f) => f.id === id)?.name ?? "?";
+  // A subitem trigger's column, and a remote step's in an automation that a subitem starts, can be on the subitems board.
+  const fieldName = (id: string) => (board.fields.find((f) => f.id === id) ?? board.subitems_board?.fields.find((f) => f.id === id))?.name ?? "?";
   const trig = meta.data?.triggers.find((t) => t.key === a.trigger.type);
   const trigText = (trig?.label ?? a.trigger.type).replace(/^When /, "") + (a.trigger.field_id ? ` · ${fieldName(a.trigger.field_id)}`
     : a.trigger.schedule ? ` · ${scheduleText(a.trigger.schedule)}` : "");

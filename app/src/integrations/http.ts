@@ -109,6 +109,11 @@ export function credsOf(ctx: Ctx, conn: Pick<IntegrationConnection, "settings">,
   return { creds, platform: false, app: null };
 }
 
+/** Whether a 401 asks for a new token once: an OAuth provider, or one whose tokens come from its app. */
+function refreshable(provider: Provider): boolean {
+  return Boolean(provider.oauth) || provider.appTokens;
+}
+
 /** `await Api.open(ctx, conn, provider)`: `api.creds` (the connection's settings plus its sealed secrets), `api.tokens`,
  *  `api.accountId`, and `request()`. `detached`: the tokens aren't stored yet (signing in), so a refresh stays in memory
  *  and a refusal isn't written to the connection. */
@@ -162,7 +167,7 @@ export class Api {
    *  since a file part-sent or part-read can't be resumed here. The caller must read or cancel the body. */
   async stream(method: string, url: string, opts: { params?: Record<string, unknown> | null; headers?: Record<string, string> | null;
     body?: Blob | null } = {}): Promise<Response> {
-    const write = this.provider.isWrite(method, url);
+    const write = this.provider.isWrite(method, url, opts.body ?? undefined);
     if (this.readOnly && write) throw this.readOnlyError();
     const label = this.provider.label;
     for (let attempt = 0; ; attempt++) {
@@ -177,7 +182,7 @@ export class Api {
         }
         throw new IntegrationError(`Couldn't reach ${label}: ${kind}`);
       }
-      if (r.status === 401 && attempt === 0 && this.provider.oauth) {
+      if (r.status === 401 && attempt === 0 && refreshable(this.provider)) {
         await r.body?.cancel();
         await this.refresh({ force: true });
         continue;
@@ -189,7 +194,8 @@ export class Api {
   /** The response, whatever its status (the provider reads its errors); IntegrationError when it can't be had. */
   async request(method: string, url: string, opts: RequestOpts = {}): Promise<ApiResponse> {
     const auth = opts.auth ?? true;
-    const write = auth && this.provider.isWrite(method, url); // signing in (auth: false) is retried like a read
+    // Signing in (auth: false) is retried like a read. The body lets a provider tell a read sent as a POST (a GraphQL query).
+    const write = auth && this.provider.isWrite(method, url, opts.json !== undefined ? opts.json : opts.data ?? opts.content ?? undefined);
     if (this.readOnly && write) throw this.readOnlyError();
     let slot = slots.get(this.connId);
     if (!slot) slots.set(this.connId, (slot = new Slots(this.provider.maxConcurrency)));
@@ -223,7 +229,7 @@ export class Api {
         await this.sleep(2 ** attempt);
         continue;
       }
-      if (r.status === 401 && auth && !refreshed && this.provider.oauth) {
+      if (r.status === 401 && auth && !refreshed && refreshable(this.provider)) {
         refreshed = true;
         await this.refresh({ force: true });
         continue;
@@ -252,7 +258,8 @@ export class Api {
   }
 
   async accessToken(): Promise<string> {
-    if (!this.tokens.access_token) throw new IntegrationError(`${this.provider.label} isn't connected yet`);
+    // An app token (`Provider.appTokens`) is made when the first request needs one.
+    if (!this.tokens.access_token && !this.provider.appTokens) throw new IntegrationError(`${this.provider.label} isn't connected yet`);
     if (Number(this.tokens.expires_at ?? 0) < Date.now() / 1000 + 60) await this.refresh();
     return this.tokens.access_token;
   }

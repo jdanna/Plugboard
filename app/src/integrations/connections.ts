@@ -31,10 +31,10 @@ import { Conflict, Forbidden, Invalid, NotFound } from "../services/errors";
 import { FIELD_UPDATED, domainEvent, publish } from "../services/events";
 import { ROLE_RANK } from "../services/instance";
 import { tokenUrlsafe } from "../services/validation";
-import { IntegrationError, type Provider, usesPlatformApp } from "./base";
+import { IntegrationError, Provider, RESERVED_SETTINGS, usesPlatformApp } from "./base";
 import * as crypto from "./crypto";
 import { Api, credsOf } from "./http";
-import { getProvider } from "./registry";
+import { PROVIDERS, getProvider } from "./registry";
 
 export const USABLE_BY = ["admins", "members"];
 export const STATE_TTL = 600;
@@ -141,10 +141,15 @@ export async function serialize(ctx: Ctx, conn: IntegrationConnection, opts: { a
     // "plan": the plan does not include this provider, so the connection is paused (`planAllows`).
     paused: planAllows(ctx, conn.provider) ? null : "plan",
   };
+  // The provider's own settings (`Provider.connectionFields`; GitHub's item key prefix). No secret.
+  if (provider.connectionFields.length) out.connection_settings = Object.fromEntries(provider.connectionFields.map((f) => [f.key, settings[f.key] ?? null]));
   // `limited`: it reads only the files Plugboard made and the files chosen in the service's picker. `picker`: that
   // picker can open now (integrations/picker.ts gives its token only for a limited connection).
   out.limited = await limited(ctx, conn);
   out.picker = pickerReady(ctx, conn, out.limited as boolean);
+  // What the provider shows beyond the account's name (GitHub: the repositories). Only when it has something.
+  const details = provider.connectionDetails(ctx, conn);
+  if (details) out.details = details;
   if (opts.admin) {
     let stored: Record<string, any> = {};
     try {
@@ -163,6 +168,24 @@ export async function serialize(ctx: Ctx, conn: IntegrationConnection, opts: { a
     });
   }
   return out;
+}
+
+/** The item key prefixes of the workspace's connected connections (`Provider.itemKeyPrefix`), oldest connection first:
+ *  the item view's "Copy key" and "Copy branch name". Every board load asks for them: it reads only the connections of
+ *  providers that have item keys (none: no query), only the columns it needs, and once per request. */
+export function itemKeyPrefixes(ctx: Ctx, workspaceId: string): { prefix: string; provider: string; connection_id: string }[] {
+  return ctx.memo(`item_key_prefixes:${workspaceId}`, () => {
+    const out: { prefix: string; provider: string; connection_id: string }[] = [];
+    const keyed = [...PROVIDERS.values()].filter((p) => p.itemKeyPrefix !== Provider.prototype.itemKeyPrefix).map((p) => p.key);
+    if (!keyed.length) return out;
+    for (const conn of ctx.db.all<Pick<IntegrationConnection, "id" | "provider" | "settings">>("integration_connection",
+      `SELECT id, provider, settings FROM integration_connection WHERE workspace_id = ? AND status = 'connected'
+         AND provider IN (SELECT value FROM json_each(?)) ORDER BY created_at, id`, workspaceId, ids(keyed))) {
+      const prefix = PROVIDERS.get(conn.provider)?.itemKeyPrefix(conn) ?? null;
+      if (prefix && !out.some((x) => x.prefix === prefix)) out.push({ prefix, provider: conn.provider, connection_id: conn.id });
+    }
+    return out;
+  });
 }
 
 /** Whether the connection reads only a part of its account (`Provider.limitedAccess`). The sign-in keeps the answer in
@@ -279,6 +302,7 @@ export async function create(ctx: Ctx, workspaceId: string, providerKey: string,
   if (!provider.oauth) await checkCredentials(ctx, conn, provider);
   ctx.db.tx(() => {
     checkFree(ctx, workspaceId, provider); // two admins connecting at once take turns
+    conn.settings = provider.connectionSettings(ctx, conn, settings ?? {}, conn.settings, true);
     ctx.db.insert("integration_connection", conn);
     if (conn.account_id) adopt(ctx, conn, actor);
     audit.record(ctx, actor, "connection.created", connTarget(conn), { provider: provider.key, own_app: !app });
@@ -314,6 +338,7 @@ export async function update(ctx: Ctx, conn: IntegrationConnection, changes: { n
   ctx.db.tx(() => {
     const stored = ctx.db.get<IntegrationConnection>("integration_connection", conn.id);
     if (!stored) throw new NotFound("Connection not found");
+    if (changes.settings) conn.settings = provider.connectionSettings(ctx, conn, changes.settings, conn.settings ?? {}, false);
     const patch: Partial<Record<Column, unknown>> = { settings: mergeSettings(stored.settings ?? {}, before, conn.settings ?? {}) };
     if (changes.name !== null && changes.name !== undefined) patch.name = conn.name;
     if ((changes.credentials !== null && changes.credentials !== undefined) || (check && provider.registersWebhooks)) patch.credentials = conn.credentials;
@@ -352,13 +377,38 @@ function encode(data: Record<string, unknown>): string {
   return crypto.b64url(new TextEncoder().encode(JSON.stringify(data)));
 }
 
+/** The browser session in a state (`s`): the tag of the session that starts a sign-in (`Actor.session`, api/deps.ts
+ *  `sessionTag`). `required`: a flow that refuses a start without a session (GitHub's). Else a start without one makes a
+ *  state without `s`, as before. */
+export function stateSession(actor: Actor, required: boolean): { s?: string } {
+  const s = typeof actor.session === "string" && actor.session ? actor.session : null;
+  if (!s && required) throw new Invalid("Start this in the browser, signed in as yourself");
+  return s ? { s } : {};
+}
+
+/** Check the browser session of a state at the end of a sign-in. A sign-in finishes only in the browser session that
+ *  started it: else a person who signs another browser in to their own account (a sign-in link) could make that browser
+ *  finish the person's own sign-in with the other browser's account in the service. `required`: a state without `s` is
+ *  refused (GitHub's flows). Else a state without `s` passes: it was made before states had it (it expires after
+ *  STATE_TTL). */
+export function checkStateSession(data: Record<string, unknown>, actor: Actor, required: boolean): void {
+  const again = () => new Invalid("This connect link was started in another browser session: connect again");
+  if (!("s" in data) || data.s === undefined) {
+    if (required) throw again();
+    return;
+  }
+  const s = typeof actor.session === "string" ? actor.session : "";
+  if (typeof data.s !== "string" || !s || !crypto.sameText(data.s, s)) throw again();
+}
+
 /** Where the admin signs in to the provider; a new nonce makes earlier links stale. null without OAuth. Writes the nonce. */
 export async function authorizeUrl(ctx: Ctx, conn: IntegrationConnection, actor: Actor): Promise<string | null> {
   const provider = getProvider(conn.provider);
   if (!provider.oauth) return null;
   requirePlan(ctx, provider.key);
   const nonce = tokenUrlsafe(16);
-  const payload = encode({ c: conn.id, u: actor.user_id, n: nonce, e: Math.floor(Date.now() / 1000) + STATE_TTL });
+  const payload = encode({ c: conn.id, u: actor.user_id, n: nonce, e: Math.floor(Date.now() / 1000) + STATE_TTL,
+    ...stateSession(actor, provider.appTokens) });
   const signed = `${payload}.${await crypto.mac(ctx, payload)}`;
   const api = await Api.open(ctx, conn, provider, { detached: true });
   if (api.platform && !api.app) {
@@ -367,12 +417,12 @@ export async function authorizeUrl(ctx: Ctx, conn: IntegrationConnection, actor:
   if (!api.creds.client_id) throw new Invalid(`${provider.label}: enter the app's client ID before signing in`);
   // The server's fixed callback reads the slug to find this customer (`readState` takes it off again).
   const state = api.platform ? `${ctx.tenant.slug}~${signed}` : signed;
-  const params = provider.authorizeParams(api, redirectUri(ctx, conn), state);
+  const url = provider.signInUrl(api, redirectUri(ctx, conn), state);
   conn.oauth_nonce = nonce;
   if (!ctx.db.run("UPDATE integration_connection SET oauth_nonce = ?, updated_at = ? WHERE id = ?", nonce, nowIso(), conn.id)) {
     throw new NotFound("Connection not found");
   }
-  return `${provider.oauth.authorizeUrl}?${new URLSearchParams(params).toString()}`;
+  return url;
 }
 
 async function readState(ctx: Ctx, state: string): Promise<Record<string, any>> {
@@ -410,7 +460,10 @@ export async function complete(ctx: Ctx, state: string, code: string, params: Re
   };
   const conn = load();
   requireWorkspace(ctx, conn.workspace_id, actor, "admin");
-  if (!code) throw new Invalid("The sign-in was canceled");
+  // An app installation on the server's app comes back without a code: the server spent it (`finishInstall`).
+  const install = PROVIDERS.get(conn.provider)?.appTokens ?? false;
+  checkStateSession(data, actor, install);
+  if (!code && !install) throw new Invalid("The sign-in was canceled");
   const provider = getProvider(conn.provider);
   if (!provider.oauth) throw new Invalid(`${provider.label} connects with its credentials, not a sign-in`);
   requirePlan(ctx, provider.key);
@@ -420,7 +473,16 @@ export async function complete(ctx: Ctx, state: string, code: string, params: Re
   const api = await Api.open(ctx, conn, provider, { detached: true }); // the tokens aren't stored yet: a refresh stays in memory
   const before = { ...(conn.settings ?? {}) };
   if (api.app?.environment) conn.settings = { ...before, environment: api.app.environment };
-  api.tokens = await provider.exchangeCode(api, code, redirectUri(ctx, conn));
+  if (install) {
+    if (api.platform) await claimInstallation(ctx, conn, provider, params);
+    else if (!code) throw new Invalid("The sign-in was canceled");
+    await provider.finishInstall(api, code, params, redirectUri(ctx, conn));
+    // What the installation told the connection to keep (its installation, its repositories).
+    const learned = Object.fromEntries(Object.entries(api.settings).filter(([k, v]) => !RESERVED_SETTINGS.includes(k) && canonical(v) !== canonical(before[k])));
+    if (Object.keys(learned).length) conn.settings = { ...(conn.settings ?? {}), ...learned };
+  } else {
+    api.tokens = await provider.exchangeCode(api, code, redirectUri(ctx, conn));
+  }
   const [accountId, accountName] = await provider.accountInfo(api, params);
   await signedIn(ctx, conn, provider, api, accountId, accountName);
   conn.tokens = await crypto.seal(ctx, api.tokens);
@@ -437,8 +499,79 @@ export async function complete(ctx: Ctx, state: string, code: string, params: Re
     audit.record(ctx, actor, "connection.signed_in", connTarget(conn), { provider: provider.key, account: conn.account_name });
   });
   // The server learns which account this connection has (its webhooks name the account). Every sign-in says it again.
-  if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, conn, true);
+  if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, routed(conn, provider), true);
   return conn;
+}
+
+/** The connection as the server's account map knows it: its id that webhooks name (`Provider.routingAccount`). */
+function routed(conn: IntegrationConnection, provider: Provider): { id: string; provider: string; account_id: string | null } {
+  return { id: conn.id, provider: conn.provider, account_id: provider.routingAccount(conn) };
+}
+
+/** An app installation on the server's app came back (`complete`, after the checks of the state): the server's callback
+ *  checked the installation and holds its routing row for this connection until the connection claims it with the
+ *  callback's one-time `grant`. Only then do the server's token calls work for it. */
+async function claimInstallation(ctx: Ctx, conn: IntegrationConnection, provider: Provider, params: Record<string, string>): Promise<void> {
+  const again = () => new Invalid(`This ${provider.label} connect link has expired or was not started here: connect again`);
+  const account = String(params[provider.oauth?.accountParam ?? ""] ?? "");
+  const grant = String(params.grant ?? "");
+  if (!account || !grant) throw again();
+  const apps = edition.oauthApps;
+  if (!apps?.claim || !apps.app(ctx, provider.key)) {
+    throw new Invalid(`Plugboard's ${provider.label} app is not available for this workspace now. To use your own app keys, add a new connection`);
+  }
+  let r: Response | null;
+  let text = "";
+  try {
+    r = await apps.claim(ctx, provider.key, { account_id: account, connection_id: conn.id, grant });
+    text = r ? await r.text() : "";
+  } catch (e) {
+    throw new IntegrationError(`Couldn't reach Plugboard's ${provider.label} app: ${e instanceof Error ? e.name : "Error"}`);
+  }
+  if (!r) throw new IntegrationError(`Plugboard's ${provider.label} app is not set up on this server`);
+  if (r.ok) return;
+  let error: unknown;
+  try {
+    error = (JSON.parse(text) as Record<string, unknown> | null)?.error;
+  } catch {
+    error = undefined;
+  }
+  if (error === "installation_unknown") throw again();
+  if (error === "app_unavailable") throw new Invalid(`Plugboard's ${provider.label} app is not available for this workspace now`);
+  if (error === "rate_limited") throw new Invalid(`Too many requests for ${provider.label}: try again in a minute`);
+  throw new IntegrationError(`Plugboard couldn't confirm the ${provider.label} installation (HTTP ${r.status}): connect again`);
+}
+
+/** The texts of the error codes that the server's callback of an app installation sends back (`appTokens`). */
+const INSTALL_ERRORS: Record<string, (label: string) => string> = {
+  installation_requested: (l) => `${l} sent your request to an owner of the organization. Connect again after they approve it`,
+  access_denied: (l) => `The ${l} sign-in was canceled`,
+  invalid_request: (l) => `The ${l} connect link was not complete: connect again`,
+  app_unavailable: (l) => `Plugboard's ${l} app is not available for this workspace now`,
+  code_refused: (l) => `${l} refused the sign-in: connect again`,
+  installation_not_found: (l) => `${l} shows no installation of Plugboard's app that you can reach: install it, then connect again`,
+  installation_suspended: (l) => `The ${l} installation is suspended: an owner can turn it on again in ${l}`,
+  not_an_owner: (l) => `Ask an owner of the ${l} organization to connect it`,
+  choice_expired: (l) => `The choice of a ${l} account expired: connect again`,
+  provider_unreachable: (l) => `${l} did not answer: try again in a minute`,
+};
+
+/** The text for a sign-in that came back with an `error` (the web app's `/integrations/callback`). For a provider with
+ *  `appTokens`: its own text (`Provider.callbackError`), else the text of the server's code. Every other provider, and a
+ *  state that is not valid: the text it always had. */
+export async function callbackRefusal(ctx: Ctx, state: string, error: string): Promise<string> {
+  const plain = `The sign-in was canceled or refused (${error.slice(0, 100)})`;
+  let provider: Provider | undefined;
+  try {
+    const data = await readState(ctx, state);
+    const c = UUID_RE.test(String(data.c ?? "")) ? ctx.db.get<IntegrationConnection>("integration_connection", String(data.c).toLowerCase()) : undefined;
+    provider = c ? PROVIDERS.get(c.provider) : undefined;
+  } catch (e) {
+    if (!(e instanceof Invalid)) throw e;
+    return plain;
+  }
+  if (!provider?.appTokens) return plain;
+  return provider.callbackError(error) ?? INSTALL_ERRORS[error]?.(provider.label) ?? plain;
 }
 
 /** The sign-in worked: what the connection becomes, in memory (the caller writes it and adopts columns). */
@@ -559,7 +692,7 @@ export async function disconnect(ctx: Ctx, conn: IntegrationConnection, actor: A
     columnsChanged(ctx, conn, cols, actor);
     audit.record(ctx, actor, "connection.disconnected", connTarget(conn), { provider: provider.key, account: conn.account_name });
   });
-  if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, conn, false);
+  if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, routed(conn, provider), false);
 }
 
 export function getConnection(ctx: Ctx, connectionId: unknown): IntegrationConnection | undefined {

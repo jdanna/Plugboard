@@ -7,7 +7,8 @@ import { useBoard, useBoards, useConnections, useMeta, useNotebooks } from "../l
 import { entityOfColumn, limitedFolderHint, providerOf, readableFields, writableConnection } from "../lib/integrations";
 import type { Board, Field, SettingMeta } from "../lib/types";
 import type { Step } from "./flow";
-import { RemoteChoice } from "./RemoteChoice";
+import { type ColumnOption, groupedColumns, namedRecordColumn, readsSubitemColumns, takesSubitemRecords } from "./recordColumns";
+import { RemoteChoice, choiceContext } from "./RemoteChoice";
 import { ScheduleInput } from "./ScheduleInput";
 import { TokenInput } from "./TokenInput";
 
@@ -34,7 +35,47 @@ export function onBoard(settings: SettingMeta[], setting: SettingMeta): Step {
     .map((s) => [s.key, undefined])) as Step;
 }
 
-export function SettingInput({ setting, board, step, value, onChange }: { setting: SettingMeta; board: Board; step: Step; value: any; onChange: (v: any) => void }) {
+/** The texts a filter value holds (one, or a list). */
+const filterTexts = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === "string" && v ? [v] : []);
+
+/** `record_filters`: a record-created trigger's own filters of the provider (`filters`: a GitHub import's repositories
+ *  and label), each as text (several values separated by commas). An empty filter is left out; no filter: any record. */
+export function filtersValue(filters: { key: string; multiple?: boolean }[], texts: Record<string, string>): Record<string, string | string[]> | undefined {
+  const out: Record<string, string | string[]> = {};
+  for (const f of filters) {
+    const values = [...new Set((texts[f.key] ?? "").split(f.multiple ? "," : /\n/).map((x) => x.trim()).filter(Boolean))];
+    if (values.length) out[f.key] = f.multiple ? values : values[0];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function RecordFilters({ setting, value, onChange }: { setting: SettingMeta; value: any; onChange: (v: any) => void }) {
+  const filters = (Array.isArray(setting.filters) ? setting.filters : []) as { key: string; label: string; multiple?: boolean }[];
+  const current = (value ?? {}) as Record<string, unknown>;
+  const texts = Object.fromEntries(filters.map((f) => [f.key, filterTexts(current[f.key]).join(", ")]));
+  const put = (key: string, text: string) => onChange(filtersValue(filters, { ...texts, [key]: text }));
+  return (
+    <FormField label={setting.label} hint="Only new records that match each filter get an item. Empty: any.">
+      <div className="stack" style={{ gap: 6 }}>
+        {filters.map((f) => (
+          <div key={f.key} className="row">
+            <span className="hint truncate" style={{ width: 130, flexShrink: 0 }} title={f.label}>{f.label}</span>
+            <input className="input" defaultValue={texts[f.key]} placeholder={f.multiple ? "Values, separated by commas" : "A value"}
+              onBlur={(e) => { if (e.target.value !== texts[f.key]) put(f.key, e.target.value); }} />
+          </div>
+        ))}
+      </div>
+    </FormField>
+  );
+}
+
+/** A record column picker's options for `Select`: a group heading shows as a tag. */
+const columnOptions = (list: ColumnOption[]) => list.map((o) => (o.heading ? { ...o, label: <span className="tag">{o.label}</span> } : o));
+
+/** `subitems`: the automation's trigger fires on subitems, so a remote step may name a record column of the subitems board. */
+export function SettingInput({ setting, board, step, value, onChange, subitems = false }: {
+  setting: SettingMeta; board: Board; step: Step; value: any; onChange: (v: any) => void; subitems?: boolean;
+}) {
   const boards = useBoards(board.workspace_id);
   const notebooks = useNotebooks(setting.type === "notebook" ? board.workspace_id : undefined);
   const targetBoardId = setting.type === "group" ? step.board_id : setting.board_key && setting.board_key !== "$subitems" ? step[setting.board_key] : undefined;
@@ -45,13 +86,29 @@ export function SettingInput({ setting, board, step, value, onChange }: { settin
   const label = setting.label + (setting.required ? "" : "");
   const meta = useMeta();
   const connections = useConnections(board.workspace_id);
-  // Integration steps: the record column a setting names (`record_key`) and the kind of record it links.
-  const recordColumn = board.fields.find((f) => f.id === step[(setting.record_key as string | undefined) ?? "field_id"]);
+  // Integration steps: the record column a setting names (`record_key`) and the kind of record it links. A subitem
+  // trigger's column, and a remote step's in an automation that a subitem starts, can be on the subitems board.
+  const recordColumn = namedRecordColumn(board, step[(setting.record_key as string | undefined) ?? "field_id"], readsSubitemColumns(meta.data, step.type, subitems));
   const entity = entityOfColumn(meta.data, recordColumn);
+  /** A record column the setting may name: its provider, kinds and needs, and a connection that may change it (`writes`). */
+  function fitsRecordSetting(f: Field): boolean {
+    const entities = setting.entities as string[] | undefined;
+    if (!linksRecords(f.type) || (setting.provider && f.config.provider !== setting.provider) || (entities && !entities.includes(f.config.entity))) return false;
+    if (f.id !== value && !writableConnection(setting, connections.data?.find((c) => c.id === f.config.connection_id), f.config.entity)) return false;
+    const e = entityOfColumn(meta.data, f);
+    return setting.needs === "creatable" ? !!e?.creatable : setting.needs === "updatable" ? !!e?.updatable : true;
+  }
+  const columnLabel = (f: Field) => {
+    const kind = entityOfColumn(meta.data, f)?.label ?? f.config.entity;
+    return kind === f.name ? f.name : `${f.name} (${kind})`;
+  };
   switch (setting.type) {
     case "field": {
-      const fields = setting.accepts === "uploads" ? board.fields.filter((f) => acceptsUploads(f.type))
+      const all = setting.accepts === "uploads" ? board.fields.filter((f) => acceptsUploads(f.type))
         : step.type === "field_changed" ? board.fields.filter((f) => hasValue(f.type)) : editable(board.fields);
+      // `field_types`: only columns of these types (a GitHub step's People column).
+      const types = Array.isArray(setting.field_types) ? (setting.field_types as string[]) : null;
+      const fields = types ? all.filter((f) => types.includes(f.type)) : all;
       return <FormField label={label}><Select value={value} onChange={onChange} options={fields.map((f) => ({ value: f.id, label: f.name }))} placeholder="Choose a column" /></FormField>;
     }
     case "subitem_field": {
@@ -62,21 +119,26 @@ export function SettingInput({ setting, board, step, value, onChange }: { settin
       return <FormField label={label}><Select value={value} onChange={onChange} options={options.map((f) => ({ value: f.id, label: f.name }))} placeholder="Choose a subitem column" /></FormField>;
     }
     case "record_column": {
-      const entities = setting.entities as string[] | undefined;
-      const options = board.fields.filter((f) => {
-        if (!linksRecords(f.type) || (setting.provider && f.config.provider !== setting.provider) || (entities && !entities.includes(f.config.entity))) return false;
-        if (f.id !== value && !writableConnection(setting, connections.data?.find((c) => c.id === f.config.connection_id), f.config.entity)) return false;
-        const e = entityOfColumn(meta.data, f);
-        return setting.needs === "creatable" ? !!e?.creatable : setting.needs === "updatable" ? !!e?.updatable : true;
-      });
+      const options = board.fields.filter(fitsRecordSetting);
+      // In an automation that a subitem starts, a remote step lists the subitems board's record columns too, in their own group.
+      const subFits = takesSubitemRecords(meta.data?.actions.find((a) => a.key === step.type), subitems) ? (board.subitems_board?.fields ?? []).filter(fitsRecordSetting) : [];
+      const subOptions = subFits.length ? subFits : null;
+      const any = options.length + (subOptions?.length ?? 0) > 0;
       return (
-        <FormField label={label} hint={options.length ? undefined : setting.writes && board.fields.some((f) => linksRecords(f.type) && (!setting.provider || f.config.provider === setting.provider))
+        <FormField label={label} hint={any ? undefined : setting.writes && board.fields.some((f) => linksRecords(f.type) && (!setting.provider || f.config.provider === setting.provider))
           ? "This board's record columns of this kind come through connections that can't change them (read-only, or their credentials don't allow it)."
           : "Add an integration record column of the right kind to this board first."}>
-          <Select value={value} onChange={onChange} options={options.map((f) => {
-            const kind = entityOfColumn(meta.data, f)?.label ?? f.config.entity;
-            return { value: f.id, label: kind === f.name ? f.name : `${f.name} (${kind})` };
-          })} placeholder="Choose a record column" />
+          <Select value={value} onChange={onChange} options={columnOptions(groupedColumns(options, subOptions, columnLabel))} placeholder="Choose a record column" />
+        </FormField>
+      );
+    }
+    case "subitem_record_column": {
+      // A record column of the subitems board: a subitem trigger's (its kind of record narrowed as `record_column`'s).
+      if (!board.subitems_board) return <p className="hint">Subitem record columns appear once the board has subitems.</p>;
+      const options = board.subitems_board.fields.filter(fitsRecordSetting);
+      return (
+        <FormField label={label} hint={options.length ? undefined : "Add an integration record column of the right kind to the subitems first."}>
+          <Select value={value} onChange={onChange} options={options.map((f) => ({ value: f.id, label: columnLabel(f) }))} placeholder="Choose a subitem record column" />
         </FormField>
       );
     }
@@ -189,13 +251,20 @@ export function SettingInput({ setting, board, step, value, onChange }: { settin
         </FormField>
       );
     }
-    case "remote_choice":
+    case "remote_choice": {
+      // The connection is a setting of the step (Slack's), or the connection of the record column it names (GitHub's labels).
+      const key = String(setting.connection_key ?? "connection_id");
+      const column = [...board.fields, ...(board.subitems_board?.fields ?? [])].find((f) => f.id === step[key]);
+      const connectionId = column ? (column.config?.connection_id as string | undefined) : step[key];
       return (
         <FormField label={label} hint={setting.help ?? undefined}>
-          <RemoteChoice connectionId={step[String(setting.connection_key ?? "connection_id")]} kind={setting.choices as string | undefined}
-            value={value} onChange={onChange} placeholder={setting.placeholder ?? undefined} />
+          <RemoteChoice connectionId={connectionId} kind={setting.choices as string | undefined}
+            value={value} onChange={onChange} placeholder={setting.placeholder ?? undefined} context={choiceContext(setting, step)} />
         </FormField>
       );
+    }
+    case "record_filters":
+      return <RecordFilters setting={setting} value={value} onChange={onChange} />;
     case "integration": {
       // The chosen one stays listed when it needs reconnecting (or the reader can't build on it), so the step doesn't look empty.
       const options = (connections.data ?? []).filter((c) => (c.id === value || (c.usable && c.status === "connected" && writableConnection(setting, c)))

@@ -31,6 +31,11 @@ export interface Env {
   DEV_SEED?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  /** Development only: with MODE=dev, the GitHub integration calls these in place of https://api.github.com and
+   *  https://github.com (a fake GitHub for local tests; `integrations/github` `githubBases`). Every other mode ignores
+   *  them. Not in a wrangler config: pass them with `--var` to `wrangler dev`. */
+  GITHUB_API_BASE?: string;
+  GITHUB_WEB_BASE?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   /** Integrations: an OAuth app per provider, used when a connection gives no client id and secret of its own. Unset:

@@ -27,6 +27,50 @@ export interface OAuthApps {
   /** Tell the server that a connection is signed in to an account (`on`), or that the connection is gone. Runs after
    *  the request and never fails it. Safe to repeat. */
   account(ctx: Ctx, conn: { id: string; provider: string; account_id: string | null }, on: boolean): void;
+  /** A provider whose tokens come from the app (`Provider.appTokens`: a GitHub App's installation token): make a new
+   *  token for one installation. The answer is the provider's (its status and JSON), or the server's own refusal
+   *  (`{error: "app_unavailable" | "installation_unknown" | "rate_limited" | "provider_unreachable" | "invalid_request"}`).
+   *  Null: the server cannot be asked. */
+  appToken?(ctx: Ctx, provider: string, request: AppTokenRequest): Promise<Response | null>;
+  /** The installation as the app sees it (its account, its repository selection). The answer is as for `appToken`. */
+  appInstallation?(ctx: Ctx, provider: string, installationId: string): Promise<Response | null>;
+  /** The sign-in of an app installation came back to this customer (src/integrations/connections.ts `complete`, after
+   *  its own checks of the state): confirm the server's routing row of the account with the one-time `grant` of the
+   *  server's callback. Only then do `appToken` and `appInstallation` work for it. The answer is the server's:
+   *  2xx, or `{error: "installation_unknown"}` (the grant expired or belongs to another sign-in), or another refusal. */
+  claim?(ctx: Ctx, provider: string, claim: { account_id: string; connection_id: string; grant: string }): Promise<Response | null>;
+  /** A person links their account of the provider on the server's app (src/integrations/github/identity.ts): the
+   *  address of the app's user authorization for this `state`. The server keeps the PKCE verifier. The answer: 200
+   *  `{authorize_url}`, or the server's refusal (`{error}`). */
+  identityStart?(ctx: Ctx, provider: string, state: string): Promise<Response | null>;
+  /** The browser came back from that authorization with the server's one-time `grant`: the account that the person
+   *  proved, once. `state`: the state that the grant came back with (the server compares it with the hash it kept). The
+   *  answer: 200 `{id, login}`, or `{error: "grant_unknown"}` (expired, spent, or another state), or another refusal. */
+  identityClaim?(ctx: Ctx, provider: string, grant: string, state?: string): Promise<Response | null>;
+}
+
+/** What an app token is made for (`OAuthApps.appToken`, `Provider.appToken`): one installation, optionally narrowed to
+ *  some repositories (ids) and some permissions (name → "read" | "write"). */
+/** An own-keys GitHub app of a connection in another database, for a person's link (`edition.linkApps`). */
+export interface RemoteLinkApp {
+  /** The object that holds the connection. */
+  object: string;
+  connection_id: string;
+  client_id: string;
+  redirect_uri: string;
+}
+
+export interface RemoteLinkApps {
+  /** A connected GitHub connection with its own app keys in a workspace of the person, in another database; or null. */
+  find(userId: string): Promise<RemoteLinkApp | null>;
+  /** Spend the code in the database that holds the connection: the GitHub account's id and login. */
+  account(app: Pick<RemoteLinkApp, "object" | "connection_id">, code: string, verifier: string): Promise<{ id: string; login: string | null }>;
+}
+
+export interface AppTokenRequest {
+  installation_id: string;
+  repository_ids?: number[];
+  permissions?: Record<string, string>;
 }
 
 /** One more archive of a download: a storage key under `exports/` of the customer's prefix. */
@@ -76,6 +120,10 @@ export interface Edition {
   /** Import → Another workspace (src/services/workspaceImport/): the source workspace when another database holds it
    *  (the hosted service, when a customer has one object per workspace). Undefined: this database holds it. */
   workspaceSource?: (ctx: Ctx, workspaceId: string) => WorkspaceSource | undefined;
+  /** "Link GitHub" with a connection's own app keys (integrations/github/identity.ts) when other databases hold
+   *  connections (the hosted service, when a customer has one object per workspace). Undefined: this database holds
+   *  every connection. */
+  linkApps?: (ctx: Ctx) => RemoteLinkApps | undefined;
   /** OAuth apps that the server holds for every customer (the hosted platform's). None: each connection uses its own
    *  app keys, or the Worker's variables. */
   oauthApps?: OAuthApps;

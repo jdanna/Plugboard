@@ -1,6 +1,6 @@
 /** Integrations as `/meta` describes them (backend app/integrations): providers, the kinds of record they offer, and what
  *  a record column (`config.provider`, `config.entity`) links to. */
-import type { Connection, EntityMeta, Field, Meta, ProviderMeta, SettingMeta, StepMeta } from "./types";
+import type { Connection, EntityMeta, Field, ImportSpecMeta, Meta, ProviderMeta, SettingMeta, StepMeta } from "./types";
 
 export function providerOf(meta: Meta | undefined, key: string | undefined): ProviderMeta | undefined {
   return key ? meta?.integrations.find((p) => p.key === key) : undefined;
@@ -114,3 +114,46 @@ export function writableLabels(p: ProviderMeta | undefined, c: Connection): stri
   const labels = new Map([...p.entities.map((e) => [e.key, e.label] as const), ...p.write_targets.map((t) => [t.key, t.label] as const)]);
   return c.writable.map((k) => labels.get(k) ?? k);
 }
+
+/** A filter that an import's provider defines (`extra_filters` of an import in `/meta`; backend `ImportFilter`): the
+ *  entries of the provider's list `choices` (`GET /connections/{id}/choices/{kind}`) to pick from. The import sends what
+ *  is picked as `extra_filters: {key: values}`; nothing picked: no filter. */
+export interface ImportFilterMeta {
+  key: string;
+  label: string;
+  choices: string;
+  multiple: boolean;
+  /** Keys of other filters whose chosen values the list depends on (GitHub labels: repositories). */
+  context?: string[];
+}
+
+/** The longest value of one key of a list's context that the server takes. */
+const MAX_CONTEXT_VALUE = 500;
+
+/** The query of a filter's list: the chosen values of the filters it depends on, joined with commas, as many as fit in
+ *  one value. Empty when none is chosen. */
+export function filterContext(filter: ImportFilterMeta, chosen: Record<string, string[]>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of filter.context ?? []) {
+    let joined = "";
+    for (const v of chosen[key] ?? []) {
+      const next = joined ? `${joined},${v}` : v;
+      if (next.length > MAX_CONTEXT_VALUE) break;
+      joined = next;
+    }
+    if (joined) out[key] = joined;
+  }
+  return out;
+}
+
+/** The provider filters that have a value and that the import kind has, as the import sends them; undefined when none
+ *  has. A value of a filter of another kind (a label chosen before a change to pull requests) is never sent. */
+export function chosenFilters(filters: ImportFilterMeta[], chosen: Record<string, string[]>): Record<string, string[]> | undefined {
+  const keys = new Set(filters.map((f) => f.key));
+  const out = Object.fromEntries(Object.entries(chosen).filter(([k, v]) => keys.has(k) && v.length));
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** The provider's own filters of an import (none for most). */
+export const importFilters = (spec: ImportSpecMeta | undefined): ImportFilterMeta[] =>
+  ((spec as (ImportSpecMeta & { extra_filters?: ImportFilterMeta[] }) | undefined)?.extra_filters) ?? [];

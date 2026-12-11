@@ -18,11 +18,11 @@ import type { Automation, Board, ExternalRecord, Field, IntegrationConnection, R
 import { integrationOn } from "../services/entitlements";
 import { type Actor, actor as makeActor } from "../services/actor";
 import { ServiceError } from "../services/errors";
-import { RECORD_CHANGED, ROWS_BULK, type DomainEvent, domainEvent, enqueue, publish } from "../services/events";
+import { RECORD_CHANGED, RECORD_NAMED, ROWS_BULK, type DomainEvent, domainEvent, enqueue, publish, queueAutomations } from "../services/events";
 import { DataGraph } from "../services/graph";
 import { RowService } from "../services/rows";
-import { createsWith, firstRecordItem, itemFor, relatedWanted, wantsItem, whereOf } from "./automations";
-import { IntegrationError, type Provider, type RecordData, type RemoteChange, type Snapshot, recordData } from "./base";
+import { RecordNamedTrigger, createsWith, firstRecordItem, hasMentions, itemFor, relatedWanted, wantsItem, whereOf } from "./automations";
+import { type CursorHints, IntegrationError, type Provider, type RecordData, type RemoteChange, type Snapshot, type SyncHints, recordData } from "./base";
 import { SYNC_CURSOR_KEYS, canonical, providerCursor } from "./connections";
 import { Api } from "./http";
 import * as records from "./records";
@@ -70,6 +70,9 @@ export interface Changed {
   quiet?: boolean;
   /** Its name is not the cached one's: the cached records that carry the name are out of date (`naming`). */
   renamed?: boolean;
+  /** Only for a provider with `mentions` (F7): the record's fields before this change (null: new to the cache), for
+   *  the items it named then. Absent (a status that moved with the date): it named the same items. */
+  beforeFields?: Record<string, any> | null;
 }
 
 /** What uses a connection: record columns per entity, and automations adding items for new records (with their column). */
@@ -91,6 +94,108 @@ export function requestSync(ctx: Ctx, conn: IntegrationConnection): boolean {
   const waiting = ctx.db.value("SELECT id FROM job WHERE kind = 'integration_sync' AND ref = ? AND status = 'pending' LIMIT 1", conn.id);
   if (waiting !== undefined) return false;
   enqueue(ctx, "integration_sync", { connection_id: conn.id }, { maxAttempts: 2 });
+  return true;
+}
+
+/** At most this many of each kind of hint a connection keeps (`CursorHints`): a set that is full drops what comes
+ *  next (and says `overflow`). */
+export const HINT_LIMITS = { nodes: 500, refs: 100, events: 50 } as const;
+/** The longest hint kept. */
+const HINT_TEXT = 300;
+
+function hintList(v: unknown, max: number): string[] {
+  if (!Array.isArray(v)) return [];
+  const out = new Set<string>();
+  for (const x of v) {
+    if (out.size >= max) break;
+    if (typeof x === "string" && x && x.length <= HINT_TEXT) out.add(x);
+  }
+  return [...out];
+}
+
+/** Hints as a caller sent them (`SyncHints`), checked: texts only, without repeats, at most `HINT_LIMITS` each. null
+ *  when nothing is left. */
+export function cleanHints(raw: unknown): SyncHints | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const out = { nodes: hintList(r.nodes, HINT_LIMITS.nodes), events: hintList(r.events, HINT_LIMITS.events), refs: hintList(r.refs, HINT_LIMITS.refs) };
+  return out.nodes.length || out.events.length || out.refs.length ? out : null;
+}
+
+/** `kept` with `more` added: each a set in the order the hints came, at most `HINT_LIMITS`. */
+export function mergeHints(kept: CursorHints | null | undefined, more: SyncHints | CursorHints | null | undefined): CursorHints {
+  const out: CursorHints = { nodes: [], events: [], refs: [] };
+  let overflow = Boolean(kept?.overflow) || Boolean((more as CursorHints | null | undefined)?.overflow);
+  for (const k of ["nodes", "events", "refs"] as const) {
+    const set = new Set(hintList(kept?.[k], HINT_LIMITS[k]));
+    for (const x of hintList(more?.[k], Infinity)) {
+      if (set.has(x)) continue;
+      if (set.size >= HINT_LIMITS[k]) overflow = true;
+      else set.add(x);
+    }
+    out[k] = [...set];
+  }
+  if (overflow) out.overflow = true;
+  return out;
+}
+
+/** The hints left after a good sync: those that came while it ran (`stored` less what it was given), and those that the
+ *  provider did not read (`left`, its cursor's `hints`). `again`: hints that came again while the sync ran (`addHints`
+ *  during the awaits). The sync may have read such a record before the new change, so these stay too. Undefined when
+ *  none is left. */
+export function hintsAfter(stored: CursorHints | null | undefined, given: CursorHints | null | undefined, left: CursorHints | null | undefined,
+  again: CursorHints | null = null): CursorHints | undefined {
+  const rest: CursorHints = { nodes: [], events: [], refs: [] };
+  for (const k of ["nodes", "events", "refs"] as const) {
+    const repeated = new Set(hintList(again?.[k], Infinity));
+    const read = new Set(hintList(given?.[k], Infinity).filter((x) => !repeated.has(x)));
+    rest[k] = hintList(stored?.[k], Infinity).filter((x) => !read.has(x));
+  }
+  if (stored?.overflow && !given?.overflow) rest.overflow = true;
+  const out = mergeHints(rest, left ?? null);
+  return out.nodes.length || out.events.length || out.refs.length || out.overflow ? out : undefined;
+}
+
+/** Hints that came while a sync of the connection ran, one set per running sync (memory only: a sync and the object
+ *  that runs it end together). A hint that is in the cursor already changes nothing there, so without this list the
+ *  end of the sync would drop it, although the sync may have read the record before the change that the hint tells. */
+const RESENT = new Map<string, Set<CursorHints>>();
+
+function watchResent(connectionId: string): { hints: CursorHints; close: () => void } {
+  const hints: CursorHints = { nodes: [], events: [], refs: [] };
+  const open = RESENT.get(connectionId) ?? new Set<CursorHints>();
+  open.add(hints);
+  RESENT.set(connectionId, open);
+  return {
+    hints,
+    close: () => {
+      open.delete(hints);
+      if (!open.size && RESENT.get(connectionId) === open) RESENT.delete(connectionId);
+    },
+  };
+}
+
+function noteResent(connectionId: string, hints: SyncHints): void {
+  for (const kept of RESENT.get(connectionId) ?? []) Object.assign(kept, mergeHints(kept, hints));
+}
+
+/** Keep what a webhook says changed (`SyncHints`) in the connection's cursor (`cursor.hints`), for the next sync to read
+ *  first. Kept as sets, so the same hints again change nothing. Nothing is kept for a provider without `readsHints`, a
+ *  connection that is not connected, or a provider that the plan does not include. Synchronous: call it in
+ *  `ctx.db.tx`. Returns whether the cursor changed. */
+export function addHints(ctx: Ctx, conn: IntegrationConnection, raw: unknown): boolean {
+  const provider = PROVIDERS.get(conn.provider);
+  if (!provider?.readsHints || !integrationOn(ctx, conn.provider)) return false;
+  const hints = cleanHints(raw);
+  if (!hints) return false;
+  const now = ctx.db.get<IntegrationConnection>("integration_connection", conn.id);
+  if (!now || now.status !== "connected") return false;
+  noteResent(conn.id, hints);
+  const before = ((now.cursor ?? {}) as Record<string, any>).hints as CursorHints | undefined;
+  const next = mergeHints(before, hints);
+  if (canonical(next) === canonical(before ?? null)) return false;
+  ctx.db.run("UPDATE integration_connection SET cursor = json_set(COALESCE(NULLIF(cursor, ''), '{}'), '$.hints', json(?)) WHERE id = ?",
+    JSON.stringify(next), conn.id);
   return true;
 }
 
@@ -221,14 +326,28 @@ export async function run(ctx: Ctx, connectionId: string): Promise<void> {
 /** No transaction stays open while the service answers (with retries, that can take minutes): what's needed from the
  *  database is read first, then the service is asked, then everything is stored and told at once. */
 export async function sync(ctx: Ctx, conn: IntegrationConnection, provider: Provider): Promise<Changed[]> {
+  // Opened before the first await, together with the read of the cursor's hints (`given`).
+  const resent = provider.readsHints ? watchResent(conn.id) : null;
+  try {
+    return await syncOnce(ctx, conn, provider, resent?.hints ?? null);
+  } finally {
+    resent?.close();
+  }
+}
+
+async function syncOnce(ctx: Ctx, conn: IntegrationConnection, provider: Provider, resent: CursorHints | null): Promise<Changed[]> {
   const now = new Date();
   const use = usage(ctx, conn);
   const rounds = Math.trunc(Number((conn.cursor ?? {}).more_rounds)) || 0;
   let cursor: Record<string, any> = providerCursor(conn.cursor);
+  // A webhook's hints (`addHints`): only a provider that reads them gets them. They leave the cursor only once a sync
+  // that read them succeeds (`hintsAfter`), so a failed sync keeps them.
+  const given = provider.readsHints ? (cursor.hints as CursorHints | undefined) : undefined;
+  if (!provider.readsHints) delete cursor.hints;
   const linked = use.entities.size ? linkedIds(ctx, use) : new Map<string, Set<string>>();
   const missing = missingRecords(ctx, conn, provider, linked);
   const api = await Api.open(ctx, conn, provider);
-  if (!Object.keys(cursor).length) cursor = await provider.startCursor(api);
+  if (!Object.keys(cursor).filter((k) => k !== "hints").length) cursor = { ...(await provider.startCursor(api)), ...(given ? { hints: given } : {}) };
   const from = position(cursor);
   // Also the kinds linked records name (an invoice's customer): their renames show in the records rows link (`naming`).
   const wanted = new Set(use.entities);
@@ -256,7 +375,8 @@ export async function sync(ctx: Ctx, conn: IntegrationConnection, provider: Prov
   const related = await relatedMissing(ctx, conn, provider, api, use, cs.changes, carried);
 
   return ctx.db.tx(() => {
-    if (!ctx.db.get<IntegrationConnection>("integration_connection", conn.id)) return []; // removed while the service answered
+    const stored = ctx.db.get<IntegrationConnection>("integration_connection", conn.id);
+    if (!stored) return []; // removed while the service answered
     for (const [entity, recs] of related) records.store(ctx, conn.id, entity, recs);
     const changed = storeChanges(ctx, conn, provider, [...cs.changes, ...renamed], { fed: true });
     records.clearRenamed(ctx, conn.id, marked);
@@ -276,11 +396,14 @@ export async function sync(ctx: Ctx, conn: IntegrationConnection, provider: Prov
     const stuck = cs.more && position(next) === from;
     const tooMany = cs.more && rounds + 1 >= MAX_MORE_ROUNDS;
     const fast = cs.more && !stuck && !tooMany;
-    conn.cursor = { ...next, restatus: today, ...(fast ? { more_rounds: rounds + 1 } : {}) };
+    // Hints: those that came during the awaits, and those that the provider did not read, stay.
+    const { hints: left, ...feed } = next;
+    const hints = provider.readsHints ? hintsAfter(((stored.cursor ?? {}) as Record<string, any>).hints, given, left, resent) : undefined;
+    conn.cursor = { ...(provider.readsHints ? feed : next), ...(hints ? { hints } : {}), restatus: today, ...(fast ? { more_rounds: rounds + 1 } : {}) };
     conn.last_sync_at = now.toISOString();
     conn.last_error = stuck ? `${provider.label} said it had more changes but did not move on: the next sync is at the usual time`
       : tooMany ? `${provider.label} has many changes to send: syncs go on at the usual interval until they are all read` : null;
-    conn.next_sync_at = fast ? now.toISOString() : new Date(now.getTime() + poll * 60_000).toISOString();
+    conn.next_sync_at = fast ? now.toISOString() : new Date(now.getTime() + provider.syncMinutes(api, next, poll, now) * 60_000).toISOString();
     // Only what a sync owns: the tokens may have been refreshed, and an admin may have saved settings, meanwhile.
     ctx.db.update("integration_connection", { cursor: conn.cursor, last_sync_at: conn.last_sync_at, next_sync_at: conn.next_sync_at,
       updated_at: nowIso() }, "id = ?", conn.id);
@@ -326,6 +449,7 @@ function storeChanges(ctx: Ctx, conn: IntegrationConnection, provider: Provider,
     byEntity.get(c.entity)!.push(c);
   }
   const out: Changed[] = [];
+  const mentioning = hasMentions(provider);
   for (const [entity, items] of byEntity) {
     const spec = provider.entities[entity];
     const labels = new Map(spec.fields.map((f) => [f.key, f.label]));
@@ -351,7 +475,8 @@ function storeChanges(ctx: Ctx, conn: IntegrationConnection, provider: Provider,
       }
       const events = [op, ...(op === "deleted" ? [] : provider.transitions(entity, before, after))];
       out.push({ entity, rec, op, events, changes: diff(labels, before, after),
-        ...(before !== null && !after.deleted && before.display !== after.display ? { renamed: true } : {}) });
+        ...(before !== null && !after.deleted && before.display !== after.display ? { renamed: true } : {}),
+        ...(mentioning ? { beforeFields: before?.fields ?? null } : {}) });
     }
   }
   return out;
@@ -518,7 +643,12 @@ export function dispatch(ctx: Ctx, conn: IntegrationConnection, provider: Provid
     if (addItems && !c.rec.deleted && (c.events.includes("created") || c.rec.pending & records.HELD)) {
       let held = false;
       for (const [automation, f] of use.creators.get(c.entity) ?? []) {
-        if (linkedBoards.has(f.board_id) || !wantedBy(provider, automation, c)) continue;
+        if (linkedBoards.has(f.board_id)) continue;
+        if (!wantedBy(provider, conn, automation, c)) {
+          // Only its status is wrong yet (a workflow run in progress, for an import of failed runs): ask again at its next change.
+          if (waitsForStatus(provider, conn, automation, c)) held = true;
+          continue;
+        }
         const row = createItem(ctx, conn, provider, automation, f, c);
         if (row === "held") held = true;
         else if (row) {
@@ -529,6 +659,8 @@ export function dispatch(ctx: Ctx, conn: IntegrationConnection, provider: Provid
       records.setHeld(ctx, c.rec, held);
     }
   }
+  // F7: the items that the changed records name hear `record.named` (a provider without `mentions` sends none).
+  const named = hasMentions(provider) ? namedEvents(ctx, conn, provider, changed, actor) : [];
   const perBoard = new Map<string, number>();
   for (const e of pending) perBoard.set(e.board_id!, (perBoard.get(e.board_id!) ?? 0) + 1);
   for (const e of pending) publish(ctx, e, { realtime: perBoard.get(e.board_id!)! <= BULK_ROWS });
@@ -538,7 +670,72 @@ export function dispatch(ctx: Ctx, conn: IntegrationConnection, provider: Provid
       publish(ctx, domainEvent({ type: ROWS_BULK, workspace_id: conn.workspace_id, board_id: boardId, actor }));
     }
   }
-  return pending.length;
+  for (const e of named) queueAutomations(ctx, e);
+  return pending.length + named.length;
+}
+
+/** The most items one record names that the sync looks at (addresses and keys, each). */
+export const MAX_NAMED = 50;
+
+/** The boards with an enabled "names the item" automation (`<provider>.record_named`) for the connection. */
+function namingBoards(ctx: Ctx, conn: IntegrationConnection, provider: Provider): Set<string> {
+  return new Set(ctx.db.raw<{ board_id: string }>(
+    `SELECT DISTINCT a.board_id FROM automation a JOIN board b ON b.id = a.board_id WHERE a.enabled = 1 AND b.deleted_at IS NULL
+       AND json_extract(a."trigger", '$.type') = ? AND json_extract(a."trigger", '$.connection_id') = ?`,
+    `${provider.key}.${RecordNamedTrigger.key}`, conn.id).map((r) => r.board_id));
+}
+
+/** The items a record names (`Provider.mentions`), by row id, in the order it names them, with their board and whether
+ *  the record closes them. A key counts as the row that `Provider.resolveKey` gives. Only a live top-level item of a
+ *  board in the connection's workspace counts. */
+export function namedRows(ctx: Ctx, conn: IntegrationConnection, provider: Provider, entity: string,
+  fields: Record<string, any>): Map<string, { board: string; closes: boolean }> {
+  const m = provider.mentions(entity, fields);
+  if (!m) return new Map();
+  const texts = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x !== "").slice(0, MAX_NAMED) : []);
+  const closes = new Set(texts(m.closes));
+  const wanted = new Map<string, boolean>();
+  const want = (rowId: string, closing: boolean) => wanted.set(rowId, (wanted.get(rowId) ?? false) || closing);
+  for (const r of texts(m.rows)) want(r.toLowerCase(), closes.has(r));
+  for (const k of texts(m.keys)) {
+    const rowId = provider.resolveKey(ctx, conn, k);
+    if (rowId) want(String(rowId).toLowerCase(), closes.has(k));
+  }
+  if (!wanted.size) return new Map();
+  const live = new Map(ctx.db.raw<{ id: string; board_id: string }>(
+    `SELECT r.id, r.board_id FROM "row" r JOIN board b ON b.id = r.board_id
+      WHERE r.id IN (SELECT value FROM json_each(?)) AND r.deleted_at IS NULL AND r.parent_row_id IS NULL
+        AND b.kind = 'board' AND b.deleted_at IS NULL AND b.workspace_id = ?`, ids([...wanted.keys()]), conn.workspace_id)
+    .map((r) => [r.id, r.board_id]));
+  const out = new Map<string, { board: string; closes: boolean }>();
+  for (const [rowId, closing] of wanted) if (live.has(rowId)) out.set(rowId, { board: live.get(rowId)!, closes: closing });
+  return out;
+}
+
+/** `record.named` for each item that a changed record names, on a board with a "names the item" automation for the
+ *  connection. `first`: the record did not name the item before this change. A deleted record and a record seen
+ *  without a change (`quiet`) name nothing. */
+function namedEvents(ctx: Ctx, conn: IntegrationConnection, provider: Provider, changed: Changed[], actor: Actor): DomainEvent[] {
+  const out: DomainEvent[] = [];
+  if (!changed.some((c) => !c.quiet && !c.rec.deleted)) return out;
+  const boards = namingBoards(ctx, conn, provider);
+  if (!boards.size) return out;
+  for (const c of changed) {
+    if (c.quiet || c.rec.deleted) continue;
+    const rows = namedRows(ctx, conn, provider, c.entity, c.rec.fields ?? {});
+    if (![...rows.values()].some((r) => boards.has(r.board))) continue;
+    const beforeFields = "beforeFields" in c ? c.beforeFields : c.rec.fields ?? {};
+    const before = beforeFields ? namedRows(ctx, conn, provider, c.entity, beforeFields) : new Map();
+    for (const [rowId, { board, closes }] of rows) {
+      if (!boards.has(board)) continue;
+      out.push(domainEvent({
+        type: RECORD_NAMED, workspace_id: conn.workspace_id, board_id: board, row_id: rowId, actor,
+        data: { connection_id: conn.id, provider: conn.provider, entity: c.entity, external_id: c.rec.external_id, name: c.rec.display,
+          status: c.rec.status, op: c.op, events: c.events, changes: c.changes, first: !before.has(rowId), closes },
+      }));
+    }
+  }
+  return out;
 }
 
 /** The changes worth storing. A file service's feed reports every file changed anywhere in the account (a phone's camera
@@ -559,9 +756,17 @@ function relevant(provider: Provider, use: Usage, linked: Map<string, Set<string
 }
 
 /** Whether the record passes what the record-created trigger asks (a folder, for files). */
-function wantedBy(provider: Provider, automation: Automation, c: Changed): boolean {
+function wantedBy(provider: Provider, conn: IntegrationConnection, automation: Automation, c: Changed): boolean {
   const where = whereOf(automation.trigger ?? {});
-  return !Object.keys(where).length || provider.matches(c.entity, { ...records.asData(c.rec), deleted: false }, where);
+  return !Object.keys(where).length || provider.matchesFor(conn, c.entity, { ...records.asData(c.rec), deleted: false }, where);
+}
+
+/** Whether a record that the trigger refuses passes it with any status: the trigger keeps an import's statuses
+ *  (`ImportSpec.newStatuses`) and the record can still get one of them. A trigger without statuses never waits. */
+function waitsForStatus(provider: Provider, conn: IntegrationConnection, automation: Automation, c: Changed): boolean {
+  const rest = provider.waitWhere(whereOf(automation.trigger ?? {}));
+  if (!rest) return false;
+  return provider.matchesFor(conn, c.entity, { ...records.asData(c.rec), deleted: false }, rest);
 }
 
 /** An item for a record no item on the board links yet, as the automation (it never triggers itself, but the

@@ -428,6 +428,17 @@ export interface IntegrationConnection {
   updated_at: string;
 }
 
+/** A person's account in a service, which they proved is theirs (migration 12; services/identities.ts). */
+export interface IntegrationIdentity {
+  id: string;
+  user_id: string;
+  provider: string;
+  /** The account's id in the service (GitHub's user id, as text). */
+  external_id: string;
+  login: string | null;
+  linked_at: string;
+}
+
 export interface ExternalRecord {
   id: number;
   connection_id: string;

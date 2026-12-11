@@ -75,6 +75,9 @@ const IntegrationImportIn = z.object({
   folder: z.string().max(1000).nullable().optional(),
   ids: z.array(z.string().min(1).max(200)).min(1).max(integrationImports.MAX_IDS).nullable().optional(),
   recursive: z.boolean().default(true),
+  /** The provider's own filters (`extra_filters` of the import in /meta): key → the chosen values, or one value. */
+  extra_filters: z.record(short, z.union([z.string().max(200), z.array(z.string().max(200)).max(integrationImports.MAX_FILTER_VALUES)]))
+    .refine((o) => Object.keys(o).length <= 20, { message: "Too many filters" }).nullable().optional(),
   board: ImportBoardIn.nullable().optional(),
   board_id: optUuid,
 }).refine((b) => (b.import ?? b.kind) !== undefined, { message: "Field required", path: ["import"] });
@@ -246,7 +249,7 @@ function integrationImport(ctx: Ctx, workspaceId: string, connectionId: string, 
   const choice = integrationImports.choose(provider, (b.import ?? b.kind)!, {
     statuses: b.statuses, since: b.since, active: b.active, fields: b.fields, groupBy: b.group_by, child: b.child,
     childFields: b.child_fields, related: b.related, addNew: b.add_new, keepGroups: b.keep_groups, nameField: b.name_field,
-    folder: b.folder, recursive: b.recursive, ids: b.ids,
+    folder: b.folder, recursive: b.recursive, ids: b.ids, extra: b.extra_filters,
   });
   let board: Board | null = null;
   if (b.board_id) {

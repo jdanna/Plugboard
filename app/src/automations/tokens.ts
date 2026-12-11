@@ -1,8 +1,9 @@
 /** Token resolution for automation templates (automations/tokens.py). */
 import { renderTemplate, splitOffset, templateTokens } from "../formula/template";
 import { DateTime, Day, FormulaError, isBlank, toText } from "../formula/values";
+import type { Ctx } from "../ctx";
 import type { Field, Row, User } from "../models";
-import type { DomainEvent } from "../services/events";
+import { type DomainEvent, RECORD_CHANGED, RECORD_NAMED } from "../services/events";
 import type { DataGraph } from "../services/graph";
 
 export const EXTRA_TOKENS: Record<string, string> = {
@@ -32,6 +33,24 @@ export const SUBITEM_TOKENS: Record<string, string> = {
   "$subitem.url": "Link to the subitem",
 };
 export const SUBITEM_COLUMN = /^\$subitem\[(.+)\]$/is;
+/** With a record event (F10): the record of a service that started the run (`record.changed`, `record.named`). A
+ *  record column accepts the id, so `create_subitem` and `set_field` can link the record. Empty in any other run. */
+export const RECORD_TOKENS: Record<string, string> = {
+  "$record.id": "The record's id (a record column takes it)",
+  "$record.name": "The record's name",
+  "$record.url": "Link to the record in its service",
+};
+/** The events that carry a record (`data.external_id`, `entity`, `connection_id`, `name`). */
+export const RECORD_EVENTS: readonly string[] = [RECORD_CHANGED, RECORD_NAMED];
+/** What `{$record.url}` reads: integrations/automations.ts fills it (this module does not import the integrations). */
+export const recordHooks: { url: (ctx: Ctx, data: Record<string, any>) => string | null } = { url: () => null };
+
+/** The record of a record event (F10), or null for any other event. */
+export function eventRecord(event: DomainEvent | null | undefined): Record<string, any> | null {
+  if (!event || !RECORD_EVENTS.includes(event.type)) return null;
+  const data = event.data ?? {};
+  return data.external_id === null || data.external_id === undefined || data.external_id === "" ? null : data;
+}
 /** `{@…}` mentions people: a People column's (`{@Owner}`), who triggered the run (`{@$user}`) or a member
  *  (`{@user:<id>}`, shown and typed by name: automations/columns). In a comment they're @mentions, which notify; in other
  *  text, @Names. */
@@ -133,9 +152,19 @@ export class TokenContext {
     return f;
   }
 
+  /** `{$record.id}`, `{$record.name}`, `{$record.url}`: the record that started the run; empty without one. */
+  private record(t: string): string {
+    const data = eventRecord(this.event);
+    if (!data) return "";
+    if (t === "$record.id") return String(data.external_id);
+    if (t === "$record.name") return String(data.name ?? "");
+    return recordHooks.url(this.g.ctx, data) ?? "";
+  }
+
   special(token: string): unknown {
     const t = token.toLowerCase();
     if (Object.hasOwn(this.outputs, t)) return this.outputs[t];
+    if (t in RECORD_TOKENS) return this.record(t);
     if (t.startsWith("$subitem")) {
       const f = this.subitemField(token);
       if (f) return this.g.formulaValue(this.subitem!, f);

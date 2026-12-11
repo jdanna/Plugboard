@@ -59,8 +59,10 @@ export interface ActionContext {
 /** What other modules add to steps without this one importing them (they import this module, not the reverse). */
 export const extensions: {
   /** integrations/automations `check_step`: steps and triggers on integration records need record columns on the board
-   *  and connections the saver may use. Called for every trigger and step when an automation is saved. */
-  checkStep: (ctx: Ctx, board: Board, step: Record<string, any>, settings: Setting[], actor: Actor, opts: { writes?: boolean }) => void;
+   *  and connections the saver may use. Called for every trigger and step when an automation is saved. `subitems`: a
+   *  subitem starts the automation (its trigger's `subitems`), so a remote step may name a record column of the
+   *  subitems board. */
+  checkStep: (ctx: Ctx, board: Board, step: Record<string, any>, settings: Setting[], actor: Actor, opts: { writes?: boolean; subitems?: boolean }) => void;
 } = {
   checkStep: () => {},
 };
@@ -130,6 +132,9 @@ export class SetField extends Action {
 }
 register(SetField);
 
+/** What a step that acts on the subitem says when the run has none. */
+export const NO_SUBITEM = "No subitem: it was deleted, or the item has none";
+
 export class SetSubitemField extends Action {
   static key = "set_subitem_field";
   static label = "Change a subitem column";
@@ -142,7 +147,7 @@ export class SetSubitemField extends Action {
 
   run(a: ActionContext) {
     const sub = a.subitem;
-    if (!sub) throw new Invalid("No subitem: it was deleted, or the item has none");
+    if (!sub) throw new Invalid(NO_SUBITEM);
     const f = a.graph.field(this.config.field_id);
     if (!f || f.board_id !== sub.board_id) throw new Invalid("Subitem column no longer exists");
     const value = a.tokens.render(this.config.value);

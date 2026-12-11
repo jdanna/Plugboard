@@ -66,7 +66,7 @@ To make someone else an owner, open their menu under *Settings → Organization 
 | `HTTP_PORT`, `HTTPS_PORT` | `8080`, `443` | Ports on this machine |
 | `MAIL_FROM` | `Plugboard <plugboard@example.com>` | The sender of every email |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_SECURITY` | , `587`, , , `starttls` | Email: invites, password reset links, notifications. Empty `SMTP_HOST`: no email (create accounts yourself). `SMTP_SECURITY`: `starttls`, `ssl` or `none` |
-| `GITHUB_*`, `GOOGLE_*` | | Sign-in with GitHub or Google for existing accounts; callback `$PUBLIC_URL/api/auth/callback/<provider>` |
+| `GITHUB_*`, `GOOGLE_*` | | Sign-in with GitHub or Google for existing accounts; callback `$PUBLIC_URL/api/auth/callback/<provider>`. Not the GitHub integration (see "GitHub") |
 | `QUICKBOOKS_*`, `DROPBOX_*`, `GDRIVE_*` | | OAuth apps for integrations; redirect `$PUBLIC_URL/integrations/callback`. Empty: each connection gives its own |
 | `GDRIVE_APP_ID`, `GDRIVE_API_KEY` | | Google's file picker for connections on `GDRIVE_CLIENT_ID`: the project number and a browser API key (see "Google Drive"). Empty: no picker |
 | `SECRETS_KEY` | generated | A spare key that can open sealed credentials. The server seals with its own secret, which is in the database. A restore does not need this key. |
@@ -129,6 +129,39 @@ Give these values to the server or to one connection:
 Without the project number and the API key, the connection works, but it has no file picker: it links only the files
 that Plugboard uploaded. A connection made by an earlier version keeps its access to all of Drive, and has no picker,
 until its next sign-in.
+
+### GitHub
+
+A GitHub connection uses a GitHub App that you own. The `GITHUB_*` variables in `.env` are for sign-in with GitHub
+only: the integration does not use them. Each GitHub connection holds the keys of its app (Settings → Integrations).
+The app writes comments and changes as `<app name>[bot]`.
+
+Make the app in one of two ways:
+
+- **Create the GitHub App for me** (in the connect dialog): Plugboard sends GitHub a manifest with the name, the
+  permissions, the events, the webhook URL and the callback URL. You confirm on GitHub, and Plugboard stores the keys.
+  Then you install the app on the repositories. This needs `PUBLIC_URL` (the callback is
+  `$PUBLIC_URL/integrations/callback`). The manifest asks for every permission that Plugboard uses, also
+  **Actions** and **Contents** for workflow runs and releases. It never asks for Workflows.
+- **By hand**: follow the steps in the connect dialog. Set the callback URL to `$PUBLIC_URL/integrations/callback`
+  and turn on **Request user authorization (OAuth) during installation**. Do not give the **Workflows** permission.
+  Then enter the app ID, the app's name from its address (`github.com/apps/<name>`), the client ID, a client secret,
+  the private key (the whole `.pem` file) and the webhook secret.
+
+An owner of the GitHub account (or an admin of the organization) must install the app. Plugboard refuses an
+installation that the person who connects does not own.
+
+Changes reach Plugboard in two ways:
+
+- **Webhooks**: GitHub sends each change to the connection's webhook URL (`$PUBLIC_URL/api/integrations/hooks/…`, on
+  the connection's settings page). GitHub must reach `PUBLIC_URL` from the internet, and the app needs its webhook
+  secret. A server with webhooks still checks GitHub at least every 30 minutes.
+- **Without webhooks** (a server on a private network): Plugboard checks GitHub every few minutes (5 by default). It
+  reads only the repositories that a board links or that an automation adds items from.
+
+People link their GitHub account in Settings → My account → **Link GitHub**. A step then assigns them or asks them for
+a review. The link uses the app of a GitHub connection in one of the person's workspaces. A person who signs in with
+GitHub is linked already.
 
 ## HTTPS
 

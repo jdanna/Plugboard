@@ -22,23 +22,23 @@
  *  transaction, and the step writes in one synchronous stretch (`a.ctx.db.tx`) after the service answered.
  *  `registerSteps(provider)` registers a provider's generic steps; integrations/index.ts calls it per provider, then the
  *  provider's own (`<provider>/actions.ts`). */
-import { Action, type ActionClass, type ActionContext, ACTIONS, type Setting, StopAutomation, extensions, register as registerAction } from "../automations/actions";
-import { TokenContext } from "../automations/tokens";
+import { Action, type ActionClass, type ActionContext, ACTIONS, NO_SUBITEM, type Setting, StopAutomation, extensions, register as registerAction } from "../automations/actions";
+import { TokenContext, eventRecord, recordHooks } from "../automations/tokens";
 import { TRIGGERS, Trigger, type TriggerClass, register as registerTrigger } from "../automations/triggers";
 import type { Ctx } from "../ctx";
 import { fieldType } from "../fields/base";
-import type { Automation, Board, Field, Group, IntegrationConnection } from "../models";
+import type { Automation, Board, Field, Group, IntegrationConnection, Row } from "../models";
 import type { Actor } from "../services/actor";
-import { BoardService } from "../services/boards";
+import { BoardService, subitemsBoardOf } from "../services/boards";
 import { Invalid } from "../services/errors";
-import { type DomainEvent, RECORD_CHANGED } from "../services/events";
+import { type DomainEvent, RECORD_CHANGED, RECORD_NAMED } from "../services/events";
 import { boardFields } from "../services/fields";
 import { DataGraph } from "../services/graph";
 import { GROUP_COLORS } from "../services/monday/mapping";
 import { RowService } from "../services/rows";
-import { type EntitySpec, IntegrationError, NAME_KINDS, type Provider, type RecordData } from "./base";
+import { type EntitySpec, IntegrationError, NAME_KINDS, Provider, type RecordData } from "./base";
 import * as connections from "./connections";
-import { OTHER, groupName, itemName } from "./imports";
+import { MAX_FILTER_VALUES, OTHER, groupName, itemName } from "./imports";
 import * as records from "./records";
 import { PROVIDERS, getProvider } from "./registry";
 import * as sync from "./sync";
@@ -64,6 +64,21 @@ export class RecordTrigger extends Trigger {
   }
 }
 
+/** A record that a subitem links changed (`<provider>.subitem_record_changed`). The subitems board's `record.changed`
+ *  reaches the item's automations because `subitems` is set (engine.ts `matchingAutomations`). The run's row is the
+ *  item, and `a.subitem` is the subitem whose record changed. There is no "added" variant: the sync makes no subitems. */
+export class SubitemRecordTrigger extends RecordTrigger {
+  static key = "subitem_record_changed";
+  static label = "When a subitem's linked record changes";
+  static description = "A record a subitem links in the column changes: an invoice is paid, an estimate accepted, a name edited… " +
+    "Steps act on the item. {$subitem[Column]} tokens and the record steps can reach the subitem.";
+  static subitems = true;
+  static settings: Setting[] = [
+    { key: "field_id", type: "subitem_record_column", label: "Subitem record column", required: true },
+    { key: "event", type: "record_event", label: "When it's", record_key: "field_id", exclude: ["created"] },
+  ];
+}
+
 /** A record of the column's kind was created in the service: the sync adds an item linking it (one per board, unless an
  *  item links it already), then this runs on it (`<provider>.record_created`). Adding the item is enough, so it needs no
  *  steps (`acts`): an import's "add new ones" automation has none unless it also keeps groups. */
@@ -82,6 +97,16 @@ export class RecordCreatedTrigger extends Trigger {
     const folder = config.folder;
     if (folder !== null && folder !== undefined && (typeof folder !== "string" || folder.length > 1000)) {
       throw new Invalid("Trigger: the folder is a path of at most 1,000 characters");
+    }
+    // `filters` and `statuses` mean something only for a provider that keeps them (`triggerKeeps`). For any other
+    // provider the keys are left as they are, unchecked, as before the GitHub work: a saved trigger still saves.
+    const keeps = triggerKeeps(this.key);
+    if (keeps.filters && config.filters !== null && config.filters !== undefined) checkFilters(this.key, config.filters);
+    if (keeps.statuses && config.statuses !== null && config.statuses !== undefined) {
+      const st = config.statuses;
+      if (!Array.isArray(st) || st.length > MAX_FILTER_VALUES || st.some((v) => typeof v !== "string" || !v.trim() || v.length > MAX_FILTER_TEXT)) {
+        throw new Invalid(`Trigger: the statuses are a list of up to ${MAX_FILTER_VALUES} status names`);
+      }
     }
     return config;
   }
@@ -104,10 +129,66 @@ export const FOLDER_SETTINGS: Setting[] = [
   { key: "recursive", type: "toggle", label: "And in its subfolders", default: true },
 ];
 
-/** What a record-created trigger asks of new records (`Provider.matches`): its folder, when it names one. */
+/** What a record-created trigger of this type (`<provider>.record_created`) keeps besides its folder: `statuses` when
+ *  an import of the provider keeps its statuses (`ImportSpec.newStatuses`), `filters` when the provider has its own
+ *  import filters (`ImportSpec.extraFilters`). Every other provider reads neither key, as before: a stray key in a saved
+ *  trigger changes nothing. */
+export function triggerKeeps(type: string): { statuses: boolean; filters: boolean } {
+  const provider = PROVIDERS.get(type.split(".")[0]);
+  if (!provider) return { statuses: false, filters: false };
+  return { statuses: provider.imports.some((i) => i.newStatuses === true), filters: providerFilters(provider).length > 0 };
+}
+
+/** The longest value of a provider filter in a record-created trigger (as imports.ts allows). */
+const MAX_FILTER_TEXT = 200;
+
+/** A record-created trigger of a provider with its own import filters (`ImportSpec.extraFilters`): only new records
+ *  that match them add items (an import with those filters sets them, so records outside them stay out). Empty: any. */
+export function filterSettings(provider: Provider): Setting[] {
+  const filters = providerFilters(provider);
+  return filters.length ? [{ key: "filters", type: "record_filters", label: "Only records that match", filters }] : [];
+}
+
+/** The provider's own import filters, each once (by key). */
+function providerFilters(provider: Provider): { key: string; label: string; choices: string; multiple: boolean }[] {
+  const out = new Map<string, { key: string; label: string; choices: string; multiple: boolean }>();
+  for (const spec of provider.imports) {
+    for (const f of spec.extraFilters ?? []) if (!out.has(f.key)) out.set(f.key, { key: f.key, label: f.label, choices: f.choices, multiple: f.multiple });
+  }
+  return [...out.values()];
+}
+
+/** A record-created trigger's `filters`: the provider's filter keys, each with a text or a list of texts. */
+function checkFilters(triggerKey: string, filters: unknown): void {
+  const provider = PROVIDERS.get(triggerKey.split(".")[0]);
+  if (!filters || typeof filters !== "object" || Array.isArray(filters)) throw new Invalid("Trigger: the filters must map each filter to its values");
+  const known = new Map(provider ? providerFilters(provider).map((f) => [f.key, f]) : []);
+  for (const [key, value] of Object.entries(filters)) {
+    const f = known.get(key);
+    if (!f) throw new Invalid(`Trigger: ${provider?.label ?? "the service"} has no filter '${key}'`);
+    const list = Array.isArray(value) ? value : [value];
+    if (!list.length || list.length > MAX_FILTER_VALUES || list.some((v) => typeof v !== "string" || !v.trim() || v.length > MAX_FILTER_TEXT)) {
+      throw new Invalid(`Trigger: '${f.label}' takes up to ${MAX_FILTER_VALUES} values, each a text of up to ${MAX_FILTER_TEXT} characters`);
+    }
+    if (!f.multiple && list.length > 1) throw new Invalid(`Trigger: '${f.label}' takes one value`);
+  }
+}
+
+/** What a record-created trigger asks of new records (`Provider.matches`): its folder, when it names one, and the
+ *  provider's own filters (`filters`, from an import with them). */
 export function whereOf(trigger: Record<string, any>): Record<string, any> {
   const folder = String(trigger.folder ?? "").trim();
-  return folder ? { folder, recursive: trigger.recursive !== false } : {};
+  const out: Record<string, any> = folder ? { folder, recursive: trigger.recursive !== false } : {};
+  const keeps = triggerKeeps(String(trigger.type ?? ""));
+  // The statuses of an import that keeps them (`ImportSpec.newStatuses`). A trigger without them is as before.
+  if (keeps.statuses && Array.isArray(trigger.statuses) && trigger.statuses.length) out.statuses = trigger.statuses.map(String);
+  const filters = keeps.filters ? trigger.filters : null;
+  if (filters && typeof filters === "object" && !Array.isArray(filters)) {
+    for (const [key, value] of Object.entries(filters as Record<string, unknown>)) {
+      if (!(key in out) && value !== null && value !== undefined && !(Array.isArray(value) && !value.length)) out[key] = value;
+    }
+  }
+  return out;
 }
 
 /** An action on a connected service. `recordColumn(a)` resolves a record column setting on the row's board with its
@@ -118,6 +199,9 @@ export function whereOf(trigger: Record<string, any>): Record<string, any> {
 export class RemoteAction extends Action {
   static writes = true;
   static network = true;
+  /** In an automation that a subitem starts, a record column setting may name a column of the subitems board: the step
+   *  then acts on the subitem's record (`target`). Off for steps that set up the item itself (`RecordItem`). Not in /meta. */
+  static subitemRecords = true;
 
   static describe(): Record<string, unknown> {
     const out = super.describe();
@@ -125,9 +209,24 @@ export class RemoteAction extends Action {
     return out;
   }
 
+  /** The row whose cell `f` the step reads and writes. A column of the item's board resolves to the item first, as
+   *  before F12. Else, in an automation that a subitem starts, a column of the subitems board resolves to the subitem
+   *  (StopAutomation when the run has none). Any other column no longer exists for the step. */
+  target(a: ActionContext, f: Field): Row {
+    if (f.board_id === a.row.board_id) return a.row;
+    if ((this.constructor as typeof RemoteAction).subitemRecords && startedBySubitem(a.automation)
+      && isSubitemsBoardOf(a.ctx, f.board_id, a.row.board_id)) {
+      if (!a.subitem) throw new StopAutomation(NO_SUBITEM);
+      return a.subitem;
+    }
+    throw new Invalid("The record column no longer exists");
+  }
+
   recordColumn(a: ActionContext, key = "field_id"): [Field, IntegrationConnection, Provider, EntitySpec] {
-    const f = a.graph.field(this.config[key]);
-    if (!f || f.board_id !== a.row.board_id || !fieldType(f).cls.linksRecords) throw new Invalid("The record column no longer exists");
+    // A subitems board's column is not in the run's graph when the subitem is gone: read it from the database then.
+    const f = a.graph.field(this.config[key]) ?? (startedBySubitem(a.automation) ? fieldById(a.ctx, this.config[key]) : null);
+    if (!f || !fieldType(f).cls.linksRecords) throw new Invalid("The record column no longer exists");
+    this.target(a, f);
     const cfg = f.config ?? {};
     const conn = connections.getConnection(a.ctx, cfg.connection_id);
     if (!conn) throw new Invalid(`“${f.name}”: its connection was removed`);
@@ -154,8 +253,9 @@ export class RemoteAction extends Action {
   }
 
   linkedId(a: ActionContext, f: Field): string {
-    const v = (a.row.data ?? {})[f.id];
-    if (!v) throw new StopAutomation(`“${f.name}” is empty on this item`);
+    const row = this.target(a, f);
+    const v = (row.data ?? {})[f.id];
+    if (!v) throw new StopAutomation(`“${f.name}” is empty on this ${row === a.row ? "item" : "subitem"}`);
     return String(v);
   }
 
@@ -165,7 +265,7 @@ export class RemoteAction extends Action {
   }
 
   link(a: ActionContext, f: Field, rec: RecordData): void {
-    new RowService(a.ctx, a.actor).update(a.row, { [f.id]: rec.id });
+    new RowService(a.ctx, a.actor).update(this.target(a, f), { [f.id]: rec.id });
   }
 
   values(a: ActionContext, spec: EntitySpec, creating: boolean): Record<string, any> {
@@ -204,6 +304,20 @@ export class RemoteAction extends Action {
   }
 }
 
+/** Whether a subitem starts the automation (its trigger fires on subitems). */
+export function startedBySubitem(automation: Pick<Automation, "trigger"> | null | undefined): boolean {
+  return Boolean(TRIGGERS.get(String((automation?.trigger ?? {}).type ?? ""))?.subitems);
+}
+
+/** Whether `boardId` is the subitems board of `parentId`. */
+function isSubitemsBoardOf(ctx: Ctx, boardId: string, parentId: string): boolean {
+  return ctx.db.value<string | null>("SELECT parent_board_id FROM board WHERE id = ? AND kind = 'subitems'", boardId) === parentId;
+}
+
+function fieldById(ctx: Ctx, id: unknown): Field | null {
+  return id ? ctx.db.get<Field>("field", String(id).toLowerCase()) ?? null : null;
+}
+
 function recordColumnSetting(extra: Setting = {}): Setting {
   return { key: "field_id", type: "record_column", label: "Record column", required: true, ...extra };
 }
@@ -213,7 +327,8 @@ export const REPLACE: Setting = { key: "replace", type: "toggle", label: "Replac
 
 /** Before creating a record to link in `f`: skip when the item links one and the step doesn't replace it. */
 export function checkLinked(action: Action, a: ActionContext, f: Field): void {
-  if ((a.row.data ?? {})[f.id] && !(action.config[REPLACE.key] ?? REPLACE.default)) throw new StopAutomation(`“${f.name}” is linked already`);
+  const row = action instanceof RemoteAction ? action.target(a, f) : a.row;
+  if ((row.data ?? {})[f.id] && !(action.config[REPLACE.key] ?? REPLACE.default)) throw new StopAutomation(`“${f.name}” is linked already`);
 }
 
 export class CreateRecord extends RemoteAction {
@@ -234,7 +349,7 @@ export class CreateRecord extends RemoteAction {
     const values = this.values(a, spec, true);
     const lines = this.lines(a, spec);
     const options: Record<string, any> = Object.fromEntries(provider.createSettings.map((s) => [s.key, Boolean(this.config[s.key] ?? s.default ?? false)]));
-    options.item_id = a.row.id;
+    options.item_id = this.target(a, f).id; // the item, or the subitem whose record it is (F12)
     const rec = await provider.create(await connections.api(a.ctx, conn), spec.key, values, lines, options);
     a.ctx.db.tx(() => {
       this.remember(a, conn, spec.key, rec);
@@ -256,9 +371,10 @@ export class UpdateRecord extends RemoteAction {
   async run(a: ActionContext): Promise<Record<string, unknown>> {
     const [f, conn, provider, spec] = this.recordColumn(a);
     const externalId = this.linkedId(a, f);
-    const rec = await provider.update(await connections.api(a.ctx, conn), spec.key, externalId, this.values(a, spec, false));
+    const values = this.values(a, spec, false);
+    const rec = await provider.update(await connections.api(a.ctx, conn), spec.key, externalId, values);
     a.ctx.db.tx(() => this.remember(a, conn, spec.key, rec));
-    return { updated: rec.display };
+    return { updated: rec.display, ...provider.notApplied(spec.key, values, rec) };
   }
 }
 
@@ -273,6 +389,7 @@ export class RecordItem extends RemoteAction {
     "related records it links. Under a branch, the item is added only down the path that holds this step. On an item that's there " +
     "already, it sets them again.";
   static writes = false;
+  static subitemRecords = false; // it sets up the item: its column is always on the item's board
   static settings: Setting[] = [
     recordColumnSetting(),
     { key: "name_field", type: "remote_field", label: "Name the item by", record_key: "field_id", kinds: [...NAME_KINDS], empty: "The name the service shows" },
@@ -407,15 +524,179 @@ export function itemFor(ctx: Ctx, actor: Actor, board: Board, conn: IntegrationC
   return [values, found.id];
 }
 
+// ── F7: a record that names items (`Provider.mentions`) ──
+
+/** Whether the provider's records can name items: it overrides `Provider.mentions`. */
+export function hasMentions(provider: Provider): boolean {
+  return provider.mentions !== Provider.prototype.mentions;
+}
+
+/** The kinds of record that can name items: `mentions` gives a result (not null) for them, also with empty fields. */
+export function namingEntities(provider: Provider): string[] {
+  if (!hasMentions(provider)) return [];
+  return Object.keys(provider.entities).filter((e) => provider.mentions(e, {}) !== null);
+}
+
+/** "a pull request", "an issue". */
+const withArticle = (noun: string): string => `${/^[aeiou]/i.test(noun) ? "an" : "a"} ${noun}`;
+
+/** A record names the item (`<provider>.record_named`): its key (`WEB-120`) or its address is in the record. The sync
+ *  sends `record.named` on each item that a changed record names, on a board with this trigger for the connection
+ *  (sync.ts `dispatch`). The run's row is the named item. "When": the first time the record names it (`first`), one
+ *  of the record's events, or any change. `closes`: only when the record closes the item ("fixes WEB-120"). */
+export class RecordNamedTrigger extends Trigger {
+  static key = "record_named";
+  static label = "When a record names the item";
+  static description = "A {record} names the item: its key or its address is in the {record}. The steps run on the item. " +
+    "{$record.id}, {$record.name} and {$record.url} give the {record}.";
+  static events = [RECORD_NAMED];
+  static settings: Setting[] = [
+    { key: "connection_id", type: "integration", label: "Connection", required: true },
+    { key: "when", type: "select", label: "When", options: ["first", "any"], labels: { first: "It names the item for the first time", any: "It changes in any way" } },
+    { key: "closes", type: "toggle", label: "Only if it closes the item", default: false },
+  ];
+
+  static validate(config: Record<string, any>): Record<string, any> {
+    config = super.validate(config);
+    const when = this.settings.find((s) => s.key === "when")?.options as string[] | undefined;
+    if (config.when !== null && config.when !== undefined && config.when !== "" && !(when ?? []).includes(config.when)) {
+      throw new Invalid("Trigger: 'When': choose one of its choices");
+    }
+    if (config.closes !== null && config.closes !== undefined && typeof config.closes !== "boolean") {
+      throw new Invalid("Trigger: 'Only if it closes the item' must be on or off");
+    }
+    return config;
+  }
+
+  matches(event: DomainEvent, boardId: string): boolean {
+    if (!super.matches(event, boardId) || event.data.connection_id !== String(this.config.connection_id ?? "")) return false;
+    if (this.config.closes && !event.data.closes) return false;
+    const want = this.config.when || "first";
+    if (want === "any") return true;
+    if (want === "first") return Boolean(event.data.first);
+    return ((event.data.events as string[] | undefined) ?? []).includes(want);
+  }
+}
+
+/** What a step that needs the record of the run says without one. */
+export const NO_RECORD = "No record: this step runs only when a record of the service starts the automation";
+
+/** The record that started the run (`record.named`, `record.changed`) and the record column `f`'s connection, when `f`
+ *  links records of that kind through the same connection. StopAutomation without a record, or for another kind. */
+function runRecord(a: ActionContext, f: Field): [Record<string, any>, IntegrationConnection] {
+  const data = eventRecord(a.event);
+  if (!data) throw new StopAutomation(NO_RECORD);
+  const cfg = f.config ?? {};
+  if (cfg.connection_id !== data.connection_id || cfg.entity !== data.entity) {
+    throw new StopAutomation(`“${f.name}” links other records than the one that started the run`);
+  }
+  const conn = connections.getConnection(a.ctx, cfg.connection_id);
+  if (!conn) throw new Invalid(`“${f.name}”: its connection was removed`);
+  connections.requirePlan(a.ctx, conn.provider); // a paused connection runs no step
+  return [data, conn];
+}
+
+/** The record's name: the cached one, else the event's. */
+function recordName(a: ActionContext, conn: IntegrationConnection, data: Record<string, any>): string {
+  const id = String(data.external_id);
+  const rec = records.getMany(a.ctx, conn.id, String(data.entity), [id]).get(id);
+  return rec?.display || String(data.name ?? "") || `#${id}`;
+}
+
+/** `<provider>.named_subitem`: a subitem that links the record that started the run, in a record column of the
+ *  subitems board, named as the service names the record. Nothing happens when a live subitem of the item links the
+ *  record already: a second `first` (after the cache lost the record) adds no second subitem. Changes nothing in the
+ *  service. */
+export class NamedSubitem extends Action {
+  static key = "named_subitem";
+  static label = "Add the record as a subitem";
+  static description = "Adds a subitem that links the {record} that started the run, named as the {record}. When a subitem of the item " +
+    "links it already, nothing happens. Only in an automation that a {record} starts.";
+  static settings: Setting[] = [{ key: "field_id", type: "subitem_record_column", label: "Subitem record column", required: true }];
+
+  run(a: ActionContext): Record<string, unknown> {
+    const f = fieldById(a.ctx, this.config.field_id);
+    if (!f || !fieldType(f).cls.linksRecords || !isSubitemsBoardOf(a.ctx, f.board_id, a.row.board_id)) {
+      throw new Invalid("The subitem record column no longer exists");
+    }
+    const [data, conn] = runRecord(a, f);
+    const id = String(data.external_id);
+    const name = recordName(a, conn, data);
+    const have = a.ctx.db.value<string>(`SELECT id FROM "row" WHERE parent_row_id = ? AND board_id = ? AND deleted_at IS NULL
+      AND json_extract(data, ?) = ? ORDER BY position, number LIMIT 1`, a.row.id, f.board_id, `$."${f.id}"`, id);
+    if (have) return { subitem: have, skipped: `A subitem links “${name}” already` };
+    const sub = a.ctx.db.get<Board>("board", f.board_id);
+    if (!sub || sub.deleted_at) throw new Invalid("The subitem record column no longer exists");
+    const values: Record<string, unknown> = { [f.id]: id };
+    const primary = boardFields(a.ctx, sub.id).find((x) => x.is_primary);
+    if (primary && primary.id !== f.id && !fieldType(primary).computed) values[primary.id] = name;
+    const created = new RowService(a.ctx, a.actor).create(sub, values, { parentRowId: a.row.id });
+    return { created_row_id: created.id, record: name };
+  }
+}
+
+/** `<provider>.named_link`: the record that started the run, linked in a record column of the item (the latest one
+ *  wins). For one record per item and no subitems. Changes nothing in the service. */
+export class NamedLink extends Action {
+  static key = "named_link";
+  static label = "Link the record in a column";
+  static description = "Links the {record} that started the run in a record column of the item. A {record} linked there before gives way. " +
+    "Only in an automation that a {record} starts.";
+  static settings: Setting[] = [recordColumnSetting()];
+
+  run(a: ActionContext): Record<string, unknown> {
+    const f = a.graph.field(this.config.field_id);
+    if (!f || !fieldType(f).cls.linksRecords || f.board_id !== a.row.board_id) throw new Invalid("The record column no longer exists");
+    const [data, conn] = runRecord(a, f);
+    const id = String(data.external_id);
+    const name = recordName(a, conn, data);
+    if ((a.row.data ?? {})[f.id] === id) return { linked: name, changed: false };
+    new RowService(a.ctx, a.actor).update(a.row, { [f.id]: id });
+    return { linked: name };
+  }
+}
+
+/** `{$record.url}`: where the record of a record event opens in its service. */
+recordHooks.url = (ctx, data) => {
+  const conn = connections.getConnection(ctx, data.connection_id);
+  const provider = conn ? PROVIDERS.get(conn.provider) : undefined;
+  if (!conn || !provider) return null;
+  const id = String(data.external_id);
+  const rec = records.getMany(ctx, conn.id, String(data.entity), [id]).get(id);
+  return provider.webUrl(conn, String(data.entity), id, rec?.fields ?? null);
+};
+
+/** The columns of the board's subitems board, by id (empty when it has none). */
+function subitemColumns(ctx: Ctx, board: Board): Map<string, Field> {
+  const sub = subitemsBoardOf(ctx, board.id);
+  return new Map(sub ? boardFields(ctx, sub.id).map((f) => [f.id, f]) : []);
+}
+
+/** Whether a step may name a record column of the subitems board: a remote step that acts on a subitem's record, in an
+ *  automation that a subitem starts (F12). */
+function takesSubitemRecords(step: Record<string, any>, opts: { subitems?: boolean }): boolean {
+  const kind = ACTIONS.get(String(step.type ?? ""));
+  return Boolean(opts.subitems && kind && kind.prototype instanceof RemoteAction && (kind as unknown as typeof RemoteAction).subitemRecords);
+}
+
 /** A step's record columns must be on this board and its connections usable by whoever saves it (they act as it later),
- *  and not read-only when the step `writes`. */
-export function checkStep(ctx: Ctx, board: Board, step: Record<string, any>, settings: Setting[], actor: Actor, opts: { writes?: boolean } = {}): void {
+ *  and not read-only when the step `writes`. A trigger's `subitem_record_column` names a record column of the subitems
+ *  board. With `opts.subitems` (a subitem starts the automation), a remote step's record column may be on the subitems
+ *  board too (`RemoteAction.target`); without it, the result is the same as before F12. */
+export function checkStep(ctx: Ctx, board: Board, step: Record<string, any>, settings: Setting[], actor: Actor,
+  opts: { writes?: boolean; subitems?: boolean } = {}): void {
   const cols = new Map(boardFields(ctx, board.id).map((f) => [f.id, f]));
+  let subCols: Map<string, Field> | null = null;
+  const subitemCols = () => (subCols ??= subitemColumns(ctx, board));
+  const onSubitems = takesSubitemRecords(step, opts);
   for (const s of settings) {
     const value = step[s.key];
-    if (s.type === "record_column" && value) {
-      const f = cols.get(String(value));
-      if (!f || !fieldType(f).cls.linksRecords) throw new Invalid(`'${s.label}': choose an integration record column on this board`);
+    if ((s.type === "record_column" || s.type === "subitem_record_column") && value) {
+      const own = s.type === "record_column";
+      const f = own ? cols.get(String(value)) ?? (onSubitems ? subitemCols().get(String(value)) : undefined) : subitemCols().get(String(value));
+      if (!f || !fieldType(f).cls.linksRecords) {
+        throw new Invalid(`'${s.label}': choose an integration record column on ${own ? "this board" : "the subitems board"}`);
+      }
       const cfg = f.config ?? {};
       let conn: IntegrationConnection;
       try {
@@ -431,7 +712,8 @@ export function checkStep(ctx: Ctx, board: Board, step: Record<string, any>, set
       if (opts.writes) connections.checkWritable(conn, s.label, spec ? spec.key : null);
       if (!fits) throw new Invalid(`'${s.label}': “${f.name}” can't be used for this step`);
     } else if ((s.type === "remote_field" || s.type === "record_links") && value) {
-      const col = cols.get(String(step[s.record_key || "field_id"] ?? ""));
+      const named = String(step[s.record_key || "field_id"] ?? "");
+      const col = cols.get(named) ?? (onSubitems ? subitemCols().get(named) : undefined);
       const cfg = col?.config ?? {};
       const provider = PROVIDERS.get(String(cfg.provider ?? ""));
       const spec = provider?.entities[String(cfg.entity)];
@@ -478,7 +760,7 @@ function forProvider<T extends ActionClass | TriggerClass>(base: T, provider: Pr
   const clash = extra.map((s) => s.key).filter((k) => base.settings.some((s) => s.key === k));
   if (clash.length) throw new Error(`${provider.key}: step settings can't be named ${clash.sort().join(", ")}`);
   const narrow = needs ? { needs, entities: Object.entries(provider.entities).filter(([, e]) => e[needs]).map(([k]) => k) } : {};
-  const settings = [...base.settings.map((s) => (s.type === "record_column" ? { ...s, provider: provider.key, ...narrow } : s)), ...extra];
+  const settings = [...base.settings.map((s) => (s.type === "record_column" || s.type === "subitem_record_column" ? { ...s, provider: provider.key, ...narrow } : s)), ...extra];
   const cls = class extends (base as any) {} as unknown as T;
   Object.defineProperty(cls, "name", { value: `${base.name}_${provider.key}` });
   cls.key = `${provider.key}.${base.key}`;
@@ -493,9 +775,38 @@ function forProvider<T extends ActionClass | TriggerClass>(base: T, provider: Pr
 export function registerSteps(provider: Provider): void {
   if (!Object.keys(provider.entities).length) return;
   const files = Object.values(provider.entities).some((e) => e.files);
-  registerTrigger(forProvider(RecordCreatedTrigger as TriggerClass, provider, null, "add an item for each new record", files ? FOLDER_SETTINGS : []));
+  registerTrigger(forProvider(RecordCreatedTrigger as TriggerClass, provider, null, "add an item for each new record",
+    [...(files ? FOLDER_SETTINGS : []), ...filterSettings(provider)]));
   registerTrigger(forProvider(RecordTrigger as TriggerClass, provider, null, "when a linked record changes"));
+  registerTrigger(forProvider(SubitemRecordTrigger as TriggerClass, provider, null, "when a subitem's linked record changes"));
   registerAction(forProvider(CreateRecord as ActionClass, provider, "creatable", "create a record", provider.createSettings));
   registerAction(forProvider(UpdateRecord as ActionClass, provider, "updatable", "update the linked record"));
   registerAction(forProvider(RecordItem as ActionClass, provider, null, "set up the new record's item"));
+  const naming = namingEntities(provider);
+  if (naming.length) registerNaming(provider, naming);
+}
+
+/** F7, for a provider whose records name items: the trigger "when a <record> names the item" and the steps "add the
+ *  <record> as a subitem" and "link the <record> in a column". Their record columns take only the kinds that name items. */
+function registerNaming(provider: Provider, naming: string[]): void {
+  const noun = provider.mentionLabel;
+  const events = new Map<string, string>();
+  for (const e of naming) {
+    for (const [k, label] of Object.entries(provider.entities[e].allEvents())) if (!["created", "updated", "deleted"].includes(k) && !events.has(k)) events.set(k, label);
+  }
+  const words = (cls: { description: string }) => cls.description.replaceAll("{record}", noun);
+  const trigger = forProvider(RecordNamedTrigger as TriggerClass, provider, null, `when ${withArticle(noun)} names the item`);
+  trigger.settings = trigger.settings.map((s) => {
+    if (s.type === "integration") return { ...s, provider: provider.key };
+    if (s.key === "when") return { ...s, options: [...s.options, ...events.keys()], labels: { ...s.labels, ...Object.fromEntries(events) } };
+    return s;
+  });
+  trigger.description = [words(trigger), provider.mentionNote].filter(Boolean).join(" ");
+  registerTrigger(trigger);
+  for (const [base, label] of [[NamedSubitem, `add the ${noun} as a subitem`], [NamedLink, `link the ${noun} in a column`]] as const) {
+    const cls = forProvider(base as unknown as ActionClass, provider, null, label);
+    cls.settings = cls.settings.map((s) => (s.type === "record_column" || s.type === "subitem_record_column" ? { ...s, entities: naming } : s));
+    cls.description = words(cls);
+    registerAction(cls);
+  }
 }

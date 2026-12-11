@@ -37,6 +37,10 @@ export function TokenReference() {
             description="With “When a subitem is added” or “When a subitem column changes”, steps act on the item, and $subitem is the subitem: {$subitem[Column]} reads its columns (days add as on any date: {$subitem[Due]+2}), and the $subitem specials below name it. “Change a subitem column” sets one of its columns.">
             <div className="token-grid"><Chip text="{$subitem[Owner]}" /><Chip text="{$subitem[Due]+2}" /><Chip text="{$subitem.title}" /></div>
           </SettingsCard>
+          <SettingsCard title="The record that starts it"
+            description="When a record of a connected service starts the automation (a linked record changes, an item is added for a new record, a record names the item), {$record.id}, {$record.name} and {$record.url} give that record. A record column takes the id: “Create a subitem” and “Change a column” can link the record with it. In other automations they're empty.">
+            <div className="token-grid"><Chip text="{$record.id}" /><Chip text="{$record.name}" /><Chip text="{$record.url}" /></div>
+          </SettingsCard>
           <SettingsCard title="Mentions"
             description="In “Post a comment”, {@…} @mentions people, who are notified as when someone mentions them (if they can see the item): a People column's people, who triggered the automation, or a member by name. In other text it writes their names.">
             <div className="token-grid"><Chip text="{@Owner}" /><Chip text="{@$user}" /><Chip text="{@Alex Kim}" /></div>

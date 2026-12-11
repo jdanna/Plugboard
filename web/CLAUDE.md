@@ -159,7 +159,7 @@ logic that has to agree with the backend or that a screenshot can't show.
   `["notebooks", wsId]`, `["notebook", notebookId]`, `["notebook-refs", notebookId]` (seeded by the notebook's fetch), `["panes", wsId]`, `["pane", paneId]`,
   `["row", rowId]`, `["subitems", rowId]`, `["activity", rowId]`, `["comments", rowId]`, `["folders", wsId]`,
   `["dashboard", wsId]`, `["members", wsId]`, `["connections", wsId]` (integrations), `["record-options", fieldId, q]` (a record
-  column's picker), `["remote-choices", connectionId, kind]` (a step's list from a service, automations/RemoteChoice.tsx: Slack's channels), `["automations", boardId]` (refetched on any schema event: their text comes with columns' current names),
+  column's picker), `["remote-choices", connectionId, kind]` (a step's list from a service, automations/RemoteChoice.tsx: Slack's channels; a list that depends on other settings of the step, named by the setting's `context`, adds them: `["remote-choices", connectionId, kind, {repo}]`; an import's provider filter, integrations/ImportChoiceFilter.tsx, shares the key without a context and adds the query string with one: `["remote-choices", connectionId, kind, "<query>"]`), `["identities"]` (the person's linked service accounts, settings/account/LinkedAccounts.tsx; IntegrationCallback invalidates it after "Link GitHub"), `["automations", boardId]` (refetched on any schema event: their text comes with columns' current names),
   `["trash", wsId, q]` (infinite; refetched on events with
   the registry's `trash` flag), `["inbox"]` (the bell, layout/InboxBell.tsx; infinite; refetched on the `inbox` flag), `["notifications"]`
   (notification settings). Realtime invalidation in
@@ -261,7 +261,11 @@ logic that has to agree with the backend or that a screenshot can't show.
   specs, so a new provider needs no frontend change. Settings marked `writes` skip read-only connections, and the editor offers a
   service's triggers and steps only while a usable, signed-in (`connected`) connection could serve them, a writable one for
   steps that write (`lib/integrations.ts` `stepAvailable`, `writableConnection`): one that isn't read-only and whose credentials
-  may change the step's kind of record (`Connection.writable`; null: anything). `/integrations/callback` (pages/IntegrationCallback.tsx) finishes OAuth.
+  may change the step's kind of record (`Connection.writable`; null: anything). `/integrations/callback` (pages/IntegrationCallback.tsx) finishes OAuth,
+  a GitHub installation, "Create the GitHub App for me" (the manifest's code) and "Link GitHub"; `callbackRequest`
+  (pages/integrationCallback.ts) tells them apart.
+  Item keys (`WEB-120`) and branch names come from `lib/itemKeys.ts`, with the board's `item_keys` prefixes; it and
+  `app/src/integrations/github/keys.ts` pass `shared-cases/github-branch-names.json`: change both together.
 - Comment bodies, notebooks and long text hold mentions as `{{user:<id>}}` (`lib/mentions.ts` ↔ `app/src/services/mentions.ts`, shared cases in
   `shared-cases/mentions.json`). The comment box (`board/MentionTextarea.tsx`, a plain textarea with a caret-anchored
   picker, `lib/caret.ts`) shows `@Name` and encodes the people picked on send.

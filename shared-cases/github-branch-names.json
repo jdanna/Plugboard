@@ -1,0 +1,83 @@
+{
+  "//": "Branch names for an item (app/src/integrations/github/keys.ts branchName, web/src/lib/itemKeys.ts). The item view copies `branch` with Copy branch name. `prefix` is the connection prefix, `number` the row number, `name` the item name. At most 60 characters; a long name is cut at a dash; the key part stays whole.",
+  "cases": [
+    {
+      "prefix": "WEB",
+      "number": 120,
+      "name": "Fix the login",
+      "branch": "web-120-fix-the-login"
+    },
+    {
+      "prefix": "web",
+      "number": 7,
+      "name": "Fix the login",
+      "branch": "web-7-fix-the-login"
+    },
+    {
+      "prefix": "OPS",
+      "number": 1,
+      "name": "",
+      "branch": "ops-1"
+    },
+    {
+      "prefix": "OPS",
+      "number": 2,
+      "name": "!!! ???",
+      "branch": "ops-2"
+    },
+    {
+      "prefix": "WEB",
+      "number": 3,
+      "name": "Café déjà vu",
+      "branch": "web-3-cafe-deja-vu"
+    },
+    {
+      "prefix": "WEB",
+      "number": 4,
+      "name": "  Spaces   and -- dashes  ",
+      "branch": "web-4-spaces-and-dashes"
+    },
+    {
+      "prefix": "WEB",
+      "number": 5,
+      "name": "Ünïcödé: Ölçü / Größe",
+      "branch": "web-5-unicode-olcu-gro-e"
+    },
+    {
+      "prefix": "WEB",
+      "number": 6,
+      "name": "日本語のタイトル",
+      "branch": "web-6"
+    },
+    {
+      "prefix": "AB",
+      "number": 123456789,
+      "name": "A very long item name that goes on and on past the limit of the branch",
+      "branch": "ab-123456789-a-very-long-item-name-that-goes-on-and-on-past"
+    },
+    {
+      "prefix": "WEB",
+      "number": 8,
+      "name": "Add OAuth2 login (v2) for API_keys",
+      "branch": "web-8-add-oauth2-login-v2-for-api-keys"
+    },
+    {
+      "prefix": "WEB",
+      "number": 9,
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "branch": "web-9-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "prefix": "WEB",
+      "number": 10,
+      "name": "a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t-u-v-w-x-y-z-a-b-c-d-e",
+      "branch": "web-10-a-b-c-d-e-f-g-h-i-j-k-l-m-n-o-p-q-r-s-t-u-v-w-x-y-z-a"
+    },
+    {
+      "prefix": "WEB",
+      "number": 11,
+      "name": "Emoji 🚀 launch",
+      "branch": "web-11-emoji-launch"
+    }
+  ]
+}

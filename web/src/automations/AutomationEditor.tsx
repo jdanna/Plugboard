@@ -19,7 +19,7 @@ import {
 } from "./flow";
 import { FlowCanvas, pathColor, selectionKey, useDescribe, type AddKind, type Selection } from "./FlowCanvas";
 import { onBoard, SettingInput } from "./StepSettings";
-import { EarlierStepsContext, SubitemTokensContext } from "./TokenInput";
+import { EarlierStepsContext, RecordTokensContext, SubitemTokensContext, recordTriggers } from "./TokenInput";
 
 const NEW_ACTION: Step = { type: "set_field" };
 const newPath = (): BranchPath => ({ name: "", conditions: [], actions: [] });
@@ -82,6 +82,8 @@ function EditorBody({ board, automation, onCancel, onSaved, onEdited }: {
   const onSubitems = !!meta.data?.triggers.find((t) => t.key === trigger.type)?.subitems;
   const earlier = useMemo(() => new Set(Array.isArray(selected) ? stepsBefore(steps, selected).map((s) => s.type) : []), [steps, selected]);
   const subitemTokens = useMemo(() => (onSubitems ? board.subitems_board?.fields ?? [] : null), [onSubitems, board.subitems_board]);
+  // A trigger whose runs a record of a service starts: text may name the record ({$record.id}).
+  const onRecord = useMemo(() => recordTriggers(meta.data).has(trigger.type), [meta.data, trigger.type]);
 
   const save = useMutation({
     mutationFn: () => {
@@ -188,8 +190,10 @@ function EditorBody({ board, automation, onCancel, onSaved, onEdited }: {
         <aside className="flow-inspector" key={selectionKey(selected)}>
           <SubitemTokensContext.Provider value={subitemTokens}>
             <EarlierStepsContext.Provider value={earlier}>
-              <Inspector board={board} selected={selected} trigger={trigger} setTrigger={setTrigger} conditions={conditions} setConditions={setConditions}
-                steps={steps} setSteps={setSteps} menuFor={menuFor} onAddPath={addPath} editBranch={editBranch} onSelect={setSelected} />
+              <RecordTokensContext.Provider value={onRecord}>
+                <Inspector board={board} selected={selected} trigger={trigger} setTrigger={setTrigger} conditions={conditions} setConditions={setConditions}
+                  steps={steps} setSteps={setSteps} menuFor={menuFor} onAddPath={addPath} editBranch={editBranch} onSelect={setSelected} />
+              </RecordTokensContext.Provider>
             </EarlierStepsContext.Provider>
           </SubitemTokensContext.Provider>
         </aside>
@@ -282,7 +286,7 @@ function Inspector({ board, selected, trigger, setTrigger, conditions, setCondit
       <Select value={step.type} onChange={(v) => set({ type: v })} options={offered.map((x) => ({ value: x.key, label: x.label }))} />
       {am?.description && <p className="hint">{am.description}</p>}
       {am?.settings.map((s) => (
-        <SettingInput key={s.key} setting={s} board={board} step={step} value={step[s.key]}
+        <SettingInput key={s.key} setting={s} board={board} step={step} value={step[s.key]} subitems={onSubitems}
           onChange={(v) => set({ ...step, ...(v !== step[s.key] ? onBoard(am.settings, s) : {}), [s.key]: v })} />
       ))}
     </InspectorBody>

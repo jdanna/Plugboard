@@ -127,6 +127,15 @@ export function sessionFromCookie(ctx: Ctx, cookies: Record<string, string>): { 
   return undefined;
 }
 
+/** A short tag of a browser session: an HMAC-SHA256 of the session id with the customer's secret, 16 characters of
+ *  base64url. A sign-in to a service keeps it in its state, so only the browser session that started the sign-in can
+ *  finish it. The tag does not show the session id, and it is the same in the home and in every cell (they share the
+ *  secret). */
+export function sessionTag(secret: string, sessionId: string): string {
+  const b64 = createHmac("sha256", secret).update(`connect-session:${sessionId}`).digest("base64");
+  return b64.replace(/\+/g, "-").replace(/\//g, "_").slice(0, 16);
+}
+
 /** The bearer token's hash, set by the request middleware before the handler runs (hashing is async in Workers). */
 export const API_KEY_HASH = "apiKeyHash";
 
@@ -170,14 +179,16 @@ export function authenticate(ctx: Ctx, req: Request): Auth {
     if (key.read_only && !SAFE_METHODS.has(method) && !READ_POSTS.test(new URL(req.url).pathname)) throw new Forbidden("This API key is read-only");
     return { user, actor: makeActor({ type: "api", user_id: user.id, label: `${user.name} · ${key.name}`, workspace_scope: key.workspace_id }) };
   }
-  const user = userFromCookie(ctx, parseCookies(req.headers.get("cookie")));
-  if (!user) throw new HttpError(401, "Not signed in");
+  const found = sessionFromCookie(ctx, parseCookies(req.headers.get("cookie")));
+  if (!found) throw new HttpError(401, "Not signed in");
+  const { user } = found;
   if (!SAFE_METHODS.has(method) && !ownWrite(req.headers, ctx.tenant.origin, ctx.env)) {
     throw new Forbidden("Cross-origin request rejected");
   }
   // The edition's rule for browser sessions (src/edition.ts `sessionRule`): it throws for a request that it stops.
   edition.sessionRule?.(ctx, user, req);
-  return { user, actor: makeActor({ type: "user", user_id: user.id, label: user.name || user.email }) };
+  const session = sessionTag(ctx.db.meta<string>("secret")!, found.sessionId);
+  return { user, actor: makeActor({ type: "user", user_id: user.id, label: user.name || user.email, session }) };
 }
 
 /** The signed-in user and actor (FastAPI's `current_user`). */

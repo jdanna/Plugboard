@@ -162,6 +162,7 @@ export const TABLE_RULES: Record<string, TableRule> = {
   password_reset: { category: "accounts" },
   twoFactor: { category: "accounts" },
   passkey: { category: "accounts" },
+  integration_identity: { category: "accounts" },
   job: { category: "jobs" },
   instance_setting: { category: "other" },
   seq: { category: "other" },

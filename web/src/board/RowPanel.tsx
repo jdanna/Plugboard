@@ -1,4 +1,4 @@
-import { ChatBubbleIcon, Cross2Icon, DotsHorizontalIcon, ResetIcon } from "@radix-ui/react-icons";
+import { ChatBubbleIcon, CopyIcon, Cross2Icon, DotsHorizontalIcon, ResetIcon } from "@radix-ui/react-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog, Tabs } from "radix-ui";
 import { ActionMenu } from "../components/ui/menu";
@@ -13,7 +13,8 @@ import { useWorkspace } from "../layout/workspace";
 import { bumpCommentCount, useActivity, useBoard, useComments, useMe, useMembers, useRow, useSubitems } from "../lib/hooks";
 import { canEditRole, type Activity, type Board, type Comment, type Row } from "../lib/types";
 import { encodeMentions, splitMentions, type Mentionable } from "../lib/mentions";
-import { cx, timeAgo } from "../lib/util";
+import { copy, cx, timeAgo } from "../lib/util";
+import { branchName, itemKey } from "../lib/itemKeys";
 import { BoardContext, useBoardCtx, type BoardCtx, type RowTab } from "./context";
 import { CellEditProvider } from "./CellEditor";
 import { orderedFields } from "./gridShared";
@@ -102,6 +103,8 @@ function PanelContent({ row, board, rootBoard, tab, onClose }: { row: Row; board
   });
 
   const parentTitle = board.kind === "subitems" && row.parent_row_id;
+  const keyPrefix = board.kind === "board" && !row.deleted ? board.item_keys?.[0]?.prefix ?? null : null;
+  const copied = (text: string, ok: string) => copy(text).then(() => toast.info(ok), (e) => toast.error("Couldn't copy", e));
   return (
     <>
       <div className="sheet-head">
@@ -121,6 +124,9 @@ function PanelContent({ row, board, rootBoard, tab, onClose }: { row: Row; board
           <ActionMenu align="end" items={[
             ...rowActions.menu(row, ctx.canEdit && !row.deleted).filter((e) => !(e && "label" in e && e.label === "Open")),
             row.deleted && ctx.canEdit && { label: "Restore", icon: <ResetIcon />, onSelect: () => action.mutate("restore") },
+            // A connected service names items by key (GitHub: a pull request's branch or text). Only top-level items have keys.
+            keyPrefix ? { label: "Copy key", icon: <CopyIcon />, onSelect: () => void copied(itemKey(keyPrefix, row.number), "Key copied") } : null,
+            keyPrefix ? { label: "Copy branch name", icon: <CopyIcon />, onSelect: () => void copied(branchName(keyPrefix, row.number, row.title ?? ""), "Branch name copied") } : null,
           ]}>
             <button className="btn ghost icon sm" aria-label="Item actions"><DotsHorizontalIcon /></button>
           </ActionMenu>

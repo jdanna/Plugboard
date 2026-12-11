@@ -52,6 +52,11 @@ export const RUNTIME_PATH = /^\/+(cdn-cgi|__cf_local)(\/|$)/i;
  *  makes no request to Google itself, so `connect-src` gets nothing. */
 const PICKER_SCRIPT = "https://apis.google.com";
 const PICKER_FRAMES = "https://docs.google.com https://drive.google.com https://accounts.google.com";
+/** Where a form of the page may post: GitHub's pages that make an app from a manifest ("Create the GitHub App for me",
+ *  integrations/github/manifest.ts): `/settings/apps/new` for a person, `/organizations/<org>/settings/apps/new` for an
+ *  organization (a source path that ends with `/` is a prefix). After a redirect, CSP checks only the host, so GitHub's
+ *  sign-in page on the way still works. */
+const FORM_TARGETS = "https://github.com/settings/apps/new https://github.com/organizations/";
 
 /** The page's Content-Security-Policy. `frame-src` names what the page may frame: before the picker it had none, so
  *  `default-src 'self'` applied, and `'self'` keeps that. */
@@ -60,7 +65,7 @@ export function spaCsp(frameAncestors: string, extra?: Router["csp"]): string {
   const connect = extra ? ` ${extra.connect}` : "";
   return `default-src 'self'; script-src 'self' ${PICKER_SCRIPT}${script}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob:; ` +
     `font-src 'self' data:; connect-src 'self' ws: wss:${connect}; frame-src 'self' ${PICKER_FRAMES}; object-src 'none'; base-uri 'self'; ` +
-    `frame-ancestors ${frameAncestors}; form-action 'self'`;
+    `frame-ancestors ${frameAncestors}; form-action 'self' ${FORM_TARGETS}`;
 }
 
 /** Static files with the original Caddyfile's headers. Files that must exist (built assets, icons, pdf.js) are a 404 when

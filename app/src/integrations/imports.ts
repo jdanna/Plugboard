@@ -66,7 +66,14 @@ export interface Choice {
   recursive: boolean;
   /** Only these records, read by id (the files a person chose in the service's own picker). null: the filters decide. */
   ids: string[] | null;
+  /** The provider's own filters (`ImportSpec.extraFilters`), as picked: key → the values (`multiple`) or one value. Only
+   *  the filters with a value. */
+  extra: Record<string, string[] | string>;
 }
+
+/** Values one provider filter of an import may hold, and their longest length. */
+export const MAX_FILTER_VALUES = 100;
+const MAX_FILTER_TEXT = 200;
 
 /** The records an import of chosen ids may name. Each one is a request to the service. */
 export const MAX_IDS = 200;
@@ -77,6 +84,30 @@ export function whereOfChoice(c: Choice): Record<string, any> {
   if (c.since) out.since = c.since;
   if (c.active) out.active = true;
   if (c.folder !== null) Object.assign(out, { folder: c.folder, recursive: c.recursive });
+  Object.assign(out, c.extra ?? {});
+  return out;
+}
+
+/** The provider's own filters as asked for, checked against the import (`ImportSpec.extraFilters`). A filter without a
+ *  value is left out. */
+function extraFilters(spec: ImportSpec, asked: Record<string, unknown> | null | undefined): Record<string, string[] | string> {
+  const out: Record<string, string[] | string> = {};
+  const filters = spec.extraFilters ?? [];
+  for (const [key, raw] of Object.entries(asked ?? {})) {
+    const f = filters.find((x) => x.key === key);
+    if (!f) throw new Invalid(`${spec.label} have no filter '${key}'`);
+    const list = (Array.isArray(raw) ? raw : raw === null || raw === undefined ? [] : [raw]).map((v) => (typeof v === "string" ? v.trim() : null));
+    if (list.some((v) => v === null || v.length > MAX_FILTER_TEXT)) throw new Invalid(`${f.label}: each value is a text of up to ${MAX_FILTER_TEXT} characters`);
+    const values = [...new Set(list as string[])].filter(Boolean);
+    if (!values.length) continue;
+    if (f.multiple) {
+      if (values.length > MAX_FILTER_VALUES) throw new Invalid(`${f.label}: choose up to ${MAX_FILTER_VALUES}`);
+      out[key] = values;
+    } else {
+      if (values.length > 1) throw new Invalid(`${f.label}: choose one`);
+      out[key] = values[0];
+    }
+  }
   return out;
 }
 
@@ -88,7 +119,8 @@ export function itemName(r: RecordData, nameField: string | null | undefined): s
 
 export function choose(provider: Provider, kind: string, opts: { statuses?: string[] | null; since?: string | null; active?: boolean;
   fields?: string[] | null; groupBy?: string | null; child?: string | null; childFields?: string[] | null; related?: string[] | null;
-  addNew?: boolean; keepGroups?: boolean; nameField?: string | null; folder?: string | null; recursive?: boolean; ids?: string[] | null } = {}): Choice {
+  addNew?: boolean; keepGroups?: boolean; nameField?: string | null; folder?: string | null; recursive?: boolean; ids?: string[] | null;
+  extra?: Record<string, unknown> | null } = {}): Choice {
   const spec = provider.importSpec(kind);
   const entity = provider.entity(spec.entity);
   known(entity, opts.fields ?? []);
@@ -115,6 +147,7 @@ export function choose(provider: Provider, kind: string, opts: { statuses?: stri
     if (!chosen.length) throw new Invalid(`Choose at least one of the ${spec.label.toLowerCase()}`);
     if (chosen.length > MAX_IDS) throw new Invalid(`Choose up to ${MAX_IDS} at a time`);
   }
+  const extra = extraFilters(spec, opts.extra);
   return {
     spec, statuses: spec.filters.includes("statuses") ? statuses : null, since: spec.filters.includes("since") ? opts.since ?? null : null,
     active: Boolean(opts.active) && spec.filters.includes("active"), fields: [...new Set(opts.fields ?? [])], groupBy: opts.groupBy || null,
@@ -122,7 +155,7 @@ export function choose(provider: Provider, kind: string, opts: { statuses?: stri
     addNew: Boolean(opts.addNew) && chosen === null, // "new ones" has no meaning for a list of chosen records
     keepGroups: Boolean(opts.keepGroups) && grouped !== null && grouped.kind === "status", nameField: opts.nameField || null,
     folder: chosen === null && opts.folder !== null && opts.folder !== undefined && spec.filters.includes("folder") ? cleanPath(opts.folder || "") : null,
-    recursive: opts.recursive ?? true, ids: chosen,
+    recursive: opts.recursive ?? true, ids: chosen, extra,
   };
 }
 
@@ -226,6 +259,7 @@ export async function read(ctx: Ctx, conn: IntegrationConnection, choice: Choice
       }
     }
     if (cut) notes.push(`A board holds up to ${fmt(MAX_BOARD_ROWS)} subitems, so only the first ones came in`);
+    if (kid.sameKind) oneLevel(main, kids, skip);
   }
   const related = new Map<string, Map<string, RecordData>>();
   for (const rel of choice.related) {
@@ -238,6 +272,39 @@ export async function read(ctx: Ctx, conn: IntegrationConnection, choice: Choice
     }
   }
   return { main, kids, related, notes };
+}
+
+/** Subitems of the import's own kind (`ImportChild.sameKind`, F5): each record comes in once. A record that is a subitem
+ *  of a record that stays an item comes in as that subitem, not as an item too. A subitem has no subitems of its own (one
+ *  level), so a record whose parent became a subitem stays an item, and the subitems of a record that became a subitem
+ *  are left out. A record in `skip` (an item of the board already) is not a subitem either. Changes `main` and `kids`
+ *  in place. */
+export function oneLevel(main: RecordData[], kids: Map<string, RecordData[]>, skip: Set<string> = new Set()): void {
+  const inMain = new Set(main.map((r) => r.id));
+  const parentOf = new Map<string, string>();
+  for (const [pid, list] of kids) for (const k of list) if (inMain.has(k.id) && k.id !== pid && !parentOf.has(k.id)) parentOf.set(k.id, pid);
+  const top = new Map<string, boolean>();
+  const isTop = (id: string, depth = 0): boolean => {
+    const known = top.get(id);
+    if (known !== undefined) return known;
+    const pid = parentOf.get(id);
+    // A chain longer than any real one (GitHub allows 8 levels) or a loop: the record stays an item.
+    const answer = pid === undefined || depth > 50 ? true : !isTop(pid, depth + 1);
+    top.set(id, answer);
+    return answer;
+  };
+  const kept = main.filter((r) => isTop(r.id));
+  main.splice(0, main.length, ...kept);
+  const tops = new Set(kept.map((r) => r.id));
+  for (const pid of [...kids.keys()]) {
+    if (!tops.has(pid)) kids.delete(pid);
+    else kids.set(pid, kids.get(pid)!.filter((k) => k.id !== pid && !skip.has(k.id) && (!inMain.has(k.id) || parentOf.get(k.id) === pid)));
+  }
+  // A record under two parents (the cache can be behind GitHub): only under its first one.
+  const placed = new Set<string>();
+  for (const [pid, list] of kids) {
+    kids.set(pid, list.filter((k) => !placed.has(k.id) && (placed.add(k.id), true)));
+  }
 }
 
 // ── writing ──
@@ -448,10 +515,17 @@ export function write(ctx: Ctx, actor: Actor, conn: IntegrationConnection, choic
     const trigger: Record<string, any> = { type: `${provider.key}.record_created`, field_id: main.id };
     // New files elsewhere in the service stay out, as the import left them out.
     if (choice.folder !== null) Object.assign(trigger, { folder: choice.folder || "/", recursive: choice.recursive });
+    // The provider's own filters (a GitHub import's repositories), as the import used them: new records outside them
+    // get no item (`whereOf`, `Provider.matches`). An import without them saves the trigger as before.
+    const filtered = Object.keys(choice.extra).length > 0;
+    if (filtered) trigger.filters = choice.extra;
+    // An import that says so keeps its statuses too (`ImportSpec.newStatuses`): only every other import's trigger is as before.
+    const statused = Boolean(spec.newStatuses && choice.statuses?.length);
+    if (statused) trigger.statuses = choice.statuses;
     const kept = Object.fromEntries(Object.entries(step).filter(([, v]) => v && !(typeof v === "object" && !Object.keys(v as object).length)));
     automation(ctx, actor, board, `Add new ${spec.label.toLowerCase()}`, trigger, [kept]);
-    notes.push(`An automation adds an item for each new ${entity.label.toLowerCase()}` +
-      (choice.folder !== null ? ` in ${choice.folder || "the top folder"}` : ", whatever its status"));
+    notes.push(`An automation adds an item for each new ${entity.label.toLowerCase()}` + (filtered ? " that matches the import's filters" : "") +
+      (choice.folder !== null ? ` in ${choice.folder || "the top folder"}` : statused ? ` with the status ${choice.statuses!.join(" or ")}` : ", whatever its status"));
   }
   rs.announceBulk();
   return { name: board.name, board_id: board.id, items: rows.length, subitems, notes, problem_count: problems.length, problems: problems.slice(0, MAX_PROBLEMS) };

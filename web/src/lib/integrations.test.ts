@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  availableProviders, canPick, canWrite, connectFields, limitedAccess, limitedFolderHint, missingCredential, platformApp, providerToConnect, serverApp,
+  availableProviders, chosenFilters, filterContext, canPick, canWrite, connectFields, limitedAccess, limitedFolderHint, missingCredential, platformApp, providerToConnect, serverApp,
   settingsFields, shownValues,
   stepAvailable, writableConnection, writableLabels,
 } from "./integrations";
@@ -180,5 +180,28 @@ describe("a connection with limited access, and the service's file picker", () =
     expect(settingsFields(p, drive()).map((f) => f.key)).toEqual(["client_id", "client_secret", "upload_folder", "app_id", "api_key"]);
     expect(connectFields(p, true).map((f) => f.key)).toEqual(["client_id", "client_secret", "upload_folder"]);
     expect(connectFields(p, false).map((f) => f.key)).toEqual(["upload_folder"]);
+  });
+});
+
+describe("the provider filters of an import (review finding B13)", () => {
+  const repos = { key: "repositories", label: "Repositories", choices: "repositories", multiple: true };
+  const labels = { key: "labels", label: "Labels", choices: "labels", multiple: true, context: ["repositories"] };
+
+  it("sends only the filters of the chosen kind: a label chosen for issues is not sent for pull requests", () => {
+    const chosen = { repositories: ["acme/web"], labels: ["bug"] };
+    expect(chosenFilters([repos, labels], chosen)).toEqual({ repositories: ["acme/web"], labels: ["bug"] });
+    expect(chosenFilters([repos], chosen)).toEqual({ repositories: ["acme/web"] });
+    expect(chosenFilters([repos], { labels: ["bug"] })).toBeUndefined();
+    expect(chosenFilters([repos, labels], { repositories: [] })).toBeUndefined();
+  });
+
+  it("gives the labels list the chosen repositories as its context, as many as fit in one value", () => {
+    expect(filterContext(labels, {})).toEqual({});
+    expect(filterContext(labels, { repositories: ["acme/web", "acme/api"] })).toEqual({ repositories: "acme/web,acme/api" });
+    expect(filterContext(repos, { repositories: ["acme/web"] })).toEqual({});
+    const many = Array.from({ length: 100 }, (_, i) => `acme/repository-${i}`);
+    const value = filterContext(labels, { repositories: many }).repositories;
+    expect(value.length).toBeLessThanOrEqual(500);
+    expect(value.split(",")).toEqual(many.slice(0, value.split(",").length));
   });
 });

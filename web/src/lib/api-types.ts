@@ -3399,6 +3399,126 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/identities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Identities
+         * @description The person's links to accounts in services (Settings → My account).
+         */
+        get: operations["identities_api_v1_me_identities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/identities/github/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Link Github
+         * @description Start Link GitHub: open `authorize_url`. The browser comes back to /integrations/callback.
+         */
+        post: operations["link_github_api_v1_me_identities_github_link_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/identities/github/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete Github Link
+         * @description The callback page posts what GitHub (or the server's app) sent back: `state`, `code`, and the rest in `params` (`grant`, `error`).
+         */
+        post: operations["complete_github_link_api_v1_me_identities_github_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/identities/github": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unlink Github
+         * @description Unlink GitHub. A GitHub sign-in account stays a link.
+         */
+        delete: operations["unlink_github_api_v1_me_identities_github_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}/integrations/github/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Github Manifest
+         * @description Create the GitHub App for me: the form that the browser posts to GitHub. Workspace admins.
+         */
+        post: operations["github_manifest_api_v1_workspaces__workspace_id__integrations_github_manifest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/integrations/github/manifest/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Github Manifest Complete
+         * @description GitHub created the app: make a connection with its keys. Then open `authorize_url` to install the app. The workspace is the one that the state names (checked with its MAC): the callback page never builds a path from the state. Only the browser session that started the setup can finish it.
+         */
+        post: operations["github_manifest_complete_api_v1_integrations_github_manifest_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3920,6 +4040,11 @@ export interface components {
             visibility: "workspace" | "private";
             /** Workspace Id */
             workspace_id: string;
+            /**
+             * Item Keys
+             * @description Only in `GET /boards/{id}`: the item key prefixes of the workspace's connected connections, oldest first.
+             */
+            item_keys?: components["schemas"]["ItemKeyPrefix"][];
         };
         /** BoardIn */
         BoardIn: {
@@ -4381,6 +4506,15 @@ export interface components {
              * @description "plan": the plan does not include the provider, so the connection makes no sync, import or upload. Null: not paused.
              */
             paused?: string | null;
+            /** @description Only for a provider that has more to show (GitHub). */
+            details?: components["schemas"]["ConnectionDetails"] | null;
+            /**
+             * Connection Settings
+             * @description The provider's own settings (`ProviderMeta.connection_fields`; GitHub: `item_prefix`). Only for a provider that has them.
+             */
+            connection_settings?: {
+                [key: string]: unknown;
+            };
         };
         /**
          * ConnectionCreated
@@ -5339,6 +5473,8 @@ export interface components {
             related: components["schemas"]["ImportRelatedMeta"][];
             /** Since Label */
             since_label: string;
+            /** Extra Filters */
+            extra_filters?: components["schemas"]["ImportFilterMeta"][];
         };
         /** InboundHookIn */
         InboundHookIn: {
@@ -5560,6 +5696,13 @@ export interface components {
             since?: string | null;
             /** Statuses */
             statuses?: string[] | null;
+            /**
+             * Extra Filters
+             * @description The provider's own filters (`extra_filters` of the import): key → the chosen values, or one value.
+             */
+            extra_filters?: {
+                [key: string]: string | string[];
+            } | null;
         };
         /**
          * IntegrationImportPreview
@@ -5857,6 +6000,11 @@ export interface components {
             tokens: components["schemas"]["TokenMeta"][];
             /** Triggers */
             triggers: components["schemas"]["TriggerMeta"][];
+            /**
+             * Record Triggers
+             * @description The triggers whose runs have a record (the `record` tokens).
+             */
+            record_triggers?: string[];
         };
         /**
          * MondayBoard
@@ -6541,6 +6689,23 @@ export interface components {
             webhooks: boolean;
             /** Write Targets */
             write_targets: components["schemas"]["Operator"][];
+            /**
+             * Connection Fields
+             * @description Settings of a connection that the provider owns, in automation settings' shape: the connection page edits them in `settings`.
+             */
+            connection_fields?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Creates App
+             * @description The connect dialog can make the admin's own app from a manifest (GitHub: "Create the GitHub App for me").
+             */
+            creates_app?: boolean;
+            /**
+             * Usable By Help
+             * @description A warning for the setting "Who can use it" of a connection: what a member can do with it (GitHub: start any workflow). Absent for most providers.
+             */
+            usable_by_help?: string;
         };
         /** PublicLinkIn */
         PublicLinkIn: {
@@ -6994,6 +7159,11 @@ export interface components {
              * @description On an `integration` setting that `writes`: the provider's write target the step changes; connections whose `writable` leaves it out can't be chosen
              */
             writes_to?: string | null;
+            /**
+             * Context
+             * @description A `remote_choice` list that depends on other settings of the step: their keys, sent as query parameters (`?repo=…`).
+             */
+            context?: string[];
         } & {
             [key: string]: unknown;
         };
@@ -7275,6 +7445,11 @@ export interface components {
             subitem: boolean;
             /** Token */
             token: string;
+            /**
+             * Record
+             * @description A token of the record that started the run (`{$record.id}`, `{$record.name}`, `{$record.url}`): only with a trigger of `record_triggers`.
+             */
+            record?: boolean;
         };
         /** TrashBoard */
         TrashBoard: {
@@ -7682,6 +7857,131 @@ export interface components {
              * Format: uuid
              */
             workspace_id: string;
+        };
+        /**
+         * ImportFilterMeta
+         * @description A filter that the provider of an import defines (GitHub: repositories, labels): entries of the connection's list `choices` (`GET /connections/{id}/choices/{kind}`). The import sends the chosen values in `extra_filters`.
+         */
+        ImportFilterMeta: {
+            /** Choices */
+            choices: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Multiple */
+            multiple: boolean;
+            /**
+             * Context
+             * @description Keys of other filters whose chosen values the list depends on (GitHub labels: repositories). The page sends them as the query of the list (`?repositories=owner/a,owner/b`). Absent: none.
+             */
+            context?: string[];
+        };
+        /**
+         * ConnectionDetails
+         * @description What the connection page shows of the connected account beyond its name (GitHub: the account, the repositories the installation reaches, and where to change them).
+         */
+        ConnectionDetails: {
+            /** Facts */
+            facts: {
+                label: string;
+                value: string;
+            }[];
+            /** Link */
+            link?: {
+                label: string;
+                url: string;
+            } | null;
+            /** List */
+            list?: {
+                items: string[];
+                label: string;
+                more: number;
+            } | null;
+        };
+        /**
+         * ItemKeyPrefix
+         * @description A prefix of item keys (`WEB` of `WEB-120`) that a connected connection of the workspace uses: the item view's "Copy key" and "Copy branch name".
+         */
+        ItemKeyPrefix: {
+            /** Prefix */
+            prefix: string;
+            /** Provider */
+            provider: string;
+            /** Connection Id */
+            connection_id: string;
+        };
+        /**
+         * IdentityLink
+         * @description The person's link to an account in a service. `source`: `link` (Link GitHub) or `signin` (the person signs in with that account; Unlink does not remove it). `can_link`: this server can link one now (its GitHub app, or a connection with its own app keys).
+         */
+        IdentityLink: {
+            /** Linked */
+            linked: boolean;
+            /** Login */
+            login: string | null;
+            /** External Id */
+            external_id: string | null;
+            /** Source */
+            source: ("link" | "signin") | null;
+            /** Linked At */
+            linked_at: string | null;
+            /** Can Link */
+            can_link: boolean;
+        };
+        /** Identities */
+        Identities: {
+            github: components["schemas"]["IdentityLink"];
+        };
+        /** IdentityComplete */
+        IdentityComplete: {
+            /** State */
+            state: string;
+            /**
+             * Code
+             * @default
+             */
+            code: string;
+            /**
+             * Params
+             * @default {}
+             */
+            params: {
+                [key: string]: string;
+            };
+        };
+        /** GithubManifestIn */
+        GithubManifestIn: {
+            /** App Name */
+            app_name?: string | null;
+            /** Organization */
+            organization?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Usable By */
+            usable_by?: string;
+            /** Read Only */
+            read_only?: boolean;
+        };
+        /**
+         * GithubManifestForm
+         * @description Post the form field `manifest` to `action_url` from the browser (a top-level form, not a fetch).
+         */
+        GithubManifestForm: {
+            /** Action Url */
+            action_url: string;
+            /** Manifest */
+            manifest: string;
+        };
+        /** GithubManifestComplete */
+        GithubManifestComplete: {
+            /** State */
+            state: string;
+            /**
+             * Code
+             * @default
+             */
+            code: string;
         };
     };
     responses: never;
@@ -14854,6 +15154,167 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DbSizeStatus"];
+                };
+            };
+        };
+    };
+    identities_api_v1_me_identities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Identities"];
+                };
+            };
+        };
+    };
+    link_github_api_v1_me_identities_github_link_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthorizeUrl"];
+                };
+            };
+        };
+    };
+    complete_github_link_api_v1_me_identities_github_complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IdentityComplete"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Identities"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unlink_github_api_v1_me_identities_github_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Identities"];
+                };
+            };
+        };
+    };
+    github_manifest_api_v1_workspaces__workspace_id__integrations_github_manifest_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubManifestIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GithubManifestForm"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    github_manifest_complete_api_v1_integrations_github_manifest_complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GithubManifestComplete"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

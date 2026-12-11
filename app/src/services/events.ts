@@ -43,6 +43,9 @@ export const COMMENT_CREATED = "comment.created", COMMENT_UPDATED = "comment.upd
 /** To one user: notifications came or were read (`notifyUser`). */
 export const INBOX_CHANGED = "inbox.changed";
 export const RECORD_CHANGED = "record.changed";
+/** A record names an item (F7, src/integrations/sync.ts `dispatch`): a pull request's branch or text holds the item's key
+ *  or address. Only for automations: not public (no webhook), no live message (the row does not change). */
+export const RECORD_NAMED = "record.named";
 export const FIELD_CREATED = "field.created", FIELD_UPDATED = "field.updated", FIELD_DELETED = "field.deleted";
 export const GROUP_CREATED = "group.created", GROUP_UPDATED = "group.updated", GROUP_DELETED = "group.deleted";
 export const VIEW_UPDATED = "view.updated";
@@ -71,6 +74,7 @@ export const EVENT_TYPES: Record<string, EventType> = {
   [COMMENT_CREATED]: { public: true, row: "patch", comments: true },
   [COMMENT_UPDATED]: { row: "patch", comments: true },
   [RECORD_CHANGED]: { public: true, row: "patch" },
+  [RECORD_NAMED]: {},
   [INBOX_CHANGED]: { inbox: true },
   [FIELD_CREATED]: { schema: true, columns: true },
   [FIELD_UPDATED]: { schema: true, structural: true },
@@ -202,6 +206,14 @@ export function enqueueEventJobs(ctx: Ctx, event: DomainEvent): void {
     if (hooks.queueNotify) hooks.queueNotify(ctx, event, payload);
     else enqueue(ctx, "notify", payload);
   }
+}
+
+/** Queue the `run_automations` job of an event that is not published (`RECORD_NAMED`), when an enabled automation of
+ *  its board listens for it. Returns whether it queued one. */
+export function queueAutomations(ctx: Ctx, event: DomainEvent): boolean {
+  if (!event.board_id || !event.row_id || !automationEvents(ctx, event.board_id).has(event.type)) return false;
+  enqueue(ctx, "run_automations", { event: eventToDict(event) }, { rowId: event.row_id });
+  return true;
 }
 
 /** Event types the board's enabled automations listen for, with those of its item board's automations whose triggers

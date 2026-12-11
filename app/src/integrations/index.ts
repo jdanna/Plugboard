@@ -18,6 +18,8 @@ import "../services/fileStorage";
 import { remoteFiles } from "../services/publicLinks";
 import { registerPrune } from "../services/retention";
 import { registerSteps } from "./automations";
+import { STEPS as githubSteps } from "./github/actions";
+import { STEPS3 as github3Steps } from "./github/actions3";
 import { STEPS as paddleSteps } from "./paddle/actions";
 import { PROVIDERS } from "./providers";
 import { STEPS as quickbooksSteps } from "./quickbooks/actions";
@@ -28,7 +30,7 @@ import * as sync from "./sync";
 export { PROVIDERS, getProvider, register } from "./registry";
 
 /** Each provider's own steps, after the generic ones under its name. */
-const OWN: Record<string, typeof slackSteps> = { paddle: paddleSteps, quickbooks: quickbooksSteps, slack: slackSteps, ssh: sshSteps };
+const OWN: Record<string, typeof slackSteps> = { github: [...githubSteps, ...github3Steps], paddle: paddleSteps, quickbooks: quickbooksSteps, slack: slackSteps, ssh: sshSteps };
 
 for (const provider of PROVIDERS.values()) {
   registerSteps(provider);

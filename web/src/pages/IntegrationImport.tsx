@@ -14,7 +14,8 @@ import { api, errorMessage } from "../lib/api";
 import { useApiAction, useBoard, useBoards, useDebounced, useMeta } from "../lib/hooks";
 import { useFilePicker } from "../integrations/GooglePicker";
 import { MAX_IMPORT_PICK, type PickedFile, addPicked, fileCount } from "../integrations/picker";
-import { canPick, limitedAccess, limitedFolderHint, providerOf, readableFields, statusColor } from "../lib/integrations";
+import { ImportChoiceFilter } from "../integrations/ImportChoiceFilter";
+import { canPick, chosenFilters, filterContext, importFilters, limitedAccess, limitedFolderHint, providerOf, readableFields, statusColor } from "../lib/integrations";
 import type {
   Connection, EntityMeta, ImportSpecMeta, IntegrationImportEvent, IntegrationImportPreview, IntegrationImportResult, ProviderMeta, RemoteFieldMeta,
 } from "../lib/types";
@@ -85,6 +86,9 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
     const files = await pick(connection.id, { multi: true, max: MAX_IMPORT_PICK, title: `Choose files to import from ${provider.label}` });
     if (files) setChosen((have) => addPicked(have, files));
   };
+  // The provider's own filters (a GitHub import's repositories): key → what is chosen.
+  const extraFilters = importFilters(spec);
+  const [extra, setExtra] = useState<Record<string, string[]>>({});
   const [fields, setFields] = useState<Set<string>>(() => new Set(spec.fields));
   const nameable = readableFields(entity).filter((f) => NAME_KINDS.includes(f.kind));
   const [nameField, setNameField] = useState(() => nameable.find((f) => f.key === "name")?.key ?? LISTED);
@@ -113,7 +117,8 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
     ...(has("since") && since ? { since } : {}),
     ...(has("active") ? { active } : {}),
     ...(byIds ? { ids: chosen.map((f) => f.id) } : has("folder") ? { folder: dir.trim(), recursive } : {}),
-  }), [spec, statuses, since, active, dir, recursive, byIds, chosen]); // eslint-disable-line react-hooks/exhaustive-deps
+    ...(chosenFilters(extraFilters, extra) ? { extra_filters: chosenFilters(extraFilters, extra) } : {}),
+  }), [spec, statuses, since, active, dir, recursive, byIds, chosen, extra]); // eslint-disable-line react-hooks/exhaustive-deps
   const settled = useDebounced(where, 400);
   const preview = useQuery({
     queryKey: ["integration-import-preview", connection.id, settled],
@@ -158,7 +163,7 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
 
   return (
     <>
-      {(has("statuses") || has("since") || has("active") || has("folder") || canChoose) && (
+      {(has("statuses") || has("since") || has("active") || has("folder") || canChoose || extraFilters.length > 0) && (
         <SettingsCard title="Which ones">
           <div className="stack tight">
             {has("statuses") && (
@@ -204,6 +209,11 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
                 </label>
               </>
             )}
+            {!byIds && extraFilters.map((f) => (
+              <ImportChoiceFilter key={f.key} connectionId={connection.id} filter={f} value={extra[f.key] ?? []} disabled={busy}
+                context={filterContext(f, extra)}
+                onChange={(v) => setExtra((have) => ({ ...have, [f.key]: v }))} />
+            ))}
             {has("active") && (
               <label className="row import-toggle">
                 <Checkbox checked={active} onChange={setActive} label={`Only active ${what}`} />

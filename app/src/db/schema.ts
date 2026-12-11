@@ -606,6 +606,37 @@ CREATE INDEX ix_passkey_userId ON passkey(userId);
 CREATE UNIQUE INDEX ix_passkey_credentialID ON passkey(credentialID);
 `,
   },
+  {
+    // People linked to their account in a service (github-integration-plan.md, section 4.12): a person proved once that
+    // a GitHub account is theirs, so steps can assign them. No token is kept: the link holds only the account's id and
+    // login. One link per person and service, and one person per account of a service.
+    // - `external_id`: the account's id in the service (GitHub's user id, as text). `login`: its name there, when known.
+    // It references "user", an earlier table, so a channel move loads it after it. Deleting a person deletes the link.
+    // The home of a customer with cells owns it and copies it to each cell with the accounts (src/saas/cells/account.ts),
+    // so it counts as account data: its writes add 1 to `v:account`.
+    version: 12,
+    name: "integration_identity",
+    sql: `
+CREATE TABLE integration_identity (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  login TEXT,
+  linked_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX ux_integration_identity_account ON integration_identity(provider, external_id);
+CREATE UNIQUE INDEX ux_integration_identity_user ON integration_identity(user_id, provider);
+` + versionTriggers("v:account", ["integration_identity"]) +
+      // A sign-in account of GitHub (Better Auth's "account" row) counts as a link too: a cell gets it with the accounts.
+      `CREATE TRIGGER tr_version_account_github_insert AFTER INSERT ON account WHEN NEW.providerId = 'github' BEGIN
+  ${bump("v:account")}
+END;
+CREATE TRIGGER tr_version_account_github_delete AFTER DELETE ON account WHEN OLD.providerId = 'github' BEGIN
+  ${bump("v:account")}
+END;
+`,
+  },
 ];
 
 function bump(key: string): string {
