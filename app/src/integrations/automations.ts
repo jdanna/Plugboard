@@ -27,6 +27,7 @@ import { TokenContext, eventRecord, recordHooks } from "../automations/tokens";
 import { TRIGGERS, Trigger, type TriggerClass, register as registerTrigger } from "../automations/triggers";
 import type { Ctx } from "../ctx";
 import { fieldType } from "../fields/base";
+import { templateTokens } from "../formula/template";
 import type { Automation, Board, Field, Group, IntegrationConnection, Row } from "../models";
 import type { Actor } from "../services/actor";
 import { BoardService, subitemsBoardOf } from "../services/boards";
@@ -38,6 +39,7 @@ import { GROUP_COLORS } from "../services/monday/mapping";
 import { RowService } from "../services/rows";
 import { type EntitySpec, IntegrationError, NAME_KINDS, Provider, type RecordData } from "./base";
 import * as connections from "./connections";
+import type { Api } from "./http";
 import { MAX_FILTER_VALUES, OTHER, groupName, itemName } from "./imports";
 import * as records from "./records";
 import { PROVIDERS, getProvider } from "./registry";
@@ -285,6 +287,31 @@ export class RemoteAction extends Action {
     return out;
   }
 
+  /** The values that name people (`Provider.peopleFields`): each token of a People column in their templates becomes
+   *  the people's accounts at the service. A person without an account is left out and named in the run's log. Changes
+   *  `values`; returns the part of the log. */
+  async peopleValues(a: ActionContext, api: Api, provider: Provider, spec: EntitySpec, values: Record<string, any>): Promise<Record<string, unknown>> {
+    const missing = new Set<string>();
+    let reason = "";
+    for (const k of provider.peopleFields(spec.key)) {
+      const template = (this.config.values ?? {})[k];
+      if (typeof template !== "string" || !(k in values)) continue;
+      let text = template;
+      let found = false;
+      for (const token of new Set(templateTokens(template))) {
+        const ids = peopleOfToken(a, token);
+        if (!ids) continue;
+        found = true;
+        const got = ids.length ? await provider.peopleAccounts(a, api, ids) : { accounts: [], missing: [], reason: "" };
+        for (const m of got.missing) missing.add(m);
+        if (got.reason) reason = got.reason;
+        text = text.split(`{${token}}`).join(got.accounts.join(", "));
+      }
+      if (found) values[k] = a.tokens.render(text).split(",").map((x) => x.trim()).filter(Boolean).join(", ");
+    }
+    return missing.size ? { skipped_people: [...missing], ...(reason ? { skipped_reason: reason } : {}) } : {};
+  }
+
   lines(a: ActionContext, spec: EntitySpec): Record<string, any>[] {
     const cfg = this.config.lines ?? {};
     const templates = Object.fromEntries(Object.entries(cfg.values ?? {}).filter(([k]) => spec.lines.some((f) => f.key === k)));
@@ -302,6 +329,23 @@ export class RemoteAction extends Action {
       return render(tokens);
     });
   }
+}
+
+/** The people that a token names on the run's item: a People column (`{Owner}`, `{@Owner}`), or another `{@…}` token
+ *  (who started the run, a member). null: the token names no people. */
+export function peopleOfToken(a: ActionContext, token: string): string[] | null {
+  if (token.startsWith("@")) {
+    try {
+      return a.tokens.mentioned(token);
+    } catch {
+      return null; // the normal rendering reports the error
+    }
+  }
+  const f = a.graph.tokenField(a.row.board_id, token);
+  if (!f || !a.graph.ftype(f).namesUsers) return null;
+  const v = a.graph.value(a.row, f);
+  const ids = a.graph.ftype(f).userIds(v);
+  return Array.isArray(v) ? v.map(String).filter((u) => ids.has(u)) : [...ids].sort();
 }
 
 /** Whether a subitem starts the automation (its trigger fires on subitems). */
@@ -350,12 +394,14 @@ export class CreateRecord extends RemoteAction {
     const lines = this.lines(a, spec);
     const options: Record<string, any> = Object.fromEntries(provider.createSettings.map((s) => [s.key, Boolean(this.config[s.key] ?? s.default ?? false)]));
     options.item_id = this.target(a, f).id; // the item, or the subitem whose record it is (F12)
-    const rec = await provider.create(await connections.api(a.ctx, conn), spec.key, values, lines, options);
+    const api = await connections.api(a.ctx, conn);
+    const people = await this.peopleValues(a, api, provider, spec, values);
+    const rec = await provider.create(api, spec.key, values, lines, options);
     a.ctx.db.tx(() => {
       this.remember(a, conn, spec.key, rec);
       this.link(a, f, rec);
     });
-    return { created: rec.display, id: rec.id };
+    return { created: rec.display, id: rec.id, ...people };
   }
 }
 
@@ -372,9 +418,11 @@ export class UpdateRecord extends RemoteAction {
     const [f, conn, provider, spec] = this.recordColumn(a);
     const externalId = this.linkedId(a, f);
     const values = this.values(a, spec, false);
-    const rec = await provider.update(await connections.api(a.ctx, conn), spec.key, externalId, values);
+    const api = await connections.api(a.ctx, conn);
+    const people = await this.peopleValues(a, api, provider, spec, values);
+    const rec = await provider.update(api, spec.key, externalId, values);
     a.ctx.db.tx(() => this.remember(a, conn, spec.key, rec));
-    return { updated: rec.display, ...provider.notApplied(spec.key, values, rec) };
+    return { updated: rec.display, ...people, ...provider.notApplied(spec.key, values, rec) };
   }
 }
 

@@ -11,6 +11,7 @@
  *  Port notes: network calls are async, everything that reads the record cache is synchronous. Files travel as `Blob`s
  *  (uploads) and `ReadableStream`s (downloads): a Worker has no file objects. HMACs come from WebCrypto, so
  *  `verifyWebhook` may return a promise. */
+import type { ActionContext } from "../automations/actions";
 import type { Ctx } from "../ctx";
 import { type AppTokenRequest, edition } from "../edition";
 import { DateTime, toDate } from "../formula/values";
@@ -774,6 +775,19 @@ export class Provider {
    *  board watches). Synchronous: it may read the database, never the network. Default: true. */
   hintsWanted(_ctx: Ctx, _conn: IntegrationConnection, _hints: SyncHints): boolean {
     return true;
+  }
+
+  /** The writable fields of a kind that name accounts of people (GitHub: the assignees). In such a value of the steps
+   *  "Create a record" and "Update the linked record", a token of a People column (`{Owner}`, `{@Owner}`) gives the
+   *  people's accounts at the service (`peopleAccounts`), not their names. Default: none. */
+  peopleFields(_entity: string): string[] {
+    return [];
+  }
+
+  /** The accounts at the service of these people of the workspace, as the service's write takes them. `missing`: the
+   *  names of the people without an account. Only called for a provider with `peopleFields`. */
+  async peopleAccounts(_a: ActionContext, _api: Api, _userIds: string[]): Promise<{ accounts: string[]; missing: string[]; reason: string }> {
+    return { accounts: [], missing: [], reason: "" };
   }
 
   /** What a write asked that the record read again after it does not show (the service dropped it without an error),

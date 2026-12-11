@@ -25,7 +25,9 @@ import {
   type ChangeSet, type Choice, type ConnectionDetails, type CursorHints, IntegrationError, OAuthError, Provider, type RecordData, type RemoteChange,
   type Snapshot, type SyncHints, usesPlatformApp,
 } from "../base";
+import type { ActionContext } from "../../automations/actions";
 import type { Api, ApiResponse } from "../http";
+import { loginsOf } from "./logins";
 import { register } from "../registry";
 import { ENTITIES, IMPORTS, IMPORT_PROVIDER_FILTERS, STAGE3_IMPORTS } from "./entities";
 import {
@@ -1400,6 +1402,18 @@ export class GitHub extends Provider {
     if (text(values.type)) body.type = text(values.type);
     const made = (obj((await this.call(api, "POST", `/repos/${repo}/issues`, { json: body })).jsonOr({})) ?? {}) as Obj;
     return this.reread(api, entity, text(made.node_id));
+  }
+
+  /** Assignees and asked reviewers name GitHub accounts: a People column's token gives the linked accounts of its
+   *  people. */
+  override peopleFields(entity: string): string[] {
+    const assignees = ["assignees", "assignees_add", "assignees_remove"];
+    return entity === "PullRequest" ? [...assignees, "reviewers_add"] : entity === "Issue" ? assignees : [];
+  }
+
+  override async peopleAccounts(a: ActionContext, api: Api, userIds: string[]): Promise<{ accounts: string[]; missing: string[]; reason: string }> {
+    const { logins, missing } = await loginsOf(a, api, this, userIds);
+    return { accounts: logins, missing, reason: "No linked GitHub account (Settings → My account → Link GitHub)" };
   }
 
   /** Changes a record. Empty values are left alone. Lists: `labels` and `assignees` replace all; `_add` and `_remove`

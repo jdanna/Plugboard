@@ -7,15 +7,16 @@ import type { Field, User } from "../../models";
 import { Invalid } from "../../services/errors";
 import * as identities from "../../services/identities";
 import { RowService } from "../../services/rows";
-import { RemoteAction } from "../automations";
+import { templateTokens } from "../../formula/template";
+import { RemoteAction, peopleOfToken } from "../automations";
 import * as connections from "../connections";
 import type { Api } from "../http";
 import * as records from "../records";
 import { notApplied } from "./applied";
+import { LOGIN, loginsOf } from "./logins";
 import type { GitHub } from "./index";
 import { splitList } from "./status";
 
-const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const TEAM = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 
 function column(entities: string[]) {
@@ -42,38 +43,20 @@ function peopleIn(a: ActionContext, f: Field): string[] {
   return Array.isArray(v) ? v.map(String) : [];
 }
 
-/** The GitHub logins of people: GitHub names each linked account by its id (`GET /user/{id}`). The stored login is
- *  never used as it is: its account may have renamed itself, and someone else may have taken the old login. A changed
- *  login is kept on the link. `missing`: the names of the people without a link, or whose account GitHub did not name. */
-async function loginsOf(a: ActionContext, api: Api, provider: GitHub, userIds: string[]): Promise<{ logins: string[]; missing: string[] }> {
-  const links = identities.accountsOf(a.ctx, "github", userIds);
-  const logins: string[] = [];
-  const missing: string[] = [];
-  for (const uid of userIds) {
-    const link = links.get(uid);
-    if (!link) {
-      missing.push(a.graph.userName(uid) || uid);
-      continue;
-    }
-    const r = await provider.call(api, "GET", `/user/${encodeURIComponent(link.external_id)}`, { ok: [404] });
-    const body = (r.jsonOr({}) ?? {}) as Record<string, any>;
-    const login: string | null = r.status < 400 && String(body.id ?? "") === link.external_id && typeof body.login === "string" ? body.login : null;
-    if (login && LOGIN.test(login) && login !== link.login) {
-      a.ctx.db.tx(() => identities.refreshLogin(a.ctx, "github", link.external_id, login));
-    }
-    if (login && LOGIN.test(login)) {
-      if (!logins.some((l) => l.toLowerCase() === login!.toLowerCase())) logins.push(login);
-    } else missing.push(a.graph.userName(uid) || uid);
-  }
-  return { logins, missing };
-}
-
 /** The people that a step names: a People column of the item, and logins or `org/team` names in a template. */
 function named(a: ActionContext, step: RemoteAction): { userIds: string[]; logins: string[]; teams: string[]; bad: string[] } {
   const f = peopleColumn(a, step, "people_field_id", false);
   const userIds = f ? peopleIn(a, f) : [];
   const logins: string[] = [], teams: string[] = [], bad: string[] = [];
-  for (const raw of splitList(a.tokens.render(step.config.logins || ""))) {
+  // A token of a People column in the text names people, not their names as text: they go through their links too.
+  let text = String(step.config.logins || "");
+  for (const token of new Set(templateTokens(text))) {
+    const ids = peopleOfToken(a, token);
+    if (!ids) continue;
+    for (const uid of ids) if (!userIds.includes(uid)) userIds.push(uid);
+    text = text.split(`{${token}}`).join("");
+  }
+  for (const raw of splitList(a.tokens.render(text))) {
     const name = raw.replace(/^@/, "");
     if (TEAM.test(name)) teams.push(name);
     else if (LOGIN.test(name)) logins.push(name);
@@ -115,7 +98,7 @@ export class Assign extends RemoteAction {
   static settings = [
     column(["Issue", "PullRequest"]),
     { ...PEOPLE_COLUMN, label: "People column (optional)", help: "The people of this column on the item, by their linked GitHub accounts" },
-    { key: "logins", type: "template", label: "GitHub users (optional)", placeholder: "octocat, {Owner}", help: "Logins separated by commas, or {tokens}" },
+    { key: "logins", type: "template", label: "GitHub users (optional)", placeholder: "octocat, {Owner}", help: "Logins separated by commas, or {tokens}. The token of a People column gives the people's linked GitHub accounts" },
   ];
 
   async run(a: ActionContext): Promise<Record<string, unknown>> {

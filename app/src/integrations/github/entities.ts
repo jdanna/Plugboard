@@ -33,9 +33,9 @@ export const CHECKS = { passing: "Passing", failing: "Failing", pending: "Pendin
 const LIST_HINT = "Separate values with commas. Replaces every value.";
 const repoField = () => w("repo", "Repository", "text", { required: true, hint: "owner/name: one of the connection's repositories" });
 const people = () => [
-  w("assignees", "Assignees", "text", { hint: `GitHub logins. ${LIST_HINT}` }),
-  input("assignees_add", "Add assignees", "text", { hint: "GitHub logins, separated by commas" }),
-  input("assignees_remove", "Remove assignees", "text", { hint: "GitHub logins, separated by commas" }),
+  w("assignees", "Assignees", "text", { hint: `GitHub logins, or the token of a People column (the people's linked GitHub accounts). ${LIST_HINT}` }),
+  input("assignees_add", "Add assignees", "text", { hint: "GitHub logins separated by commas, or the token of a People column" }),
+  input("assignees_remove", "Remove assignees", "text", { hint: "GitHub logins separated by commas, or the token of a People column" }),
   w("labels", "Labels", "text", { hint: `Label names. ${LIST_HINT}` }),
   input("labels_add", "Add labels", "text", { hint: "Label names, separated by commas" }),
   input("labels_remove", "Remove labels", "text", { hint: "Label names, separated by commas" }),
@@ -73,7 +73,7 @@ export const PULL_REQUEST = new EntitySpec("PullRequest", "Pull request", { upda
     f("status", "Status", "status"), w("state", "State", "text", { hint: "open or closed (merged is read only)" }),
     f("author", "Opened by"), f("draft", "Draft", "bool"), f("head", "Branch"), f("base", "Into"), f("head_sha", "Head commit"),
     f("review", "Review"), f("reviewers", "Reviewers asked"),
-    input("reviewers_add", "Ask for review", "text", { hint: "GitHub logins or org/team names, separated by commas" }),
+    input("reviewers_add", "Ask for review", "text", { hint: "GitHub logins or org/team names separated by commas, or the token of a People column" }),
     f("checks", "Checks"), ...people(),
     f("closes", "Closes issues"), f("item_keys", "Items named"), f("closes_keys", "Items it closes"),
     f("additions", "Lines added", "number"), f("deletions", "Lines removed", "number"), f("changed_files", "Files", "number"),
