@@ -6,7 +6,7 @@ import { FIELD_TYPES, IMPORT_FILTERS, type RecordData } from "../src/integration
 import { ENTITIES, IMPORT_PROVIDER_FILTERS, IMPORTS, STAGE3_IMPORTS } from "../src/integrations/github/entities";
 import { NODES_QUERY, cutBody, issueFromRest, issueStates, milestoneFromRest, milestoneStates, nodesQuery, normalizeNode, pullFromRest,
   pullStates, recordsOfNodes, releaseFromRest, repoOfUrl, repoVars, repositoryFromRest, searchQueries, webhookRecord,
-  workflowRunFromRest } from "../src/integrations/github/graphql";
+  workflowRunFromNode, workflowRunFromRest } from "../src/integrations/github/graphql";
 import { isGithubWrite, isGraphqlRead } from "../src/integrations/github/isWrite";
 import { escapeValue } from "../src/integrations/github/markdown";
 import { githubStatus, githubTransitions, joinList, splitList } from "../src/integrations/github/status";
@@ -225,6 +225,19 @@ describe("REST normalization", () => {
     expect(r).toMatchObject({ id: "R_kgDOMG9xTg", display: "acme-co/widgets" });
     expect(r.fields).toMatchObject({ archived: true, private: true, description: null, topics: "widgets, api", open_issues: null,
       open_pull_requests: null, stars: 42, database_id: "812345678" });
+  });
+
+  it("gives no minutes for a time that is not a run time", () => {
+    // GitHub changed an old run again months later: 151 days are not a run time.
+    const old = workflowRunFromRest({ ...rest.workflow_run, status: "completed", conclusion: "success", run_started_at: "2026-07-11T10:00:00Z",
+      updated_at: "2026-12-09T20:51:12Z" }, { now: NOW });
+    expect(old.fields.minutes).toBeNull();
+    const node = { __typename: "WorkflowRun", id: "WFR_1", runNumber: 7, runAttempt: 1, url: "https://github.com/acme-co/widgets/actions/runs/1",
+      createdAt: "2026-12-09T16:00:00Z", updatedAt: "2026-12-09T16:03:00Z", checkSuite: { status: "COMPLETED", conclusion: "SUCCESS" } };
+    expect(workflowRunFromNode(node, { now: NOW }).fields.minutes).toBe(3);
+    expect(workflowRunFromNode({ ...node, createdAt: "2026-07-11T10:00:00Z" }, { now: NOW }).fields.minutes).toBeNull();
+    // GraphQL has only the first attempt's start, so a re-run has no minutes from it.
+    expect(workflowRunFromNode({ ...node, runAttempt: 2 }, { now: NOW }).fields.minutes).toBeNull();
   });
 
   it("reads a running workflow run without a clock value", () => {

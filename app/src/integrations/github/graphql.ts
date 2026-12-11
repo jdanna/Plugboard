@@ -462,7 +462,9 @@ export function workflowRunFromNode(node: Node, opts: NormalizeOpts = {}): Recor
     repo, repo_id, workflow: str(obj(node.workflow)?.name), title: str(node.displayTitle), number: num(node.runNumber),
     branch: str(obj(suite.branch)?.name), event: str(node.event), actor: login(suite.creator), commit: str(obj(suite.commit)?.oid),
     workflow_file: fileName(obj(node.file)?.path), run_status: status, conclusion: lower(suite.conclusion), started: day(node.createdAt),
-    minutes: status === "completed" ? minutes(node.createdAt, node.updatedAt) : null, attempt: num(node.runAttempt), url: str(node.url),
+    // GraphQL gives only the first attempt's start: after a re-run the time from it is not the run's time.
+    minutes: status === "completed" && (num(node.runAttempt) ?? 1) <= 1 ? minutes(node.createdAt, node.updatedAt) : null,
+    attempt: num(node.runAttempt), url: str(node.url),
     database_id: runIdOf(node.url),
   };
   return finish("WorkflowRun", String(node.id), runName(repo, fields.workflow, node.runNumber), fields, str(node.updatedAt), now);
@@ -476,10 +478,18 @@ export function fileName(path: unknown): string | null {
   return name || null;
 }
 
-/** Minutes between two timestamps, to a tenth; null when one is missing. */
+/** GitHub stops a workflow run after 35 days. A longer time is not a run time. */
+export const MAX_RUN_MINUTES = 35 * 24 * 60;
+
+/** The minutes a completed run took, to a tenth: from its start to its last change. Null when one time is missing, and
+ *  null when the answer is not possible. GitHub gives no end time of a run. `updatedAt` is the end for a new run, but
+ *  GitHub changes it again later (a re-run, a deleted log), so an old run can show months. No value is better than a
+ *  wrong one. */
 function minutes(from: unknown, to: unknown): number | null {
   const a = Date.parse(String(from ?? "")), b = Date.parse(String(to ?? ""));
-  return Number.isNaN(a) || Number.isNaN(b) ? null : tenths(Math.max(0, b - a) / 60_000);
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  const m = Math.max(0, b - a) / 60_000;
+  return m > MAX_RUN_MINUTES ? null : tenths(m);
 }
 
 const runName = (repo: string | null, workflow: unknown, number: unknown) =>
