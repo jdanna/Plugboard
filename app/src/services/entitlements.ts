@@ -68,7 +68,7 @@ export function lifecycleStatus(ctx: Pick<Ctx, "db">): LifecycleStatus {
 }
 
 /** Job kinds that do not run while the customer is suspended or cancelled (they stay pending until it is active again). */
-export const PAUSED_JOB_KINDS = new Set(["run_automations", "run_schedule", "fan_out_webhooks", "deliver_webhook", "integration_sync"]);
+export const PAUSED_JOB_KINDS = new Set(["run_automations", "run_schedule", "fan_out_webhooks", "deliver_webhook", "integration_sync", "record_refresh"]);
 
 export function jobsPaused(db: Db): boolean {
   const s = lifecycle(db).status;

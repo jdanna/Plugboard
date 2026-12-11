@@ -11868,6 +11868,39 @@
     ],
     "title": "TilesOut",
     "type": "object"
+   },
+   "RecordRefreshOut": {
+    "type": "object",
+    "title": "RecordRefreshOut",
+    "required": [
+     "started",
+     "total",
+     "done",
+     "batch",
+     "gap_seconds"
+    ],
+    "properties": {
+     "started": {
+      "type": "boolean",
+      "title": "Started"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "done": {
+      "type": "integer",
+      "title": "Done"
+     },
+     "batch": {
+      "type": "integer",
+      "title": "Batch"
+     },
+     "gap_seconds": {
+      "type": "integer",
+      "title": "Gap Seconds"
+     }
+    }
    }
   }
  },
@@ -22936,6 +22969,49 @@
     "tags": [
      "public links"
     ]
+   }
+  },
+  "/api/v1/fields/{field_id}/records/refresh": {
+   "post": {
+    "tags": [
+     "integrations"
+    ],
+    "summary": "Refresh Records",
+    "operationId": "refresh_records_api_v1_fields__field_id__records_refresh_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "field_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Field Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RecordRefreshOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    }
    }
   }
  }

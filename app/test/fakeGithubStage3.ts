@@ -64,6 +64,8 @@ const LEVEL: Record<string, number> = { read: 1, write: 2 };
 export class FakeGithubStage3 extends FakeGithub {
   workflows: FakeWorkflow[] = [];
   runs: FakeRun[] = [];
+  /** The jobs of a run, by the run's id (`GET …/actions/runs/<id>/jobs`). A run without an entry has no jobs. */
+  jobs = new Map<number, Obj[]>();
   releases: FakeRelease[] = [];
   /** Sub-issue node id → parent node id. */
   parents = new Map<string, string>();
@@ -264,6 +266,10 @@ export class FakeGithubStage3 extends FakeGithub {
       return r ? json(this.restRun(r)) : json({ message: "Not Found" }, 404);
     }
     const workflowOf = (key: string) => this.workflows.find((w) => w.repo === repo.full_name && (w.file === decodeURIComponent(key) || String(w.id) === key));
+    if ((m = /^\/actions\/runs\/(\d+)\/jobs$/.exec(rest)) && !write) {
+      const list = this.jobs.get(Number(m[1])) ?? [];
+      return json({ total_count: list.length, jobs: list });
+    }
     if ((rest === "/actions/runs" || (m = /^\/actions\/workflows\/([^/]+)\/runs$/.exec(rest))) && !write) {
       let w: FakeWorkflow | undefined;
       if (rest !== "/actions/runs") {

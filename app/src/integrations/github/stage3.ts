@@ -18,7 +18,7 @@ import type { IntegrationConnection } from "../../models";
 import { type Choice, type ConnectionDetails, IntegrationError, type RecordData, type RemoteChange, type SyncHints } from "../base";
 import type { Api, ApiResponse } from "../http";
 import { RUN_STATUS } from "./entities";
-import { REPO_RELEASES_QUERY, SUB_ISSUES_QUERY, fileName, normalizeNode, releaseFromRest, repoVars } from "./graphql";
+import { MAX_RUN_MINUTES, REPO_RELEASES_QUERY, SUB_ISSUES_QUERY, fileName, normalizeNode, releaseFromRest, repoVars } from "./graphql";
 import { normalizeOpts } from "./namedItems";
 import { RepoIndex } from "./repos";
 import { splitList } from "./status";
@@ -575,4 +575,57 @@ export async function addSubIssue(host: Stage3Host, api: Api, parent: { repo: st
   if (permissionLevel(api.settings, "issues") < 2) throw permissionRefusal("change issues", "Issues");
   await host.call(api, "POST", `/repos/${parent.repo}/issues/${parent.number}/sub_issues`,
     { json: { sub_issue_id: child.id, ...(replace ? { replace_parent: true } : {}) } });
+}
+
+// ── the time a run took ──
+
+/** Runs whose jobs are read at the same time, and the pages of 100 jobs read for one run. */
+const RUN_TIME_PARALLEL = 6;
+const RUN_JOB_PAGES = 5;
+
+/** The minutes of a completed run from its jobs: from the first job's creation to the last job's end, of the run's
+ *  latest attempt. This is the time that GitHub shows. A run has no end time of its own, and its `updatedAt` changes
+ *  again later, so the time to `updatedAt` is wrong for an old run. `filter=latest` also gives jobs of an earlier
+ *  attempt that the re-run did not repeat: they do not count. null: no job of the attempt has both times. */
+export function jobMinutes(jobs: Obj[], attempt: number | null): number | null {
+  let start = Infinity;
+  let end = -Infinity;
+  for (const j of jobs) {
+    if (attempt !== null && Number(j.run_attempt ?? attempt) !== attempt) continue;
+    const a = Date.parse(text(j.created_at) || text(j.started_at));
+    const b = Date.parse(text(j.completed_at));
+    if (Number.isNaN(a) || Number.isNaN(b)) continue;
+    start = Math.min(start, a);
+    end = Math.max(end, b);
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const m = Math.max(0, end - start) / 60_000;
+  return m > MAX_RUN_MINUTES ? null : Math.round(m * 10) / 10;
+}
+
+/** Set `minutes` of each completed run among these records from the run's jobs (one request for a run, `Actions`
+ *  read). A run whose jobs cannot be read keeps the value it has. The poll reads a run only when it changed, so a
+ *  completed run costs this request once. */
+export async function runTimes(host: Stage3Host, api: Api, recs: RecordData[]): Promise<void> {
+  if (permissionLevel(api.settings, "actions") < 1) return;
+  const todo = recs.filter((r) => !r.deleted && r.fields?.run_status === "completed" && text(r.fields.repo) && text(r.fields.database_id));
+  for (let i = 0; i < todo.length; i += RUN_TIME_PARALLEL) {
+    await Promise.all(todo.slice(i, i + RUN_TIME_PARALLEL).map(async (rec) => {
+      try {
+        const jobs: Obj[] = [];
+        for (let page = 1; page <= RUN_JOB_PAGES; page++) {
+          const r = await host.call(api, "GET", `/repos/${text(rec.fields.repo)}/actions/runs/${text(rec.fields.database_id)}/jobs`,
+            { params: { filter: "latest", per_page: PAGE, page } });
+          const list = listOf(r, "jobs");
+          jobs.push(...list);
+          if (list.length < PAGE) break;
+        }
+        const attempt = Number(rec.fields.attempt);
+        const m = jobMinutes(jobs, Number.isFinite(attempt) && attempt > 0 ? attempt : null);
+        if (m !== null) rec.fields.minutes = m;
+      } catch (e) {
+        if (!(e instanceof IntegrationError)) throw e; // the run is read: its time stays as it is
+      }
+    }));
+  }
 }

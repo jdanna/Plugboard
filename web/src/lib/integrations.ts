@@ -161,3 +161,16 @@ export function chosenFilters(filters: ImportFilterMeta[], chosen: Record<string
 /** The provider's own filters of an import (none for most). */
 export const importFilters = (spec: ImportSpecMeta | undefined): ImportFilterMeta[] =>
   ((spec as (ImportSpecMeta & { extra_filters?: ImportFilterMeta[] }) | undefined)?.extra_filters) ?? [];
+
+/** The answer of `POST /fields/{id}/records/refresh`: the refresh of a record column runs as a job on the server. */
+export interface RecordRefresh { started: boolean; total: number; done: number; batch: number; gap_seconds: number }
+
+/** What to tell the person who started a refresh: how many records, and about how long it takes. */
+export function refreshNote(r: RecordRefresh, service: string): string {
+  if (!r.total) return "No item of this column links a record";
+  const left = Math.max(0, r.total - r.done);
+  const minutes = Math.ceil(Math.max(0, Math.ceil(left / Math.max(1, r.batch)) - 1) * r.gap_seconds / 60);
+  const time = minutes < 1 ? "It takes a moment." : `It takes about ${minutes} minute${minutes === 1 ? "" : "s"}.`;
+  const count = `${r.total.toLocaleString("en-US")} record${r.total === 1 ? "" : "s"}`;
+  return r.started ? `Reading ${count} from ${service} again. ${time}` : `A refresh of this column runs already (${r.done.toLocaleString("en-US")} of ${count}). ${time}`;
+}

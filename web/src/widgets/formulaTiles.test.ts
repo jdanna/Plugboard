@@ -109,3 +109,15 @@ describe("the function list", () => {
     expect(searchFunctions(groups, "zzz")).toEqual([]);
   });
 });
+
+import { refreshNote } from "../lib/integrations";
+
+describe("the note of a record column's refresh", () => {
+  const base = { started: true, total: 250, done: 0, batch: 100, gap_seconds: 90 };
+  it("names the count and the time", () => {
+    expect(refreshNote(base, "GitHub")).toBe("Reading 250 records from GitHub again. It takes about 3 minutes.");
+    expect(refreshNote({ ...base, total: 1 }, "GitHub")).toBe("Reading 1 record from GitHub again. It takes a moment.");
+    expect(refreshNote({ ...base, total: 0 }, "GitHub")).toBe("No item of this column links a record");
+    expect(refreshNote({ ...base, started: false, done: 100 }, "GitHub")).toBe("A refresh of this column runs already (100 of 250 records). It takes about 2 minutes.");
+  });
+});

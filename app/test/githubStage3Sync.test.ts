@@ -42,6 +42,25 @@ describe("workflow runs through webhook hints", () => {
     expect(reload(c).last_error).toBeNull();
   });
 
+  it("an old run that GitHub changed again shows the time of its jobs, not the time to its last change", async () => {
+    const { gh, org, web } = world;
+    const c = await ready();
+    failedRunsBoard(c);
+    // Made in July, changed again in December: 151 days from its start to its last change, but 3 minutes of work.
+    const run = gh.addRun(web, { status: "completed", conclusion: "failure", created_at: "2026-07-11T10:00:00Z", updated_at: "2026-12-09T20:51:12Z" });
+    gh.jobs.set(run.id, [
+      { run_attempt: run.run_attempt, created_at: "2026-07-11T10:00:00Z", started_at: "2026-07-11T10:00:05Z", completed_at: "2026-07-11T10:02:00Z" },
+      { run_attempt: run.run_attempt, created_at: "2026-07-11T10:00:01Z", started_at: "2026-07-11T10:00:09Z", completed_at: "2026-07-11T10:03:00Z" },
+    ]);
+    const [rec] = await github().fetch(await apiOf(c), "WorkflowRun", [run.node_id]);
+    expect(rec.fields.minutes).toBe(3);
+    // Without jobs to read, the value is empty: 151 days are not a run time.
+    gh.jobs.delete(run.id);
+    const [bare] = await github().fetch(await apiOf(c), "WorkflowRun", [run.node_id]);
+    expect(bare.fields.minutes).toBeNull();
+    void org;
+  });
+
   it("a run that is first seen in progress gets its item when it fails, and a run that succeeds gets none", async () => {
     const { gh, org, web } = world;
     const c = await ready();

@@ -1,4 +1,4 @@
-import { ChevronDownIcon, EyeNoneIcon, Pencil1Icon, PlusIcon, TextIcon, TrashIcon, WidthIcon } from "@radix-ui/react-icons";
+import { ChevronDownIcon, EyeNoneIcon, Pencil1Icon, PlusIcon, ReloadIcon, TextIcon, TrashIcon, WidthIcon } from "@radix-ui/react-icons";
 import { useContext, useRef, useState, useSyncExternalStore } from "react";
 import { useConfirm } from "../components/ui/confirm";
 import { Tip } from "../components/ui/primitives";
@@ -6,9 +6,10 @@ import { ActionMenu, nativeContextMenu, WithContextMenu, type MenuEntry } from "
 import { TypeIcon } from "../fields/icons";
 import { fitWidth } from "../fields/measure";
 import { fieldUI } from "../fields/registry";
-import { linksBoards, typeLabel } from "../fields/types";
+import { linksBoards, linksRecords, typeLabel } from "../fields/types";
 import { api, isPublic } from "../lib/api";
-import { boardDataKeys, setOwnWidths, useApiAction } from "../lib/hooks";
+import { boardDataKeys, setOwnWidths, useApiAction, useMeta } from "../lib/hooks";
+import { providerOf, refreshNote, type RecordRefresh } from "../lib/integrations";
 import { HEADER_STYLES, type Field } from "../lib/types";
 import { cx } from "../lib/util";
 import { findField, useBoardCtx } from "./context";
@@ -91,6 +92,13 @@ export function HeaderRow({ board, allRows, groupRows, fields, width, setWidths,
     await run(() => api.del(`/fields/${f.id}`), { failed: "Couldn't delete column", invalidate: boardDataKeys() });
   };
 
+  const { data: meta } = useMeta();
+  const serviceOf = (f: Field) => providerOf(meta, f.config.provider as string | undefined)?.label ?? "the service";
+  /** Reads every record that the column's cells link again (a job on the server): a record that changed long ago, or
+   *  whose values were computed wrong, gets its values of now. */
+  const refreshRecords = (f: Field) => run(() => api.post<RecordRefresh>(`/fields/${f.id}/records/refresh`, {}),
+    { failed: "Couldn't start the refresh", ok: (r) => refreshNote(r, serviceOf(f)) });
+
   const summaryToggle = useSummaryToggle(board);
   const menu = (f: Field): MenuEntry[] => [
     canEdit && { label: "Edit column", icon: <Pencil1Icon />, onSelect: () => openField(f) },
@@ -104,6 +112,7 @@ export function HeaderRow({ board, allRows, groupRows, fields, width, setWidths,
       kind: "sub", label: "Header", icon: <TextIcon />,
       items: HEADER_STYLES.map((h): MenuEntry => ({ kind: "check", label: h.label, checked: (f.header ?? "both") === h.value, onChange: () => patchField(f, { header: h.value }) })),
     },
+    canEdit && !isPublic() && linksRecords(f.type) && { label: `Refresh from ${serviceOf(f)}`, icon: <ReloadIcon />, onSelect: () => refreshRecords(f) },
     onHide && !f.is_primary && { label: "Hide", icon: <EyeNoneIcon />, onSelect: () => onHide(f.id) },
     canEdit && summaryToggle,
     canEdit && !f.is_primary && { kind: "separator" },

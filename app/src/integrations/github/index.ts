@@ -42,7 +42,7 @@ import { appJwt } from "./jwt";
 import { RepoIndex, listRepos, renamedRepos } from "./repos";
 import {
   type Stage3Host, STAGE3_PERMISSION, createDraftRelease, kindReadable, listStage3, matchesStage3, pollStage3, readsStage3, refreshInstallation,
-  stage3Access, stage3Choices, stage3HintsWanted, stage3Notice, subIssues,
+  runTimes, stage3Access, stage3Choices, stage3HintsWanted, stage3Notice, subIssues,
 } from "./stage3";
 import { githubStatus, githubTransitions, listField, splitList } from "./status";
 
@@ -688,7 +688,9 @@ export class GitHub extends Provider {
     const nodes = await this.readNodes(api, clean);
     // A record out of reach (a repository taken out of the installation's selection) is not gone: no record for it.
     const reach = clean.map((id, i) => [id, nodes[i]] as const).filter(([, n]) => n !== UNREACHABLE);
-    return recordsOfNodes(entity, reach.map(([id]) => id), reach.map(([, n]) => n), normalizeOpts(api));
+    const recs = recordsOfNodes(entity, reach.map(([id]) => id), reach.map(([, n]) => n), normalizeOpts(api));
+    if (entity === "WorkflowRun") await runTimes(this.stage3, api, recs);
+    return recs;
   }
 
   /** The connection's repository of this name (any case; an earlier name or its node id too), or an error. */
@@ -911,6 +913,7 @@ export class GitHub extends Provider {
       const made = time(obj(n)?.createdAt);
       out.push({ entity: found.entity, record: found.record, op: made !== null && made >= begin ? "seen" : "updated" });
     });
+    await runTimes(this.stage3, api, out.filter((c) => c.entity === "WorkflowRun").map((c) => c.record));
     if (missing.length) {
       for (const r of api.ctx.db.raw<{ entity: string; external_id: string; display: string }>(
         `SELECT entity, external_id, display FROM external_record WHERE connection_id = ? AND deleted = 0

@@ -12,12 +12,14 @@ import * as connections from "../../integrations/connections";
 import * as crypto from "../../integrations/crypto";
 import * as picker from "../../integrations/picker";
 import * as records from "../../integrations/records";
+import * as refresh from "../../integrations/refresh";
 import { PROVIDERS, getProvider } from "../../integrations/registry";
 import * as sync from "../../integrations/sync";
 import type { ExternalRecord, Field, IntegrationConnection } from "../../models";
 import { requireBoard, requireWorkspace } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
+import { enqueue } from "../../services/events";
 import { ROLE_RANK } from "../../services/instance";
 import * as ratelimit from "../../services/ratelimit";
 import type { HonoEnv } from "../app";
@@ -226,6 +228,18 @@ router.post("/fields/:field_id/records/pick", async (c) => {
   const b = await body(c, RecordPickIn);
   const { conn, provider, entity } = recordColumn(c, act);
   return c.json(options(conn, provider, entity, await picker.pick(ctx, conn, entity.key, b.ids)));
+});
+
+/** "Refresh from the service" of a record column: every record that the column's cells link is read again, in a job
+ *  (integrations/refresh.ts). The answer says how many records it reads; `started` is false while an earlier refresh
+ *  of the column still runs. */
+router.post("/fields/:field_id/records/refresh", (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  recordColumn(c, act);
+  const f = ctx.db.get<Field>("field", uuidParam(c, "field_id"))!;
+  const out = ctx.db.tx(() => refresh.start(ctx, f, (payload, delay) => enqueue(ctx, "record_refresh", payload, { delay })));
+  return c.json({ started: out.started, total: out.total, done: out.done, batch: refresh.REFRESH_BATCH, gap_seconds: refresh.REFRESH_GAP });
 });
 
 /** What the web app opens the service's own file picker with (Google's): a short-lived access token of the connection

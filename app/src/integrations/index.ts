@@ -16,12 +16,14 @@ import { holdsRemoteFiles } from "../fields/integration";
 import { registerJob, registerPass } from "../jobs";
 import "../services/fileStorage";
 import { remoteFiles } from "../services/publicLinks";
+import { enqueue } from "../services/events";
 import { registerPrune } from "../services/retention";
 import { registerSteps } from "./automations";
 import { STEPS as githubSteps } from "./github/actions";
 import { STEPS3 as github3Steps } from "./github/actions3";
 import { STEPS as paddleSteps } from "./paddle/actions";
 import { PROVIDERS } from "./providers";
+import * as refresh from "./refresh";
 import { STEPS as quickbooksSteps } from "./quickbooks/actions";
 import { STEPS as slackSteps } from "./slack/actions";
 import { STEPS as sshSteps } from "./ssh/actions";
@@ -39,6 +41,9 @@ for (const provider of PROVIDERS.values()) {
 
 registerJob("integration_sync", async (ctx, payload) => {
   await sync.run(ctx, String(payload.connection_id));
+});
+registerJob("record_refresh", async (ctx, payload) => {
+  await refresh.slice(ctx, payload, (next, delay) => enqueue(ctx, "record_refresh", next, { delay }));
 });
 registerPass({ name: "integrations", everySeconds: 30, pausable: true, due: (ctx) => sync.nextDue(ctx), run: (ctx) => void sync.duePass(ctx) });
 registerPrune("integration_records", (ctx) => sync.prune(ctx));
