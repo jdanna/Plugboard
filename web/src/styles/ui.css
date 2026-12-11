@@ -301,12 +301,18 @@ label.field > span:first-child, div.field > span:first-child { font-size: 13.5px
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* A share of an allowance used (Billing: automation runs). */
+/* A share of an allowance used (Billing: the limits of the plan). */
 .usage-bar { height: 8px; border-radius: 4px; background: var(--surface-3); overflow: hidden; }
 .usage-bar > span { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
 .usage-bar.warn > span { background: var(--warning); }
 .usage-bar.full > span { background: var(--danger); }
 .usage-bar-text { margin-top: 6px; font-variant-numeric: tabular-nums; }
+.limit-group + .limit-group { margin-top: 20px; }
+.limit-group-title { font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin-bottom: 8px; }
+.limit-row + .limit-row { margin-top: 14px; }
+.limit-row-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.limit-row-text { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.limit-row-full { margin-top: 6px; color: var(--danger); }
 .upload-meter { display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .upload-meter svg { transform: rotate(-90deg); flex-shrink: 0; }
 .upload-meter circle { fill: none; stroke-width: 2.5; }

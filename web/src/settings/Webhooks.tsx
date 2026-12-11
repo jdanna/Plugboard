@@ -6,7 +6,8 @@ import { Checkbox, Field, Modal, Select, Spinner, Switch } from "../components/u
 import { useToast } from "../components/ui/toast";
 import { api, errorMessage } from "../lib/api";
 import { publicEvents } from "../lib/events";
-import { useApiAction, useBoards, useMeta } from "../lib/hooks";
+import { useApiAction, useBoards, useMe, useMeta } from "../lib/hooks";
+import { planLimits, resetDay } from "../lib/plan";
 import type { Webhook } from "../lib/types";
 import { copy, timeAgo } from "../lib/util";
 import { SettingsCard } from "./Section";
@@ -26,6 +27,8 @@ export function Webhooks({ workspaceId, boardId }: { workspaceId: string; boardI
   const shown = (hooks.data ?? []).filter((h) => !boardId || h.board_id === boardId || h.board_id === null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["webhooks", workspaceId] });
   const invalidate = [["webhooks", workspaceId]];
+  // Owners see this month's deliveries against the plan (the hosted service; `/me` gives the limits to owners only).
+  const deliveries = planLimits(useMe().data)?.webhook_deliveries;
   const boardName = (id: string | null) => (id ? boards.data?.find((b) => b.id === id)?.name ?? "Board" : "All boards");
 
   return (
@@ -35,6 +38,13 @@ export function Webhooks({ workspaceId, boardId }: { workspaceId: string; boardI
         <span className="mono"> X-Plugboard-Signature: t=…,v1=HMAC_SHA256(secret, "t.body")</span>.
       </>}>
       {hooks.error && <div className="error-text">{errorMessage(hooks.error)}</div>}
+      {deliveries?.limit ? (
+        <div className={deliveries.used >= deliveries.limit ? "error-text" : "hint"} style={{ marginBottom: 8 }}>
+          {deliveries.used >= deliveries.limit
+            ? `All ${deliveries.limit.toLocaleString()} webhook deliveries of this month are used. Webhooks send nothing until ${resetDay()}.`
+            : `${deliveries.used.toLocaleString()} of ${deliveries.limit.toLocaleString()} webhook deliveries used this month.`}
+        </div>
+      ) : null}
       {hooks.isLoading && <Spinner />}
       {shown.map((h) => (
         <div key={h.id} className="list-row">

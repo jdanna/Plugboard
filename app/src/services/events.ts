@@ -6,7 +6,8 @@
  *     SQLite database), each only when it has something to do. The TenantDO's alarm runs them. */
 import type { Ctx } from "../ctx";
 import { nowIso, uuid } from "../db/sql";
-import { featureOn } from "./entitlements";
+import { edition } from "../edition";
+import { featureOn, webhookDeliveriesLeft } from "./entitlements";
 import { type Actor, SYSTEM, actorDict, actorFrom } from "./actor";
 
 export interface EventType {
@@ -245,7 +246,14 @@ function webhooksWant(ctx: Ctx, event: DomainEvent): boolean {
     ctx.db.raw<{ board_id: string | null; events: string }>(
       "SELECT board_id, events FROM webhook_subscription WHERE workspace_id = ? AND enabled = 1", event.workspace_id,
     ).map((s) => ({ board_id: s.board_id, events: JSON.parse(s.events || "[]") as string[] })));
-  return subs.some((s) => (s.board_id === null || s.board_id === event.board_id) && (s.events.includes("*") || s.events.includes(event.type)));
+  if (!subs.some((s) => (s.board_id === null || s.board_id === event.board_id) && (s.events.includes("*") || s.events.includes(event.type)))) return false;
+  // This month's deliveries are used up: the event is not sent, now or later. Read once a request: with cells, the count
+  // reads every cell's number, and a request can make many events. The fan-out job checks again, exactly.
+  if (ctx.memo("webhook_deliveries_left", () => webhookDeliveriesLeft(ctx)) <= 0) {
+    edition.onWebhookLimit?.(ctx);
+    return false;
+  }
+  return true;
 }
 
 /** Kind → what a job is for, kept in `job.ref` so retention can find unfinished jobs by it. */

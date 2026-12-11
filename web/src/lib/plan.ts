@@ -12,6 +12,8 @@ export interface PlanLimits {
   automation_runs: Used;
   /** Requests that API keys made this month, all keys together. */
   api_requests: Used;
+  /** Outgoing webhook deliveries this month, all subscriptions together. Absent from an older server. */
+  webhook_deliveries?: Used;
   /** All API keys together. */
   api_requests_per_minute: number | null;
   /** Items that API answers return a minute, all keys together. Absent from an older server. */
@@ -43,4 +45,10 @@ export const hasRoom = (u: Used | null | undefined): boolean => !u || u.limit ==
 /** The words after "This is not in your plan.": who can change the plan. */
 export function upgradeHint(me: Me | null | undefined): string {
   return me?.superadmin ? "Change the plan on the Billing page." : "An owner can change the plan on the Billing page.";
+}
+
+/** The first day of the next UTC month, as "January 1": when the monthly counts start again. */
+export function resetDay(now = new Date()): string {
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  return next.toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 }

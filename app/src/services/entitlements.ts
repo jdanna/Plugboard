@@ -35,6 +35,9 @@ export interface Entitlements {
   seats: number;
   storage_bytes: number;
   automation_runs_per_month: number;
+  /** Webhook deliveries a UTC month: one for each event that one subscription sends (retries are free). Absent or 0: no
+   *  limit. The automation step "Send a webhook" is an automation run, not a delivery. */
+  webhook_deliveries_per_month?: number;
   /** Requests a minute, all API keys together. */
   api_requests_per_minute: number;
   /** Items that API answers return a minute, all keys together. Absent or 0: no limit. */
@@ -201,6 +204,47 @@ export function automationRunAllowed(ctx: Pick<Ctx, "db">): boolean {
   const e = entitlements(ctx.db);
   if (!e || !e.automation_runs_per_month) return true;
   return automationRunsUsed(ctx.db) < e.automation_runs_per_month;
+}
+
+// ── webhook deliveries ──
+const HOOKS = "usage:hooks:";
+
+/** Webhook deliveries this UTC month, of all the customer's objects. A delivery is one event sent to one subscription:
+ *  its retries do not count again, and a test ping does not count. */
+export function webhookDeliveriesUsed(db: Db): number {
+  return webhookDeliveriesLocal(db) + (edition.usageElsewhere?.(db)?.webhook_deliveries ?? 0);
+}
+
+/** The deliveries of this object alone: a counter in `_meta`, as for the automation runs. The first read of a month
+ *  counts the month's delivery rows once (and drops older counters). Deleted rows (retention) still count. */
+export function webhookDeliveriesLocal(db: Db): number {
+  const key = HOOKS + thisMonth();
+  const n = db.meta<number>(key);
+  if (typeof n === "number") return n;
+  // Only a subscription's events: not the step "Send a webhook" (an automation run) and not a test ping.
+  const counted = Number(db.value("SELECT count(*) FROM webhook_delivery WHERE created_at >= ? AND subscription_id IS NOT NULL AND event != 'ping'",
+    `${thisMonth()}-01`) ?? 0);
+  db.run("DELETE FROM _meta WHERE key LIKE ? AND key != ?", `${HOOKS}%`, key);
+  db.setMeta(key, counted);
+  return counted;
+}
+
+/** Count `n` deliveries that were queued. */
+export function countWebhookDeliveries(db: Db, n: number): void {
+  if (n > 0) db.setMeta(HOOKS + thisMonth(), webhookDeliveriesLocal(db) + n);
+}
+
+export function webhookDeliveryUsage(db: Db): AutomationRunUsage {
+  const now = new Date();
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+  return { used: webhookDeliveriesUsed(db), limit: entitlements(db)?.webhook_deliveries_per_month || null, resets_at: next };
+}
+
+/** How many more deliveries fit this month. Infinity without a limit. */
+export function webhookDeliveriesLeft(ctx: Pick<Ctx, "db">): number {
+  const limit = entitlements(ctx.db)?.webhook_deliveries_per_month;
+  if (!limit) return Infinity;
+  return Math.max(0, limit - webhookDeliveriesUsed(ctx.db));
 }
 
 // ── API requests ──

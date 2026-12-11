@@ -102,7 +102,7 @@ export interface Edition {
   liveUser?: (ctx: Ctx, kept: Record<string, string>) => User | null | undefined;
   /** What the customer's other objects use, for the limits of files and automation runs (the hosted service, when a
    *  customer has one object per workspace). Undefined: this object holds everything. */
-  usageElsewhere?: (db: Db) => { storage_bytes: number; automation_runs: number } | undefined;
+  usageElsewhere?: (db: Db) => { storage_bytes: number; automation_runs: number; webhook_deliveries: number } | undefined;
   /** "Download everything" (src/backups/downloads.ts): the archives of the customer's other objects, written now (the
    *  hosted service, when a customer has one object per workspace). `name` says what this object's own archive holds.
    *  Undefined: this object holds everything. On a failure it deletes what it wrote, then throws. */
@@ -114,6 +114,8 @@ export interface Edition {
   meExtras?: (ctx: Ctx, userId: string) => Record<string, unknown>;
   /** An automation run was refused because this month's allowance is used up (the hosted owners' email). */
   onRunLimit?: (ctx: Ctx) => void;
+  /** A webhook delivery was dropped because this month's allowance is used up (the hosted owners' email). */
+  onWebhookLimit?: (ctx: Ctx) => void;
   /** Where a board is restored from (api/routes/restores.ts): the hosted nightly exports, or a self-hosted server's own
    *  snapshots. None: nothing to restore from. */
   snapshotSources?: (ctx: Ctx) => SnapshotSource[];

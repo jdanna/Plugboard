@@ -8,7 +8,9 @@
 import type { Ctx } from "../ctx";
 import { nowIso, uuid } from "../db/sql";
 import type { Board, Row, WebhookDelivery, WebhookSubscription, WorkspaceMember } from "../models";
+import { edition } from "../edition";
 import { boardScope, canSeeBoard } from "./access";
+import { countWebhookDeliveries, webhookDeliveriesLeft } from "./entitlements";
 import { type DomainEvent, enqueue } from "./events";
 import { DataGraph, rowUrl } from "./graph";
 import { ROLE_RANK } from "./instance";
@@ -189,7 +191,8 @@ export function eventPayload(ctx: Ctx, event: DomainEvent): Record<string, any> 
   return payload;
 }
 
-/** Queue one delivery job per matching subscription. */
+/** Queue one delivery job per matching subscription, as many as this month's allowance still holds. Each counts as one
+ *  delivery; its retries do not count again. The subscriptions past the allowance get nothing, now or later. */
 export function fanOut(ctx: Ctx, event: DomainEvent): number {
   let subs = ctx.db.all<WebhookSubscription>("webhook_subscription",
     "SELECT * FROM webhook_subscription WHERE workspace_id = ? AND enabled = 1 AND (board_id IS NULL OR board_id = ?)",
@@ -200,12 +203,19 @@ export function fanOut(ctx: Ctx, event: DomainEvent): number {
   if (board && boardScope(ctx, board) !== null) subs = subs.filter((s) => s.board_id === event.board_id);
   subs = stillAllowed(ctx, subs, board);
   if (!subs.length) return 0;
+  const left = webhookDeliveriesLeft(ctx);
+  if (subs.length > left) {
+    edition.onWebhookLimit?.(ctx);
+    subs = subs.slice(0, left);
+    if (!subs.length) return 0;
+  }
   const body = JSON.stringify(eventPayload(ctx, event));
   const now = nowIso();
   for (const sub of subs) {
     const id = ctx.db.insertId("webhook_delivery", { subscription_id: sub.id, event: event.type, url: sub.url, request_body: body, status: "pending", attempts: 0, created_at: now });
     enqueue(ctx, "deliver_webhook", { delivery_id: id }, { maxAttempts: MAX_ATTEMPTS });
   }
+  countWebhookDeliveries(ctx.db, subs.length);
   return subs.length;
 }
 
