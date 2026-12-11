@@ -33,6 +33,8 @@ export const BULK_ROWS = 200;
 export const DUE_BATCH = 50;
 /** Linked records missing from the cache fetched per sync. */
 export const FILL_BATCH = 500;
+/** Records one hourly prune deletes at most. */
+const PRUNE_BATCH = 5000;
 /** A provider that says it has more changes gets the next sync at once (after the runner's MIN_GAP_MS), for at most
  *  this many syncs in a row. Then the syncs go on at the poll interval. */
 export const MAX_MORE_ROUNDS = 20;
@@ -814,14 +816,28 @@ function createItem(ctx: Ctx, conn: IntegrationConnection, provider: Provider, a
   }
 }
 
-/** Cached records no row (live or trashed) links to and nobody has looked at for `days` (retention, hourly). */
+/** Cached records no row (live or trashed) links to and nobody has looked at for `days` (retention, hourly). The linked
+ *  ids are read once, one pass over each record column: a check of each old record against the rows read a board once
+ *  for each record (a minute for 10,000 linked records). */
 export function prune(ctx: Ctx, days = 30): number {
-  return ctx.db.run(
-    `DELETE FROM external_record WHERE id IN (
-       SELECT er.id FROM external_record er WHERE er.fetched_at < ?
-          AND NOT EXISTS (
-            SELECT 1 FROM field f JOIN "row" r ON r.board_id = f.board_id
-             WHERE f.type IN (SELECT value FROM json_each(?)) AND json_extract(f.config, '$.connection_id') = er.connection_id
-               AND json_extract(f.config, '$.entity') = er.entity AND json_extract(r.data, '$."' || f.id || '"') = er.external_id)
-        LIMIT 5000)`, new Date(Date.now() - days * 86_400_000).toISOString(), ids(typesWith("linksRecords")));
+  const before = new Date(Date.now() - days * 86_400_000).toISOString();
+  if (ctx.db.value("SELECT 1 FROM external_record WHERE fetched_at < ? LIMIT 1", before) === undefined) return 0;
+  const linked = new Set<string>();
+  const key = (connectionId: unknown, entity: unknown, externalId: unknown) => JSON.stringify([connectionId, entity, externalId]);
+  for (const f of ctx.db.raw<{ id: string; board_id: string; c: unknown; e: unknown }>(
+    `SELECT id, board_id, json_extract(config, '$.connection_id') AS c, json_extract(config, '$.entity') AS e
+       FROM field WHERE type IN (SELECT value FROM json_each(?))`, ids(typesWith("linksRecords")))) {
+    for (const r of ctx.db.raw<{ v: string | null }>(
+      `SELECT DISTINCT CAST(json_extract(data, ?) AS TEXT) AS v FROM "row" WHERE board_id = ? AND json_type(data, ?) IS NOT NULL`, path(f.id), f.board_id, path(f.id))) {
+      if (r.v !== null) linked.add(key(f.c, f.e, r.v));
+    }
+  }
+  const gone: number[] = [];
+  for (const r of ctx.db.raw<{ id: number; c: string; e: string; x: string }>(
+    "SELECT id, connection_id AS c, entity AS e, external_id AS x FROM external_record WHERE fetched_at < ?", before)) {
+    if (linked.has(key(r.c, r.e, r.x))) continue;
+    gone.push(r.id);
+    if (gone.length >= PRUNE_BATCH) break;
+  }
+  return gone.length ? ctx.db.run("DELETE FROM external_record WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(gone)) : 0;
 }

@@ -183,8 +183,9 @@ export async function preview(ctx: Ctx, conn: IntegrationConnection, choice: Cho
     const got = (await provider.fetch(api, choice.spec.entity, asked)).filter((r) => !r.deleted);
     return { count: choice.ids.length - (asked.length - got.length), sample: got.map((r) => ({ id: r.id, name: r.display, status: r.status, fields: r.fields })) };
   }
-  let count = await provider.countRecords(api, choice.spec.entity, whereOfChoice(choice));
-  const [first, more] = await recordsPage(provider, api, choice);
+  // The count and the first page do not depend on each other: a person waits for both.
+  const [counted, [first, more]] = await Promise.all([provider.countRecords(api, choice.spec.entity, whereOfChoice(choice)), recordsPage(provider, api, choice)]);
+  let count = counted;
   if (count === null && (more === null || more === undefined)) count = first.length;
   return { count, sample: first.slice(0, SAMPLE).map((r) => ({ id: r.id, name: r.display, status: r.status, fields: r.fields })) };
 }

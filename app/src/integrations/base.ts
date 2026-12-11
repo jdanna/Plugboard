@@ -329,6 +329,9 @@ export class Provider {
   pollMinutes = 5;
   /** Requests in flight per connection. */
   maxConcurrency = 5;
+  /** Seconds between two slices of "Refresh from <service>" (`refresh.ts`, 100 records a slice). The default suits a
+   *  service that is asked once for each record. A provider that reads a slice in one or two requests sets less. */
+  refreshGap = 90;
   /** The provider can call `/api/integrations/hooks/<token>` (`verifyWebhook`). */
   webhooks = false;
   /** Plugboard registers that URL with the service itself (`registerWebhook`). */

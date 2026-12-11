@@ -28,6 +28,8 @@ const WRITES = ["/files/upload", "/files/move_v2", "/files/upload_session/", "/f
 /** list_folder's largest page. */
 const PAGE = 2000;
 const SEARCH_MAX = 100;
+/** Linked files read again in one sync after Dropbox reset the cursor. */
+const REREAD = 100;
 /** /files/upload takes up to 150 MB; bigger files go in an upload session. */
 const SINGLE_UPLOAD = 150 * 1024 * 1024;
 /** Bytes per upload session call (a multiple of 4 MB). */
@@ -214,13 +216,10 @@ export class Dropbox extends Provider {
     return meta[".tag"] === "file" ? meta : null;
   }
 
+  /** The files are asked together: the connection's slots (`maxConcurrency`) limit the requests in flight. */
   async fetch(api: Api, _entity: string, ids: string[]): Promise<RecordData[]> {
-    const out: RecordData[] = [];
-    for (const i of ids) {
-      const meta = i.startsWith("id:") ? await this.meta(api, i) : null;
-      if (meta) out.push(record(meta));
-    }
-    return out;
+    const metas = await Promise.all(ids.map((i) => (i.startsWith("id:") ? this.meta(api, i) : null)));
+    return metas.filter((m): m is Record<string, any> => m !== null).map(record);
   }
 
   async startCursor(api: Api): Promise<Record<string, any>> {
@@ -231,15 +230,16 @@ export class Dropbox extends Provider {
   async changes(api: Api, entities: Set<string>, cursor: Record<string, any>, linked: Map<string, Set<string>>): Promise<ChangeSet> {
     if (!entities.has("file")) return { changes: [], cursor: { ...cursor }, more: false };
     if (!cursor.cursor) return { changes: [], cursor: await this.startCursor(api), more: false };
+    if (typeof cursor.reread === "string") return this.reread(api, cursor, linked);
     let page: Record<string, any>;
     try {
       page = await this.call(api, "/files/list_folder/continue", { cursor: cursor.cursor });
     } catch (e) {
       if (!(e instanceof DropboxError) || e.remoteStatus !== 409 || !e.summary.includes("reset")) throw e;
-      // Dropbox reset the cursor (rare): start over from now, and read again what rows link.
-      const fresh = await this.startCursor(api);
-      const recs = await this.fetch(api, "file", [...(linked.get("file") ?? [])].sort());
-      return { changes: recs.map((r) => ({ entity: "file", record: r, op: "updated" })), cursor: fresh, more: false };
+      // Dropbox reset the cursor (rare): start over from now, and read again what rows link. The new cursor is kept
+      // first, and the files are read `REREAD` a sync: all of them in one sync can take longer than a job may run, and
+      // then no cursor is kept and each sync starts over.
+      return this.reread(api, { ...(await this.startCursor(api)), reread: "" }, linked);
     }
     const out: RemoteChange[] = [];
     for (const m of (page.entries ?? []) as Record<string, any>[]) {
@@ -253,25 +253,48 @@ export class Dropbox extends Provider {
     return { changes: out, cursor: { cursor: page.cursor || cursor.cursor }, more: Boolean(page.has_more) };
   }
 
+  /** The next linked files after `cursor.reread` (ids in order), read again after a reset of the cursor. Changes since
+   *  the new cursor wait until every file is read. */
+  private async reread(api: Api, cursor: Record<string, any>, linked: Map<string, Set<string>>): Promise<ChangeSet> {
+    const after = String(cursor.reread ?? "");
+    const left = [...(linked.get("file") ?? [])].sort().filter((i) => i > after);
+    const batch = left.slice(0, REREAD);
+    const recs = await this.fetch(api, "file", batch);
+    const { reread: _done, ...rest } = cursor;
+    const more = left.length > batch.length;
+    return { changes: recs.map((r) => ({ entity: "file", record: r, op: "updated" })), cursor: more ? { ...rest, reread: batch[batch.length - 1] } : rest, more };
+  }
+
   /** Deleted entries name a path, not an id: the cached files at that path (or under it, a deleted folder) are the ones
    *  gone, each in the entry's place, so a file entry later in the page (a move, a file made again) still wins. */
   settle(ctx: Ctx, connectionId: string, changes: RemoteChange[]): RemoteChange[] {
     const isPath = (c: RemoteChange) => c.op === "deleted" && c.record.id.startsWith("path:");
-    const paths = changes.filter(isPath).map((c) => c.record.id.slice(5));
-    if (!paths.length) return changes;
-    const under = (p: string, gone: string) => p === gone || p.startsWith(gone.replace(/\/+$/, "") + "/");
-    const hits = ctx.db.raw<{ external_id: string; p: string | null }>(
+    const trim = (p: string) => p.replace(/\/+$/, "");
+    const gone = new Set(changes.filter(isPath).map((c) => trim(c.record.id.slice(5))));
+    if (!gone.size) return changes;
+    // Each cached file is checked against its own path and the folders above it: a compare of each file with each
+    // deleted path took seconds for a page of deletions.
+    const hits = new Map<string, string[]>();
+    for (const h of ctx.db.raw<{ external_id: string; p: string | null }>(
       `SELECT external_id, lower(json_extract(fields, '$.path')) AS p FROM external_record
-        WHERE connection_id = ? AND entity = 'file' AND deleted = 0 AND json_extract(fields, '$.path') IS NOT NULL`, connectionId)
-      .filter((h) => h.p !== null && paths.some((gone) => under(h.p!, gone)));
+        WHERE connection_id = ? AND entity = 'file' AND deleted = 0 AND json_extract(fields, '$.path') IS NOT NULL`, connectionId)) {
+      if (h.p === null) continue;
+      // A deleted entry names the file's own path, or a folder above it: the path up to one of its "/".
+      const add = (key: string) => {
+        if (!gone.has(key)) return;
+        if (!hits.has(key)) hits.set(key, []);
+        hits.get(key)!.push(h.external_id);
+      };
+      add(h.p);
+      for (let at = h.p.indexOf("/"); at >= 0; at = h.p.indexOf("/", at + 1)) if (at < h.p.length - 1 || at === 0) add(h.p.slice(0, at));
+    }
     const out: RemoteChange[] = [];
     for (const c of changes) {
       if (!isPath(c)) {
         out.push(c);
         continue;
       }
-      const gone = c.record.id.slice(5);
-      for (const h of hits) if (under(h.p!, gone)) out.push({ entity: "file", record: recordData(h.external_id, "", { deleted: true }), op: "deleted" });
+      for (const id of hits.get(trim(c.record.id.slice(5))) ?? []) out.push({ entity: "file", record: recordData(id, "", { deleted: true }), op: "deleted" });
     }
     return out;
   }

@@ -18,6 +18,7 @@ import type { Ctx } from "../../ctx";
 import { ids } from "../../db/sql";
 import type { IntegrationConnection } from "../../models";
 import type { SyncHints } from "../base";
+import { ANY_KIND_SQL } from "./entities";
 import { namesItems, splitRef } from "./namedItems";
 import { RepoIndex } from "./repos";
 import { creatorRepos } from "./stage3";
@@ -56,7 +57,7 @@ export function coreHintsWanted(ctx: Ctx, conn: IntegrationConnection, hints: Sy
   const repoNode = nodes.find((n) => index.isRepoNode(n));
   const records = nodes.filter((n) => !index.isRepoNode(n));
   // A record the cache holds.
-  if (records.length && ctx.db.value(`SELECT 1 FROM external_record WHERE connection_id = ? AND deleted = 0
+  if (records.length && ctx.db.value(`SELECT 1 FROM external_record WHERE connection_id = ? AND ${ANY_KIND_SQL} AND deleted = 0
       AND external_id IN (SELECT value FROM json_each(?)) LIMIT 1`, conn.id, ids(records)) !== undefined) return true;
   for (const ref of hints.refs ?? []) {
     const commit = splitRef(ref);

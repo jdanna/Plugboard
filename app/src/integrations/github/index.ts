@@ -29,7 +29,7 @@ import type { ActionContext } from "../../automations/actions";
 import type { Api, ApiResponse } from "../http";
 import { loginsOf } from "./logins";
 import { register } from "../registry";
-import { ENTITIES, IMPORTS, IMPORT_PROVIDER_FILTERS, STAGE3_IMPORTS } from "./entities";
+import { ANY_KIND_SQL, ENTITIES, IMPORTS, IMPORT_PROVIDER_FILTERS, STAGE3_IMPORTS } from "./entities";
 import {
   COUNT_QUERY, GRAPHQL_HEADERS, ISSUE_TYPES_QUERY, LABELS_QUERY, MILESTONE_ISSUES_QUERY, NODES_BATCH, REPO_ISSUES_QUERY, REPO_MILESTONES_QUERY,
   SEARCH_LIGHT_QUERY, SEARCH_QUERY, issueFromRest, issueStates, milestoneStates, nodesQuery, normalizeNode, pullStates, recordsOfNodes, repoPullsQuery, repoVars,
@@ -184,6 +184,8 @@ export class GitHub extends Provider {
   multipleConnections = true;
   pollMinutes = 5;
   maxConcurrency = 4;
+  /** A slice of a refresh is one GraphQL `nodes(ids:)` request (and the jobs of its completed runs). */
+  refreshGap = 15;
   entities = { ...ENTITIES };
   imports = [...IMPORTS, ...STAGE3_IMPORTS].map((spec) => ({ ...spec, extraFilters: (IMPORT_PROVIDER_FILTERS[spec.key] ?? []).map((f) => ({ ...f })) }));
   choices = { repositories: "Repositories", labels: "Labels", milestones: "Milestones", issue_types: "Issue types", workflows: "Workflows", branches: "Branches" };
@@ -955,7 +957,7 @@ export class GitHub extends Provider {
     await runTimes(this.stage3, api, out.filter((c) => c.entity === "WorkflowRun").map((c) => c.record));
     if (missing.length) {
       for (const r of api.ctx.db.raw<{ entity: string; external_id: string; display: string }>(
-        `SELECT entity, external_id, display FROM external_record WHERE connection_id = ? AND deleted = 0
+        `SELECT entity, external_id, display FROM external_record WHERE connection_id = ? AND ${ANY_KIND_SQL} AND deleted = 0
            AND external_id IN (SELECT value FROM json_each(?))`, api.connId, ids(missing))) {
         // A workflow run or a release out of reach for want of a permission is not gone.
         if (entities.has(r.entity) && kindReadable(api.settings, r.entity)) out.push({ entity: r.entity, record: { id: r.external_id, display: r.display, fields: {}, status: null, version: null, deleted: true }, op: "deleted" });
@@ -985,7 +987,7 @@ export class GitHub extends Provider {
     if (linkedIds.length) {
       for (const r of api.ctx.db.raw<{ entity: string; external_id: string; repo_id: string | null; repo: string | null }>(
         `SELECT DISTINCT entity, external_id, json_extract(fields, '$.repo_id') AS repo_id, COALESCE(json_extract(fields, '$.repo'), json_extract(fields, '$.full_name')) AS repo
-          FROM external_record WHERE connection_id = ? AND external_id IN (SELECT value FROM json_each(?))`, api.connId, ids(linkedIds))) {
+          FROM external_record WHERE connection_id = ? AND ${ANY_KIND_SQL} AND external_id IN (SELECT value FROM json_each(?))`, api.connId, ids(linkedIds))) {
         add(r.repo_id, r.entity === "Repository" ? r.external_id : null, r.repo);
       }
     }
@@ -1032,23 +1034,33 @@ export class GitHub extends Provider {
     const changes: RemoteChange[] = [];
     const full = new Set<string>();
     const issues = entities.has("Issue") || entities.has("PullRequest");
-    for (const name of batch) {
+    // The repositories are asked together (each has its own cursor; the connection's slots limit the requests in
+    // flight), and their changes are merged in the repositories' order.
+    const polled = await Promise.all(batch.map(async (name) => {
       // A repository watched for the first time: changes from the last round on.
       const rc: RepoCursor = { ...(repos[name] ?? { since: String(next.polled_at ?? start) }) };
+      const found: RemoteChange[] = [];
+      let isFull = false, gone = false;
       try {
         if (issues) {
           const r = await this.pollIssues(api, name, rc, entities, start);
-          changes.push(...r.changes);
-          if (r.full) full.add(name);
+          found.push(...r.changes);
+          isFull = r.full;
         }
         // Milestones once a round: not again for a repository that comes back for more issues.
-        if (entities.has("Milestone") && !takeAgain.includes(name)) changes.push(...(await this.pollMilestones(api, name, rc, entities, start)));
+        if (entities.has("Milestone") && !takeAgain.includes(name)) found.push(...(await this.pollMilestones(api, name, rc, entities, start)));
       } catch (e) {
         if (!(e instanceof GithubError) || e.remoteStatus !== 404) throw e;
-        next.repos_at = null; // the repository left the installation: read the list again at the next poll
+        gone = true;
         delete rc.page;
       }
-      repos[name] = rc;
+      return { name, rc, found, isFull, gone };
+    }));
+    for (const r of polled) {
+      changes.push(...r.found);
+      if (r.isFull) full.add(r.name);
+      if (r.gone) next.repos_at = null; // the repository left the installation: read the list again at the next poll
+      repos[r.name] = r.rc;
     }
     next.repos = repos;
     const left = [...new Set([...again.filter((n: string) => !takeAgain.includes(n)), ...batch.filter((n) => full.has(n))])];
@@ -1113,7 +1125,7 @@ export class GitHub extends Provider {
   private versions(api: Api, list: string[]): Map<string, string | null> {
     if (!list.length) return new Map();
     return new Map(api.ctx.db.raw<{ external_id: string; version: string | null }>(
-      "SELECT external_id, version FROM external_record WHERE connection_id = ? AND external_id IN (SELECT value FROM json_each(?))",
+      `SELECT external_id, version FROM external_record WHERE connection_id = ? AND ${ANY_KIND_SQL} AND external_id IN (SELECT value FROM json_each(?))`,
       api.connId, ids(list)).map((r) => [r.external_id, r.version]));
   }
 

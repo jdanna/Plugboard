@@ -2,7 +2,7 @@
  *  changed. A person starts it from the column's menu. The sync cannot do this for old records: a change feed reports
  *  only new changes.
  *
- *  The job `record_refresh` reads `REFRESH_BATCH` records, then queues the next slice `REFRESH_GAP` seconds later, so a
+ *  The job `record_refresh` reads `REFRESH_BATCH` records, then queues the next slice `Provider.refreshGap` seconds later (90 by default), so a
  *  big board stays under the service's request limit. A changed record is told like a change that the sync found: the
  *  rows that link it hear `record.changed`. One refresh runs for a column at a time (`_meta` `record_refresh:<field>`). */
 import type { Ctx } from "../ctx";
@@ -14,6 +14,7 @@ import { getProvider } from "./registry";
 import * as sync from "./sync";
 
 export const REFRESH_BATCH = 100;
+/** The default gap. A provider names its own (`Provider.refreshGap`). */
 export const REFRESH_GAP = 90;
 /** A refresh that did not finish in this time counts as lost: a new one may start. */
 const STALE_MS = 6 * 3600_000;
@@ -108,6 +109,6 @@ export async function slice(ctx: Ctx, payload: Record<string, unknown>, enqueue:
     const done = cur.done + list.length;
     const last = list.length < REFRESH_BATCH;
     ctx.db.setMeta(key(fieldId), { ...cur, done, changed: cur.changed + changed, ...(last ? { finished_at: nowIso() } : {}) });
-    if (!last) enqueue({ field_id: fieldId, after: list[list.length - 1], run: st.started_at }, REFRESH_GAP);
+    if (!last) enqueue({ field_id: fieldId, after: list[list.length - 1], run: st.started_at }, getProvider(conn.provider).refreshGap);
   });
 }

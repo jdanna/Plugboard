@@ -121,6 +121,9 @@ export const RELEASE = new EntitySpec("Release", "Release", { creatable: true, s
 export const CORE_ENTITIES = { Repository: REPOSITORY, Issue: ISSUE, PullRequest: PULL_REQUEST, Milestone: MILESTONE };
 /** Every kind, stage 3 included. */
 export const ENTITIES: Record<string, EntitySpec> = { ...CORE_ENTITIES, WorkflowRun: WORKFLOW_RUN, Release: RELEASE };
+/** SQL for "a record of any kind". A lookup of `external_record` by connection and id needs it: the table's index is
+ *  (connection, kind, id), and without the kind SQLite reads every record of the connection. */
+export const ANY_KIND_SQL = `entity IN (${Object.keys(ENTITIES).map((k) => `'${k}'`).join(", ")})`;
 
 /** GraphQL `__typename` → entity key (the same names). */
 export const TYPENAMES: Record<string, string> = { Repository: "Repository", Issue: "Issue", PullRequest: "PullRequest",

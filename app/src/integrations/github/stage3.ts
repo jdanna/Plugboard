@@ -17,7 +17,7 @@ import { typesWith } from "../../fields/base";
 import type { IntegrationConnection } from "../../models";
 import { type Choice, type ConnectionDetails, IntegrationError, type LightHit, type RecordData, type RemoteChange, type SyncHints } from "../base";
 import type { Api, ApiResponse } from "../http";
-import { RUN_STATUS } from "./entities";
+import { ANY_KIND_SQL, RUN_STATUS } from "./entities";
 import { MAX_RUN_MINUTES, REPO_RELEASES_QUERY, SUB_ISSUES_QUERY, fileName, normalizeNode, releaseFromRest, repoVars, workflowRunFromRest } from "./graphql";
 import { normalizeOpts } from "./namedItems";
 import { RepoIndex } from "./repos";
@@ -304,7 +304,7 @@ export async function pollStage3(host: Stage3Host, api: Api, entities: Set<strin
 function cachedOf(api: Api, list: string[]): Map<string, { version: string | null; fields: Obj }> {
   if (!list.length) return new Map();
   return new Map(api.ctx.db.raw<{ external_id: string; version: string | null; fields: unknown }>(
-    "SELECT external_id, version, fields FROM external_record WHERE connection_id = ? AND external_id IN (SELECT value FROM json_each(?))",
+    `SELECT external_id, version, fields FROM external_record WHERE connection_id = ? AND ${ANY_KIND_SQL} AND external_id IN (SELECT value FROM json_each(?))`,
     api.connId, ids(list)).map((r) => [r.external_id, { version: r.version, fields: parse(r.fields) }]));
 }
 

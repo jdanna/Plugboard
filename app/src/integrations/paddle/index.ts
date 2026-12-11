@@ -29,6 +29,8 @@ const READS = ["customer.read", "subscription.read", "transaction.read", "produc
 const PAGE = 200;
 /** Pages of the catalog a product search reads. */
 const PRODUCT_PAGES = 5;
+/** Pages of prices that a line's price name is looked for in (25 pages: 5,000 prices). */
+const PRICE_PAGES = 25;
 /** Paddle keeps 90 days of events. */
 const EVENT_REACH_MS = 89 * 86_400_000;
 /** Seconds a webhook's timestamp may be off (a replay only wakes a sync). */
@@ -190,6 +192,8 @@ export class Paddle extends Provider {
   webhooks = true;
   /** Paddle's rate limit is per IP address. */
   maxConcurrency = 2;
+  /** A slice of a refresh is one list request (two with the customers' names). */
+  refreshGap = 10;
 
   // ── requests ──
   async authHeaders(api: Api): Promise<Record<string, string>> {
@@ -357,8 +361,12 @@ export class Paddle extends Provider {
     } else if (entity === "Customer") [raws] = await this.list(api, entity, { ...params, ...(text ? { search: text } : {}) });
     else if (!text) [raws] = await this.list(api, entity, params);
     else {
-      if (entity === "Transaction") [raws] = await this.list(api, entity, { ...params, invoice_number: text });
-      const [people] = await this.list(api, "Customer", { search: text, per_page: 10 });
+      // The invoice number and the customers' names are two searches that do not depend on each other.
+      const [byNumber, [people]] = await Promise.all([
+        entity === "Transaction" ? this.list(api, entity, { ...params, invoice_number: text }) : null,
+        this.list(api, "Customer", { search: text, per_page: 10 }),
+      ]);
+      if (byNumber) [raws] = byNumber;
       if (people.length) {
         const seen = new Set(raws.map((r) => r.id));
         const [more] = await this.list(api, entity, { ...params, customer_id: people.map((p) => p.id).join(",") });
@@ -462,7 +470,24 @@ export class Paddle extends Provider {
 
   private async items(api: Api, lines: Record<string, any>[], currency: string): Promise<Record<string, any>[]> {
     const out: Record<string, any>[] = [];
-    let prices: Record<string, any>[] | null = null;
+    // The prices read so far, for every line. A name that they do not hold reads the next page, up to PRICE_PAGES:
+    // one page is not the whole catalog.
+    const prices: Record<string, any>[] = [];
+    let pages = 0, after: string | null = null, whole = false;
+    const named = async (want: string): Promise<Record<string, any> | undefined> => {
+      const is = (p: Record<string, any>) => [p.name, p.description, (p.product ?? {}).name].some((n) => String(n ?? "").toLowerCase() === want);
+      let match = prices.find(is);
+      while (!match && !whole && pages < PRICE_PAGES) {
+        const body: Record<string, any> = await this.call(api, "GET", "/prices", { params: { per_page: PAGE, include: "product", after } });
+        const page: Record<string, any>[] = [...(body.data ?? [])];
+        pages++;
+        prices.push(...page);
+        whole = !page.length || !((body.meta ?? {}).pagination ?? {}).has_more;
+        if (page.length) after = String(page[page.length - 1].id);
+        match = page.find(is);
+      }
+      return match;
+    };
     for (const line of lines) {
       let price = String(line.price ?? "").trim();
       const description = String(line.description ?? "").trim();
@@ -476,9 +501,7 @@ export class Paddle extends Provider {
       if (qty < 1) continue;
       if (price) {
         if (!price.startsWith("pri_")) {
-          prices ??= [...((await this.call(api, "GET", "/prices", { params: { per_page: PAGE, include: "product" } })).data ?? [])];
-          const want = price.toLowerCase();
-          const match = prices.find((p) => [p.name, p.description, (p.product ?? {}).name].some((n) => String(n ?? "").toLowerCase() === want));
+          const match = await named(price.toLowerCase());
           if (!match) throw new IntegrationError(`Paddle has no price named “${price}”`);
           price = match.id;
         }

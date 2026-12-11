@@ -36,6 +36,8 @@ const SOURCE = "plugboard";
 const PAGE = 100;
 /** A search page can hold fewer matches than asked while more follow. */
 const SEARCH_PAGES = 3;
+/** Parents whose records an import asks for together. */
+const CHILD_PARENTS = 5;
 /** Scope keeps 90 days of events. */
 const EVENT_REACH_MS = 89 * 86_400_000;
 /** Seconds a webhook's timestamp may be off (a replay only wakes a sync). */
@@ -367,7 +369,8 @@ export class Scope extends Provider {
     if (entity === "PaymentMilestone") { // listed per scope only
       const wanted = new Set(clean);
       const scopes = [...new Set(clean.map(scopeOf).filter((s): s is string => Boolean(s)))].sort();
-      for (const scopeId of scopes) raws.push(...(await this.milestones(api, scopeId)).filter((r) => wanted.has(r.id)));
+      // The scopes are asked together: the connection's slots limit the requests in flight.
+      for (const list of await Promise.all(scopes.map((scopeId) => this.milestones(api, scopeId)))) raws.push(...list.filter((r) => wanted.has(r.id)));
     } else {
       for (let n = 0; n < clean.length; n += PAGE) raws.push(...((await this.list(api, entity, { ids: clean.slice(n, n + PAGE).join(",") })).data ?? []));
     }
@@ -485,22 +488,24 @@ export class Scope extends Provider {
     const n: number = (after ?? {}).n ?? 0;
     if (n >= parents.length) return [[], null];
     const parent = parents[n];
-    let raws: any[] = [];
-    let more: unknown = null;
-    if (entity === "PaymentMilestone") raws = await this.milestones(api, parent);
-    else if (entity === "ScheduleItem") {
-      try {
-        raws = (await this.list(api, entity, { scope_id: parent })).data ?? [];
-      } catch (e) {
-        if (!(e instanceof ScopeError) || e.remoteStatus !== 404) throw e;
-      }
-    } else {
-      const body = await this.list(api, entity, { [field]: parent, limit: PAGE, after: (after ?? {}).after });
-      raws = body.data ?? [];
-      more = body.has_more ? body.next_cursor : null;
+    const mark = (list: any[], of: string) => list.filter((r) => r && typeof r === "object").map((r) => this.record(entity, { ...r, [field]: r[field] || of }));
+    if (entity === "PaymentMilestone" || entity === "ScheduleItem") {
+      // One request gives all of a parent's records, so several parents are asked together, in the parents' order.
+      const batch = parents.slice(n, n + CHILD_PARENTS);
+      const lists = await Promise.all(batch.map(async (p): Promise<any[]> => {
+        if (entity === "PaymentMilestone") return this.milestones(api, p);
+        try {
+          return (await this.list(api, entity, { scope_id: p })).data ?? [];
+        } catch (e) {
+          if (!(e instanceof ScopeError) || e.remoteStatus !== 404) throw e;
+          return [];
+        }
+      }));
+      return [lists.flatMap((list, i) => mark(list, batch[i])), n + batch.length < parents.length ? { n: n + batch.length } : null];
     }
-    const recs = raws.filter((r) => r && typeof r === "object").map((r) => this.record(entity, { ...r, [field]: r[field] || parent }));
-    return [recs, more ? { n, after: more } : n + 1 < parents.length ? { n: n + 1 } : null];
+    const body = await this.list(api, entity, { [field]: parent, limit: PAGE, after: (after ?? {}).after });
+    const more: unknown = body.has_more ? body.next_cursor : null;
+    return [mark(body.data ?? [], parent), more ? { n, after: more } : n + 1 < parents.length ? { n: n + 1 } : null];
   }
 
   async countRecords(api: Api, entity: string, where: Record<string, any>): Promise<number | null> {

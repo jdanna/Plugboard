@@ -241,6 +241,8 @@ export class QuickBooks extends Provider {
   webhooks = true;
   /** Intuit allows 10 concurrent requests per company. */
   maxConcurrency = 5;
+  /** A slice of a refresh is one query. */
+  refreshGap = 10;
 
   // ── requests ──
   private url(api: Api, path: string): string {
@@ -351,12 +353,15 @@ export class QuickBooks extends Provider {
     let raws: Record<string, any>[];
     if (!text) raws = await this.query(api, entity, "", { order: "MetaData.LastUpdatedTime DESC", limit });
     else {
-      raws = await this.query(api, entity, `${table.search} LIKE ${like(text)}`, { limit });
       const ref = DISPLAY_REF[entity];
+      // Transactions are found by their party's name, too. The two searches do not depend on each other.
+      const [own, parties] = await Promise.all([
+        this.query(api, entity, `${table.search} LIKE ${like(text)}`, { limit }),
+        ref ? this.query(api, ref === "VendorRef" ? "Vendor" : "Customer", `DisplayName LIKE ${like(text)}`, { limit: 10 }) : [],
+      ]);
+      raws = own;
       if (ref) {
-        // Transactions are found by their party's name, too.
-        const party = ref === "VendorRef" ? "Vendor" : "Customer";
-        const found = (await this.query(api, party, `DisplayName LIKE ${like(text)}`, { limit: 10 })).map((p) => p.Id);
+        const found = parties.map((p) => p.Id);
         if (found.length) {
           const seen = new Set(raws.map((r) => r.Id));
           const more = await this.query(api, entity, `${ref} IN (${found.map(q).join(", ")})`, { order: "MetaData.LastUpdatedTime DESC", limit });
@@ -455,8 +460,20 @@ export class QuickBooks extends Provider {
   }
 
   // ── writing ──
-  /** A reference from a name or an id. */
-  async ref(api: Api, entity: string, value: unknown): Promise<Record<string, string>> {
+  /** A reference from a name or an id. One `Api` (a step, a request) asks QuickBooks once for each name: the lines of
+   *  an invoice often name the same product. A name that QuickBooks lacks is asked again, because a step can make it. */
+  ref(api: Api, entity: string, value: unknown): Promise<Record<string, string>> {
+    const key = `quickbooks_ref:${entity}:${String(value).trim()}`;
+    let asked = api.scratch.get(key) as Promise<Record<string, string>> | undefined;
+    if (!asked) {
+      asked = this.findRef(api, entity, value);
+      api.scratch.set(key, asked);
+      asked.catch(() => api.scratch.delete(key));
+    }
+    return asked.then((r) => ({ ...r }));
+  }
+
+  private async findRef(api: Api, entity: string, value: unknown): Promise<Record<string, string>> {
     const text = String(value).trim();
     const nameCol = entity === "Item" || entity === "Account" ? "Name" : "DisplayName";
     if (digits(text)) {
@@ -630,7 +647,8 @@ export class QuickBooks extends Provider {
     try {
       body = { NameOf: "Employee", EmployeeRef: await this.ref(api, "Employee", who) };
     } catch (e) {
-      if (!(e instanceof IntegrationError)) throw e;
+      // Only "no such employee" tries the vendors: a refused or failed request keeps its own message.
+      if (!(e instanceof Missing)) throw e;
       body = { NameOf: "Vendor", VendorRef: await this.ref(api, "Vendor", who) };
     }
     const hours = !isBlank(values.hours) ? toNumber(values.hours) : 0;

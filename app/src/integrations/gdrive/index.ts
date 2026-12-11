@@ -43,6 +43,13 @@ const FILE_FIELDS = "id,name,mimeType,size,modifiedTime,createdTime,parents,driv
   "lastModifyingUser(displayName),starred,shared,webViewLink,trashed,version,description";
 const PAGE = 1000;
 const SEARCH_MAX = 100;
+/** Folder changes of one page whose cached files get their new path, and the files of one folder. */
+const MOVED_FOLDERS = 20;
+const MOVED_FILES = 2000;
+
+/** Upload folders that a request looks for or makes right now, by tenant, connection and path. Two uploads that start
+ *  together share one answer: else each finds no folder and each makes its own. */
+const makingFolders = new Map<string, Promise<string>>();
 const THUMB_SIZES: Record<string, string> = { tile: "s256", large: "s1600" };
 const THUMB_HOSTS = [".googleusercontent.com", ".google.com", ".googleapis.com"];
 const ALL_DRIVES = { supportsAllDrives: "true" };
@@ -304,6 +311,27 @@ export class GoogleDrive extends Provider {
     return names.reverse();
   }
 
+  /** Reads the folders above `parents` that are not known yet, one level at a time, the folders of a level together
+   *  (the connection's slots limit the requests in flight). `path` then answers from memory. Files in 20 folders cost
+   *  the time of the deepest path, not the sum of all paths. */
+  private async warm(api: Api, parents: (string | null)[]): Promise<void> {
+    const folders = this.folders(api), root = await this.root(api);
+    const unknown = (list: (string | null)[]) => [...new Set(list.filter((x): x is string => Boolean(x) && x !== root && !folders.known.has(x!)))];
+    let level = unknown(parents);
+    for (let depth = 0; level.length && depth < 50; depth++) {
+      const got = await Promise.all(level.map((id) => (ID.test(id)
+        ? this.call(api, "GET", `/files/${id}`, { params: { fields: "name,parents", ...ALL_DRIVES }, missingOk: true }) : null)));
+      const up: (string | null)[] = [];
+      level.forEach((id, i) => {
+        const g = got[i];
+        const entry: [string, string | null] = g ? [String(g.name ?? ""), (g.parents ?? [null])[0] ?? null] : ["", null];
+        folders.known.set(id, entry);
+        if (entry[0]) up.push(entry[1]);
+      });
+      level = unknown(up);
+    }
+  }
+
   async record(api: Api, file: Record<string, any>): Promise<RecordData> {
     const parent: string | null = (file.parents ?? [null])[0] ?? null;
     const folder = "/" + (await this.path(api, parent)).join("/");
@@ -324,8 +352,10 @@ export class GoogleDrive extends Provider {
   }
 
   private async records(api: Api, files: Record<string, any>[]): Promise<RecordData[]> {
+    const mine = files.filter((file) => this.isFile(file));
+    await this.warm(api, mine.map((file) => (file.parents ?? [null])[0] ?? null));
     const out: RecordData[] = [];
-    for (const file of files) if (this.isFile(file)) out.push(await this.record(api, file));
+    for (const file of mine) out.push(await this.record(api, file)); // every folder is known: no request
     return out;
   }
 
@@ -337,13 +367,9 @@ export class GoogleDrive extends Provider {
   }
 
   async fetch(api: Api, _entity: string, ids: string[]): Promise<RecordData[]> {
-    const out: RecordData[] = [];
-    for (const i of ids) {
-      if (!ID.test(i)) continue;
-      const file = await this.call(api, "GET", `/files/${i}`, { params: { fields: FILE_FIELDS, ...ALL_DRIVES }, missingOk: true });
-      if (file && this.isFile(file)) out.push(await this.record(api, file));
-    }
-    return out;
+    // The files are asked together: the connection's slots limit the requests in flight.
+    const files = await Promise.all(ids.filter((i) => ID.test(i)).map((i) => this.call(api, "GET", `/files/${i}`, { params: { fields: FILE_FIELDS, ...ALL_DRIVES }, missingOk: true })));
+    return this.records(api, files.filter((file): file is Record<string, any> => Boolean(file)));
   }
 
   async startCursor(api: Api): Promise<Record<string, any>> {
@@ -360,32 +386,88 @@ export class GoogleDrive extends Provider {
     // Files nothing links and no trigger wants are dropped by the sync anyway: skip them before their paths are read.
     const mine = linked.get("file") ?? new Set<string>();
     const wanted = api.unlinkedWanted === null || api.unlinkedWanted.has("file");
-    const out: RemoteChange[] = [];
-    for (const c of (page.changes ?? []) as Record<string, any>[]) {
-      if ((c.changeType ?? "file") !== "file") continue;
+    const list = ((page.changes ?? []) as Record<string, any>[]).filter((c) => (c.changeType ?? "file") === "file");
+    const kept = (c: Record<string, any>) => {
       const file = c.file ?? {};
-      if (file.mimeType === FOLDER) {
-        folders.known.delete(String(file.id)); // renamed or moved: read again for the paths under it
-        continue;
-      }
+      return !c.removed && !file.trashed && Object.keys(file).length > 0 && this.isFile(file) && (wanted || mine.has(String(file.id)));
+    };
+    const moved: string[] = [];
+    for (const c of list) {
+      const file = c.file ?? {};
+      if (file.mimeType !== FOLDER) continue;
+      folders.known.delete(String(file.id)); // renamed or moved: read again for the paths under it
+      if (!c.removed && !file.trashed && file.id) moved.push(String(file.id));
+    }
+    await this.warm(api, list.filter(kept).map((c) => (c.file.parents ?? [null])[0] ?? null));
+    const out: RemoteChange[] = [];
+    for (const c of list) {
+      const file = c.file ?? {};
+      if (file.mimeType === FOLDER) continue;
       if (c.removed || file.trashed) {
         out.push({ entity: "file", record: recordData(String(c.fileId || file.id || ""), "", { deleted: true }), op: "deleted" });
-      } else if (Object.keys(file).length && this.isFile(file) && (wanted || mine.has(String(file.id)))) {
+      } else if (kept(c)) {
         out.push({ entity: "file", record: await this.record(api, file), op: "seen" });
       }
     }
+    // The cached files under a renamed or moved folder, with their new path: Drive reports only the folder. They go
+    // first, so a file's own change in this page wins.
+    const told = new Set(out.map((c) => c.record.id));
+    const under: RemoteChange[] = [];
+    for (const id of [...new Set(moved)].slice(0, MOVED_FOLDERS)) {
+      for (const rec of await this.movedFiles(api, id)) {
+        if (told.has(rec.id) || !(wanted || mine.has(rec.id))) continue;
+        told.add(rec.id);
+        under.push({ entity: "file", record: rec, op: "seen" });
+      }
+    }
+    if (under.length) out.unshift(...under);
     const next = page.nextPageToken;
     return { changes: out, cursor: { page: next || page.newStartPageToken || cursor.page }, more: Boolean(next) };
+  }
+
+  /** The cached files under the folder `id`, as records with the path the folder has now. Empty when the path did not
+   *  change. The folder's earlier path comes from a cached file right in it: without one, files in its subfolders keep
+   *  their path until they change themselves. */
+  private async movedFiles(api: Api, id: string): Promise<RecordData[]> {
+    const db = api.ctx.db;
+    const base = "FROM external_record WHERE connection_id = ? AND entity = 'file' AND deleted = 0";
+    const old = db.value<string>(`SELECT json_extract(fields, '$.folder') ${base} AND json_extract(fields, '$.parent') = ? LIMIT 1`, api.connId, id);
+    if (!old || old === "/") return [];
+    const now = "/" + (await this.path(api, id)).join("/");
+    if (now === "/" || now === old) return [];
+    const out: RecordData[] = [];
+    for (const r of db.raw<{ external_id: string; display: string; status: string | null; fields: string; version: string | null }>(
+      `SELECT external_id, display, status, fields, version ${base}
+          AND (json_extract(fields, '$.folder') = ? OR substr(json_extract(fields, '$.folder'), 1, ?) = ?) LIMIT ${MOVED_FILES}`,
+      api.connId, old, old.length + 1, old + "/")) {
+      const fields = (typeof r.fields === "string" ? JSON.parse(r.fields || "{}") : r.fields ?? {}) as Record<string, any>;
+      const folder = now + String(fields.folder ?? "").slice(old.length);
+      out.push(recordData(r.external_id, r.display, { status: r.status, version: r.version,
+        fields: { ...fields, folder, path: folder.replace(/\/+$/, "") + "/" + String(fields.name ?? "") } }));
+    }
+    return out;
   }
 
   /** The folder of My Drive at `path` (by names, as typed or in any case), made when `create`. A limited connection
    *  finds only the folders Plugboard made: it makes its own beside a folder of the same name that it cannot see, and
    *  without `create` it says that it cannot see the folder. */
-  private async folderId(api: Api, path: string, create = false): Promise<string> {
+  private folderId(api: Api, path: string, create = false): Promise<string> {
+    if (!create) return this.findFolder(api, path, false);
+    const key = JSON.stringify([api.ctx.tenant.id, api.connId, path.toLowerCase()]);
+    let making = makingFolders.get(key);
+    if (!making) {
+      making = this.findFolder(api, path, true).finally(() => makingFolders.delete(key));
+      makingFolders.set(key, making);
+    }
+    return making;
+  }
+
+  private async findFolder(api: Api, path: string, create: boolean): Promise<string> {
     let current = await this.root(api);
     for (const name of path.replaceAll("\\", "/").split("/").map((p) => p.trim()).filter(Boolean)) {
       const found = (await this.call(api, "GET", "/files", { params: {
-        q: `'${current}' in parents and mimeType = '${FOLDER}' and trashed = false and name = '${q(name)}'`, pageSize: 10, fields: "files(id,name)", ...LISTS } })) ?? {};
+        q: `'${current}' in parents and mimeType = '${FOLDER}' and trashed = false and name = '${q(name)}'`, pageSize: 10, orderBy: "createdTime",
+        fields: "files(id,name)", ...LISTS } })) ?? {}; // the oldest of several folders of one name, at every upload
       const hits = found.files ?? [];
       if (hits.length) current = String(hits[0].id);
       else if (create) {

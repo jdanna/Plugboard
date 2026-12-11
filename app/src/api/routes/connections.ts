@@ -154,7 +154,9 @@ router.get("/connections/:connection_id/choices/:kind", async (c) => {
   const kind = c.req.param("kind");
   if (!(kind in provider.choices)) throw new NotFound("No such list");
   ratelimit.check(ctx, `choices:${act.user_id}`, 30);
-  const found = await provider.listChoices(await connections.api(ctx, conn), kind, choiceContext(new URL(c.req.url).searchParams));
+  const api = await connections.api(ctx, conn);
+  api.attempts = 1; // a person waits for the list
+  const found = await provider.listChoices(api, kind, choiceContext(new URL(c.req.url).searchParams));
   return c.json(found.map((x) => ({ value: x.value, label: x.label, hint: x.hint })));
 });
 
@@ -209,6 +211,9 @@ router.post("/fields/:field_id/records/search", async (c) => {
   let stored: ExternalRecord[];
   try {
     const api = await connections.api(ctx, conn);
+    // One attempt: a person waits, and the cached records below are the answer when the service fails. Four attempts
+    // at a 429 with `Retry-After: 60` hold the picker for 3 minutes.
+    api.attempts = 1;
     // A provider's light search (GitHub's issues and pull requests): names only, nothing stored. A hit that the cache
     // holds is answered from the cache, as the board shows it. Any other hit is `pending`: `/records/pick` reads it
     // whole before a cell links it.
@@ -249,10 +254,10 @@ router.post("/fields/:field_id/records/pick", async (c) => {
 router.post("/fields/:field_id/records/refresh", (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);
-  recordColumn(c, act);
+  const { provider } = recordColumn(c, act);
   const f = ctx.db.get<Field>("field", uuidParam(c, "field_id"))!;
   const out = ctx.db.tx(() => refresh.start(ctx, f, (payload, delay) => enqueue(ctx, "record_refresh", payload, { delay })));
-  return c.json({ started: out.started, total: out.total, done: out.done, batch: refresh.REFRESH_BATCH, gap_seconds: refresh.REFRESH_GAP });
+  return c.json({ started: out.started, total: out.total, done: out.done, batch: refresh.REFRESH_BATCH, gap_seconds: provider.refreshGap });
 });
 
 /** What the web app opens the service's own file picker with (Google's): a short-lived access token of the connection
