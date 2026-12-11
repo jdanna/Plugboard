@@ -81,7 +81,11 @@ export const limitedFolderHint = (c: Connection | undefined, service: string) =>
 
 /** Credential fields that belong to an OAuth app: its keys, the environment its keys are for (QuickBooks), the
  *  token that checks its webhooks, and the values of its file picker (Google Drive). The server's app brings all of them. */
-const APP_FIELDS = new Set(["client_id", "client_secret", "environment", "webhook_verifier", "app_id", "api_key"]);
+const APP_FIELDS = new Set([
+  "client_id", "client_secret", "environment", "webhook_verifier", "app_id", "api_key",
+  // A GitHub App's keys.
+  "app_slug", "private_key", "webhook_secret",
+]);
 
 const APP_KEYS = new Set(["client_id", "client_secret"]);
 

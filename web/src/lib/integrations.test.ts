@@ -118,6 +118,15 @@ describe("the server's OAuth app", () => {
     expect(keys(connectFields(dropbox({ server_app: true }), false))).toEqual(["upload_folder"]);
     expect(keys(connectFields(dropbox(), false))).toEqual(["client_id", "client_secret", "upload_folder"]);
   });
+  it("asks for no key of a GitHub App when the server supplies the app", () => {
+    const fields = ["app_id", "app_slug", "client_id", "client_secret", "private_key", "webhook_secret"];
+    const github = (server: boolean) =>
+      ({ key: "github", oauth: true, server_app: server,
+        credential_fields: fields.map((key) => ({ key, type: "text", label: key, required: !server && key !== "webhook_secret" })) }) as unknown as ProviderMeta;
+    expect(keys(connectFields(github(true), false))).toEqual([]);
+    expect(keys(connectFields(github(true), true))).toEqual(fields);
+    expect(keys(connectFields(github(false), false))).toEqual(fields);
+  });
   it("checks and sends only the fields shown", () => {
     const simple = connectFields(optional(qbo({ server_app: true })), false);
     const defaults = { environment: "sandbox" };
