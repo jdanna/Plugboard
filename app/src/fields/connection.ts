@@ -42,10 +42,11 @@ export class ConnectionField extends FieldType {
   }
 
   /** The linked rows' titles: one board on, and as many more as their primary column reads through. */
-  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set()): number {
-    if (seen.has(this.fid) || !this.config.target_board_id) return 0;
+  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set(), room = MAX_CHAIN + 1): number {
+    if (seen.has(this.fid) || !this.config.target_board_id || room <= 0) return 0;
+    if (room <= 1) return 1; // no room for the board's own hops: it is not loaded
     const prim = graph.primaryField(this.targetBoardId);
-    return 1 + (prim ? graph.ftype(prim).hops(graph, new Set([...seen, this.fid])) : 0);
+    return 1 + (prim ? graph.ftype(prim).hops(graph, new Set([...seen, this.fid]), room - 1) : 0);
   }
 
   // ── config lifecycle ──

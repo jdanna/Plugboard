@@ -300,8 +300,9 @@ export class FieldType {
 
   /** How many boards the value reads through, one after the other: 0 for a value of the row itself, 1 for a value of
    *  linked rows, and more when those are values of other boards in turn. It loads the columns of the boards it walks.
-   *  `seen`: columns already being asked about (cycles). */
-  hops(_graph: DataGraph, _seen: ReadonlySet<string> = new Set()): number {
+   *  `seen`: columns already being asked about (cycles). `room`: the most boards to walk on. The answer is at most
+   *  `room`: past it the walk stops, so a long chain does not load every board (MAX_CHAIN + 1 tells "too deep"). */
+  hops(_graph: DataGraph, _seen: ReadonlySet<string> = new Set(), _room = MAX_CHAIN + 1): number {
     return 0;
   }
 

@@ -59,8 +59,8 @@ import { freeName } from "../validation";
 import * as audit from "../audit";
 import { type Fetcher, MondayClient, MondayError, PAGE } from "./client";
 import {
-  FILES, FORMULA, GROUP_COLORS, LINK, MIRROR, PRIMARY, SKIP, colorOf, fileAssets, formulaRefs, hasTime, kindOf, linkKey, pairTwoWay, settingsOf,
-  staticKind, toNumber, translateFormula,
+  FILES, FORMULA, GROUP_COLORS, LINK, MIRROR, PRIMARY, SKIP, colorOf, fileAssets, formulaRefs, hasTime, kindOf, linkKey, optionsNote, pairTwoWay,
+  settingsOf, staticKind, toNumber, translateFormula,
 } from "./mapping";
 import {
   IMPORT_JOB, type ImportRun, MARK, UNDO_JOB, allRuns, busy, dropStage, dropWork, dropWorkPart, failRun, failStoppedRuns, getRun, saveRun, setWorkPart,
@@ -826,6 +826,8 @@ function planColumn(src: Src, c: Dict, users: Map<string, Dict>, includeFiles: b
   else col.read = (it) => kind.value(cv(it, col.id));
   if (col.read && kind.becomes !== PRIMARY && kind.becomes !== FILES) {
     col.config = kind.config(col.settings, { time: timed.has(linkKey(src.id, col.id)) });
+    const note = optionsNote(source, col.title, col.settings);
+    if (note) src.notes.push(note);
   }
   return col;
 }

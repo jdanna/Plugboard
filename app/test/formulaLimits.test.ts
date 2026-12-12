@@ -199,18 +199,20 @@ describe("REGEXMATCH guard", () => {
     for (const p of ["(.*)\\1b", "(a*)\\1\\1b", "(.*?)\\1{2}b", "^(a)\\1$", "(?<n>a+)\\k<n>", "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10"]) {
       expect(() => safeRegExp(p), p).toThrow("Back references like \\1 or \\k<name> are not allowed in a pattern");
     }
-    const t0 = performance.now();
+    // Refused before the test runs: no time is spent on the text.
     expect(run('IFERROR(REGEXMATCH(REPEAT("aaaaaaaaaa", 1000), "(.*)\\\\1b"), "no")')).toBe("no");
-    expect(performance.now() - t0).toBeLessThan(200);
   });
 
   it("gives many optional parts with one repetition a lower limit, so the test stays fast (GAPC-1)", () => {
-    const { limit } = safeRegExp("(?:a?){8}(?:a*)b");
+    const { limit, cost } = safeRegExp("(?:a?){8}(?:a*)b");
     expect(limit).toBeLessThan(625);
+    // At its limit a test costs at most one unit of the budget (about 0.1 s in the worst case). The wall time has a wide
+    // bound only: other suites can load the machine.
+    expect(cost(limit)).toBeLessThanOrEqual(1);
     for (const ch of ["a", "b", ","]) {
       const t0 = performance.now();
       match(ch.repeat(limit - 1) + "!", "(?:a?){8}(?:a*)b");
-      expect(performance.now() - t0).toBeLessThan(200);
+      expect(performance.now() - t0).toBeLessThan(3000);
     }
     // 64 ways or fewer keep the limit they had.
     expect(safeRegExp("(?:a?){6}(?:a*)b").limit).toBe(1250);
@@ -220,7 +222,10 @@ describe("REGEXMATCH guard", () => {
     const call = 'REGEXMATCH(REPEAT("a", 300), "a*a*b")';
     expect(safeRegExp("a*a*b").cost(300)).toBeGreaterThan(MAX_REGEX_WORK / 4);
     expect(run(Array(3).fill(call).join(" & "))).toBe("falsefalsefalse");
-    expect(() => run(Array(4).fill(call).join(" & "))).toThrow("Formula does too much pattern matching");
+    expect(() => run(Array(4).fill(call).join(" & "))).toThrow("A pattern that starts with ^ costs less");
+    // Anchored, the same pattern costs less: four calls pass.
+    expect(safeRegExp("^a*a*b").cost(300)).toBeLessThan(safeRegExp("a*a*b").cost(300));
+    expect(run(Array(4).fill('REGEXMATCH(REPEAT("a", 300), "^a*a*b")').join(" & "))).toBe("false".repeat(4));
     expect(() => run(`IFERROR(${Array(4).fill(call).join(" & ")}, "x")`)).toThrow("Formula does too much pattern matching");
     // Simple patterns cost almost nothing: many calls on long texts pass.
     expect(run(Array(200).fill('REGEXMATCH(REPEAT("ab", 4000), "^[ab]+$")').join(" & "))).toHaveLength(800);

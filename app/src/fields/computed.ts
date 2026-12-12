@@ -34,8 +34,17 @@ function volatileField(graph: DataGraph, fid: unknown, seen: ReadonlySet<string>
 }
 
 /** The hops of a column (FieldType.hops), 0 for a missing one. */
-function hopsOf(graph: DataGraph, f: Field | null, seen: ReadonlySet<string>): number {
-  return f ? graph.ftype(f).hops(graph, seen) : 0;
+function hopsOf(graph: DataGraph, f: Field | null, seen: ReadonlySet<string>, room: number): number {
+  return f ? graph.ftype(f).hops(graph, seen, room) : 0;
+}
+
+/** One board on to the column `fid` of `boardId`, then its own hops: at most `room` in all. With no room left the board
+ *  is not loaded. */
+function onward(graph: DataGraph, boardId: string | null | undefined, fid: unknown, seen: ReadonlySet<string>, room: number): number {
+  if (!boardId || fid === null || fid === undefined || fid === "") return 0;
+  if (room <= 1) return 1;
+  const f = fieldOn(graph, boardId, fid);
+  return f ? 1 + hopsOf(graph, f, seen, room - 1) : 0;
 }
 
 /** A column of `boardId` by id, with the board's columns loaded first (the graph may not have loaded that board yet). */
@@ -89,12 +98,12 @@ export class ReferenceField extends Derived {
       || tooDeep(this, graph, seen);
   }
 
-  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set()): number {
-    if (seen.has(this.fid)) return 0;
+  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set(), room = MAX_CHAIN + 1): number {
+    if (seen.has(this.fid) || room <= 0) return 0;
     const next = new Set([...seen, this.fid]);
     const conn = graph.field(this.config.connection_field_id);
-    const target = fieldOn(graph, conn ? String((conn.config ?? {}).target_board_id ?? "") : null, this.config.target_field_id);
-    return Math.max(hopsOf(graph, conn, next), target ? 1 + hopsOf(graph, target, next) : 0);
+    const board = conn ? String((conn.config ?? {}).target_board_id ?? "") : null;
+    return Math.max(hopsOf(graph, conn, next, room), onward(graph, board, this.config.target_field_id, next, room));
   }
 
   override summaryDefault(numeric: boolean): string {
@@ -290,10 +299,9 @@ export class SubitemMathField extends Derived {
     return !seen.has(this.fid) && (volatileField(graph, this.config.target_field_id, new Set([...seen, this.fid])) || tooDeep(this, graph, seen));
   }
 
-  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set()): number {
-    if (seen.has(this.fid)) return 0;
-    const target = fieldOn(graph, graph.subitemsBoardId(this.field.board_id), this.config.target_field_id);
-    return target ? 1 + hopsOf(graph, target, new Set([...seen, this.fid])) : 0;
+  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set(), room = MAX_CHAIN + 1): number {
+    if (seen.has(this.fid) || room <= 0) return 0;
+    return onward(graph, graph.subitemsBoardId(this.field.board_id), this.config.target_field_id, new Set([...seen, this.fid]), room);
   }
 
   /** The target column of the rows' subitems. */
@@ -512,9 +520,9 @@ export class FormulaField extends Derived {
     return tooDeep(this, graph, seen);
   }
 
-  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set()): number {
+  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set(), room = MAX_CHAIN + 1): number {
     const expr = String(this.config.expression || "");
-    if (seen.has(this.fid) || !expr.trim()) return 0;
+    if (seen.has(this.fid) || !expr.trim() || room <= 0) return 0;
     const next = new Set([...seen, this.fid]);
     let tokens: Set<string>;
     try {
@@ -525,12 +533,13 @@ export class FormulaField extends Derived {
     let most = 0;
     for (const tok of tokens) {
       const t = tok.toLowerCase();
-      if (t === "$row.title") most = Math.max(most, hopsOf(graph, graph.primaryField(this.field.board_id), next));
+      if (most >= room) break;
+      if (t === "$row.title") most = Math.max(most, hopsOf(graph, graph.primaryField(this.field.board_id), next, room));
       else if (t.startsWith("$")) continue;
       else {
         const f = graph.tokenField(this.field.board_id, tok);
         if (f) {
-          most = Math.max(most, hopsOf(graph, f, next));
+          most = Math.max(most, hopsOf(graph, f, next, room));
           continue;
         }
         // `{Column[sub]}`: a column of the rows that a connection links.
@@ -538,8 +547,12 @@ export class FormulaField extends Derived {
         const conn = m ? graph.tokenField(this.field.board_id, m[1]) : null;
         const target = conn && conn.type === "connection" ? String((conn.config ?? {}).target_board_id ?? "") : "";
         if (!m || !conn || !target) continue;
-        graph.boardFields(target);
-        most = Math.max(most, hopsOf(graph, conn, next), 1 + hopsOf(graph, graph.tokenField(target, m[2]), next));
+        most = Math.max(most, hopsOf(graph, conn, next, room));
+        if (room <= 1) most = Math.max(most, 1);
+        else {
+          graph.boardFields(target);
+          most = Math.max(most, 1 + hopsOf(graph, graph.tokenField(target, m[2]), next, room - 1));
+        }
       }
     }
     return most;

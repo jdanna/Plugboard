@@ -5,6 +5,7 @@
  *  are the same, but they're monday's here). */
 import { FUNCTIONS, LAZY } from "../../formula/functions";
 import { calledFunctions, parse } from "../../formula/parser";
+import { MAX_OPTIONS, MAX_OPTION_LABEL } from "../../fields/select";
 
 type Dict = Record<string, any>;
 
@@ -121,6 +122,42 @@ const trimmed = (v: unknown): string => String(v ?? "").trim();
  *  older shape (`labels: {index: label}`, `labels_colors: {index: {color}}`). Trimmed and without repeats as Plugboard sees
  *  them ("Done" and "done " are one option), since it refuses the column otherwise. */
 export function statusOptions(settings: Dict): Dict[] {
+  return fitOptions(statusLabels(settings)).options;
+}
+
+/** The options of a select column, as fields/select.ts takes them on a new save: at most MAX_OPTIONS, each label at most
+ *  MAX_OPTION_LABEL characters, no two the same. `dropped` and `shortened` count what changed. A value that names a
+ *  dropped option is a problem of its item (it is no option of the column). */
+export function fitOptions(list: Dict[]): { options: Dict[]; dropped: number; shortened: number } {
+  const options: Dict[] = [];
+  const seen = new Set<string>();
+  let dropped = 0, shortened = 0;
+  for (const o of list) {
+    const label = optionLabel(o.label);
+    if (label !== String(o.label)) shortened++;
+    if (seen.has(label.toLowerCase())) continue;
+    if (options.length >= MAX_OPTIONS) {
+      dropped++;
+      continue;
+    }
+    seen.add(label.toLowerCase());
+    options.push({ ...o, label });
+  }
+  return { options, dropped, shortened };
+}
+
+/** What `fitOptions` changed in the options of a status or dropdown column, as a note of the import; null for nothing. */
+export function optionsNote(source: string, title: string, settings: Dict): string | null {
+  const list = source === "status" ? statusLabels(settings) : source === "dropdown" ? dropdownLabels(settings) : null;
+  if (!list) return null;
+  const { dropped, shortened } = fitOptions(list);
+  const parts: string[] = [];
+  if (dropped) parts.push(`only its first ${MAX_OPTIONS.toLocaleString("en-US")} labels came in (a column has at most ${MAX_OPTIONS.toLocaleString("en-US")} options)`);
+  if (shortened) parts.push(`${shortened.toLocaleString("en-US")} labels were cut to ${MAX_OPTION_LABEL} characters`);
+  return parts.length ? `'${title}' changed: ${parts.join("; ")}` : null;
+}
+
+function statusLabels(settings: Dict): Dict[] {
   const labels = settings.labels;
   const out: [number, { label: string; color: string | null }][] = [];
   if (Array.isArray(labels)) {
@@ -149,6 +186,10 @@ export function statusOptions(settings: Dict): Dict[] {
 
 /** Labels as Plugboard keeps them (trimmed; Plugboard refuses two that differ only in case or spaces). */
 export function dropdownOptions(settings: Dict): Dict[] {
+  return fitOptions(dropdownLabels(settings)).options;
+}
+
+function dropdownLabels(settings: Dict): Dict[] {
   const labels = settings.labels || [];
   const items: unknown[] = isDict(labels) ? Object.values(labels) : Array.isArray(labels) ? labels : [];
   const out: Dict[] = [];
@@ -201,18 +242,25 @@ function number(cv: Dict): unknown {
   return null;
 }
 
+/** A label as a select column keeps it: trimmed, and cut to MAX_OPTION_LABEL characters. The options (`fitOptions`) and
+ *  the values go through it, so a value finds its cut option. */
+export function optionLabel(v: unknown): string {
+  return String(v ?? "").trim().slice(0, MAX_OPTION_LABEL).trim();
+}
+
 function status(cv: Dict): unknown {
-  return cv.label || text(cv);
+  const v = cv.label || text(cv);
+  return typeof v === "string" ? optionLabel(v) : v;
 }
 
 function labels(cv: Dict): unknown {
   const values = cv.values;
   if (Array.isArray(values)) {
-    const out = values.filter((v) => isDict(v) && v.label).map((v) => v.label);
+    const out = values.filter((v) => isDict(v) && v.label).map((v) => optionLabel(v.label));
     return out.length ? out : null;
   }
   const t = text(cv);
-  return typeof t === "string" ? t.split(",").map((x) => x.trim()).filter(Boolean) : null;
+  return typeof t === "string" ? t.split(",").map((x) => optionLabel(x)).filter(Boolean) : null;
 }
 
 function date(cv: Dict): unknown {

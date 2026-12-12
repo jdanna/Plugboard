@@ -116,6 +116,24 @@ describe("whole-board fast path", () => {
     }
   });
 
+  it("stops the walk of a long chain one board past the limit, without loading the boards after it (DATA-7)", () => {
+    const w = seed(5);
+    const boards = Array.from({ length: 9 }, (_, i) => board(w.ws, `Chain ${i}`));
+    const names = boards.map((b) => field(b, "Name", "text", {}, true));
+    const refs: string[] = [];
+    for (let i = boards.length - 2; i >= 0; i--) {
+      const conn = field(boards[i], "Next", "connection", { target_board_id: boards[i + 1].id, inverse_field_id: null, two_way: false, multiple: true });
+      refs[i] = field(boards[i], "End", "reference", { connection_field_id: conn, target_field_id: i === boards.length - 2 ? names[i + 1] : refs[i + 1], aggregate: "first" });
+    }
+    const g = new DataGraph(ctx);
+    g.loadBoards([boards[0].id]);
+    const t = g.ftype(g.field(refs[0])!);
+    expect(t.hops(g)).toBe(5);
+    // The fifth board on is counted, not read: the walk loaded boards 0 to 4, not 5 to 8.
+    expect(boards.map((b) => g.boards.has(b.id))).toEqual([true, true, true, true, true, false, false, false, false]);
+    expect(t.volatile(g)).toBe(true);
+  });
+
   it("refuses a board whose kept values are not current, and serves it again after the backfill", () => {
     const w = seed(40);
     db.run("UPDATE board SET computed_version = computed_version + 1 WHERE id = ?", w.main.id);

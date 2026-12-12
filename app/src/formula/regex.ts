@@ -294,7 +294,7 @@ export function regexTest(text: string, pattern: string, meter?: RegexMeter): bo
   if (text.length > limit) throw new FormulaError(`The text is too long for this pattern (up to ${limit.toLocaleString("en-US")} characters)`);
   if (meter) {
     meter.regexWork += cost(text.length);
-    if (meter.regexWork > MAX_REGEX_WORK) throw new FormulaError("Formula does too much pattern matching (REGEXMATCH)");
+    if (meter.regexWork > MAX_REGEX_WORK) throw new FormulaError("Formula does too much pattern matching (REGEXMATCH). A pattern that starts with ^ costs less, and a shorter text too");
   }
   return re.test(text);
 }

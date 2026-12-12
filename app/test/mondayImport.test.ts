@@ -465,6 +465,43 @@ describe("the monday.com import", () => {
     expect(slices.filter((p) => p === "comments").length).toBeGreaterThan(10);
   });
 
+  it("brings a dropdown and a status over the option limits in part, says so, and does not fail (GAPC-7)", async () => {
+    const { w, me } = setup();
+    const fake = world(4);
+    const long = `Long ${"x".repeat(295)}`;
+    const many = Array.from({ length: 1_001 }, (_, i) => ({ id: i + 1, name: i === 1 ? long : `Tag ${i}` }));
+    const statuses = Array.from({ length: 1_005 }, (_, i) => ({ index: i, label: i === 0 ? long : `State ${i}` }));
+    fake.boards[0].columns.push({ id: "tags", title: "Tags", type: "dropdown", settings: JSON.stringify({ labels: many }) },
+      { id: "state", title: "State", type: "status", settings: JSON.stringify({ labels: statuses }) });
+    // Item 1 names a tag that is left out, item 2 a status that is left out: each is one problem.
+    const values: [string[], string][] = [[[long, "Tag 5"], long], [["Tag 1000"], "State 3"], [[long], "State 1003"], [["Tag 2", "Tag 3"], long]];
+    fake.items["100"].forEach((it, i) => {
+      const [tags, st] = values[i];
+      it.column_values.push({ id: "tags", type: "dropdown", text: tags.join(", "), value: null, values: tags.map((label) => ({ label })) },
+        { id: "state", type: "status", text: st, value: null, label: st });
+    });
+    const done = await run(fake, w, me, ["100", "200"], { includeFiles: false });
+    expect(done.status).toBe("done");
+    const [deals] = results(done);
+    expect(deals.items).toBe(4);
+    const notes = deals.notes as string[];
+    expect(notes).toContain("'Tags' changed: only its first 1,000 labels came in (a column has at most 1,000 options); 1 labels were cut to 200 characters");
+    expect(notes).toContain("'State' changed: only its first 1,000 labels came in (a column has at most 1,000 options); 1 labels were cut to 200 characters");
+    const field = (name: string) => db.one<{ config: { options: { label: string }[] } }>("field", "SELECT * FROM field WHERE board_id = ? AND name = ?", String(deals.board_id), name)!;
+    for (const name of ["Tags", "State"]) {
+      const opts = field(name).config.options;
+      expect(opts).toHaveLength(1_000);
+      expect(Math.max(...opts.map((o) => o.label.length))).toBe(200);
+    }
+    // The long label finds its cut option. "Tag 1000" and "State 1003" were left out: problems of their items, which come in.
+    const rows = db.raw<{ data: string }>('SELECT data FROM "row" WHERE board_id = ?', String(deals.board_id));
+    for (const name of ["Tags", "State"]) {
+      const cut = (field(name).config.options as { id: string; label: string }[]).find((o) => o.label.startsWith("Long"))!;
+      expect(rows.filter((r) => r.data.includes(cut.id)), name).toHaveLength(2);
+    }
+    expect(deals.problem_count).toBe(2);
+  });
+
   it("refuses more items than one import holds, and holds one page of a large board at a time", async () => {
     const { w, files, me } = setup();
     const fake = world(4);

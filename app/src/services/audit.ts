@@ -10,7 +10,7 @@
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
 import type { Actor } from "./actor";
-import { asciiLower, containsSql } from "./validation";
+import { containsSql } from "./validation";
 
 export interface AuditEvent {
   id: number;
@@ -96,7 +96,7 @@ export function list(ctx: Pick<Ctx, "db">, o: AuditQuery = {}): { items: (AuditE
   if (o.workspace_id) { where.push("e.workspace_id = ?"); args.push(o.workspace_id); }
   if (o.actor_id) { where.push("e.actor_id = ?"); args.push(o.actor_id); }
   // No LIKE with the person's text: a Durable Object refuses a LIKE pattern over 50 bytes. `instr(...) = 1`: starts with.
-  if (o.action) { where.push("(e.action = ? OR instr(lower(e.action), ?) = 1)"); args.push(o.action, asciiLower(`${o.action}.`)); }
+  if (o.action) { where.push("(e.action = ? OR instr(lower(e.action), lower(?)) = 1)"); args.push(o.action, `${o.action}.`); }
   if (o.q?.trim()) {
     const q = o.q.trim();
     const conds = ["e.actor_label", "e.target_label", "e.action"].map((col) => containsSql(col, q));
