@@ -57,6 +57,26 @@ describe("whole-board fast path", () => {
     expect(wholeBoardRows(ctx, w.main)!.rows).toEqual(reference(w.main));
   });
 
+  it("keeps a formula on \"Modified by\" current after a move by another person (DATA-3)", () => {
+    const w = seed(30);
+    const editor = field(w.main, "Editor", "updated_by");
+    const who = field(w.main, "Who", "formula", { expression: "UPPER({Editor})" });
+    settle(ctx);
+    backfill(ctx, 10_000);
+    const id = w.rows[2];
+    db.run('UPDATE "row" SET updated_by = ? WHERE id = ?', w.users[0], id);
+    settle(ctx);
+    // A drag in its group: only position, updated_at and updated_by change.
+    db.run('UPDATE "row" SET position = position + 0.5, updated_at = ?, updated_by = ? WHERE id = ?', T0, w.users[1], id);
+    settle(ctx);
+    const ref = reference(fresh(w.main));
+    expect(wholeBoardRows(ctx, fresh(w.main))!.rows).toEqual(ref);
+    const mine = ref.find((r) => r.id === id) as { values: Record<string, unknown> };
+    const name = db.value<string>('SELECT name FROM "user" WHERE id = ?', w.users[1])!;
+    expect(mine.values[who]).toBe(name.toUpperCase());
+    expect(editor).toBeTruthy();
+  });
+
   it("refuses a board whose kept values are not current, and serves it again after the backfill", () => {
     const w = seed(40);
     db.run("UPDATE board SET computed_version = computed_version + 1 WHERE id = ?", w.main.id);

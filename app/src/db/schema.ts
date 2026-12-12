@@ -637,6 +637,19 @@ CREATE TRIGGER tr_version_account_github_delete AFTER DELETE ON account WHEN OLD
 END;
 `,
   },
+  {
+    // A move of a row (a drag) writes only `position`, `updated_at` and `updated_by`, so `tr_row_dirty_update` does not
+    // note it. A formula or a Reference that reads "Modified by" then kept the person before the move. This trigger
+    // notes the row when the person changes. "Last modified" is volatile and needs no note.
+    version: 13,
+    name: "row_dirty_updated_by",
+    sql: `
+CREATE TRIGGER tr_row_dirty_updated_by AFTER UPDATE OF updated_by ON "row"
+  WHEN OLD.updated_by IS NOT NEW.updated_by AND (SELECT 1 FROM _meta WHERE key = 'kept_values_quiet') IS NULL BEGIN
+  INSERT OR IGNORE INTO row_dirty (row_id) VALUES (NEW.id);
+END;
+`,
+  },
 ];
 
 function bump(key: string): string {
