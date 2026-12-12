@@ -17,6 +17,13 @@ function optionId(): string {
   return "opt_" + tokenHex(4);
 }
 
+/** The longest option label and the most options of one column (a column's config goes with every board load). */
+export const MAX_OPTION_LABEL = 200;
+export const MAX_OPTIONS = 1_000;
+/** The form of an option id that a client may choose. Other ids get a new one, unless the column had them before. */
+const OPTION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
 export abstract class OptionsField extends FieldType {
   static override defaultConfig: Record<string, unknown> = { options: [], auto_create: true };
   static override convertible = true;
@@ -33,9 +40,19 @@ export abstract class OptionsField extends FieldType {
     return config;
   }
 
-  static override prepareConfig(config: Record<string, unknown> | null | undefined, _c: ConfigContext) {
+  static override prepareConfig(config: Record<string, unknown> | null | undefined, c: ConfigContext) {
     const cfg: Record<string, any> = { ...structuredClone(this.defaultConfig), ...(config ?? {}) };
+    // The options the column had before this save. A limit never makes them invalid: only a new save over it fails.
+    const before: Option[] = Array.isArray(c.previous?.options) ? (c.previous!.options as Option[]) : [];
+    const beforeIds = new Map<string, { count: number; color: unknown }>();
+    for (const o of before) {
+      if (!o || typeof o.id !== "string") continue;
+      const e = beforeIds.get(o.id);
+      beforeIds.set(o.id, { count: (e?.count ?? 0) + 1, color: e ? e.color : o.color });
+    }
+    const beforeLabels = new Set(before.map((o) => (o && typeof o.label === "string" ? o.label : null)));
     const seen = new Set<string>();
+    const ids = new Set<string>();
     const options: Option[] = [];
     (cfg.options || []).forEach((raw: unknown, i: number) => {
       const opt = (typeof raw === "string" ? { label: raw } : raw ?? {}) as Record<string, unknown>;
@@ -43,8 +60,23 @@ export abstract class OptionsField extends FieldType {
       if (!label) return;
       if (seen.has(label.toLowerCase())) throw new FieldConfigError(`Duplicate option '${label}'`);
       seen.add(label.toLowerCase());
-      options.push({ id: (opt.id as string) || optionId(), label, color: (opt.color as string) || PALETTE[i % PALETTE.length] });
+      if (label.length > MAX_OPTION_LABEL && !beforeLabels.has(label)) {
+        throw new FieldConfigError(`An option label has at most ${MAX_OPTION_LABEL} characters`);
+      }
+      const old = typeof opt.id === "string" ? beforeIds.get(opt.id) : undefined;
+      let id = typeof opt.id === "string" && (OPTION_ID.test(opt.id) || old) ? opt.id : optionId();
+      if (ids.has(id)) {
+        // A column that held the same id twice before keeps it (its cells show the first option).
+        if (!old || old.count < 2) throw new FieldConfigError(`Duplicate option id '${id}'`);
+      }
+      ids.add(id);
+      const color = typeof opt.color === "string" && (PALETTE.includes(opt.color) || HEX_COLOR.test(opt.color) || (old && old.color === opt.color))
+        ? opt.color : PALETTE[i % PALETTE.length];
+      options.push({ id, label, color });
     });
+    if (options.length > MAX_OPTIONS && options.length > before.length) {
+      throw new FieldConfigError(`A column has at most ${MAX_OPTIONS.toLocaleString("en-US")} options`);
+    }
     cfg.options = options;
     return cfg;
   }
@@ -87,6 +119,8 @@ export abstract class OptionsField extends FieldType {
     const [s, oid] = this.find(raw);
     if (oid !== null) return oid;
     if (create && (this.config.auto_create ?? true) && s) {
+      if (s.length > MAX_OPTION_LABEL) throw new FieldValueError(`'${s.slice(0, 40)}…' is too long for an option of '${this.field.name}' (at most ${MAX_OPTION_LABEL} characters)`);
+      if (this.options.length >= MAX_OPTIONS) throw new FieldValueError(`'${this.field.name}' has the most options (${MAX_OPTIONS.toLocaleString("en-US")}): '${s}' is not one of them`);
       const opt = { id: optionId(), label: s, color: PALETTE[this.options.length % PALETTE.length] };
       this.config.options = [...this.options, opt];
       this.field.config = { ...(this.field.config ?? {}), options: this.config.options };

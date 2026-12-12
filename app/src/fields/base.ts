@@ -25,6 +25,9 @@ export interface ConfigContext {
   actor?: Actor | null;
   /** Set by a connection that made its mirror column. */
   createdInverse?: Field;
+  /** The config the column had before this save (on an update and a type change), or the config of the column that
+   *  this one copies (a move to another board). A limit lets through what this config already held. */
+  previous?: Record<string, unknown> | null;
 }
 
 /** What a field type may need while writing a value into a row. */

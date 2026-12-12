@@ -108,7 +108,7 @@ function addColumns(fs: FieldService, board: Board, plan: Column[]): void {
     const f = c.source;
     try {
       c.target = fs.create(board, c.name || f.name, f.type, fieldType(f).copyConfig({ ...(f.config ?? {}) }), {
-        width: f.width, description: f.description, fitWidth: f.fit_width, header: f.header, icon: f.icon,
+        width: f.width, description: f.description, fitWidth: f.fit_width, header: f.header, icon: f.icon, copiedConfig: f.config ?? {},
       });
     } catch (e) {
       if (!(e instanceof Invalid)) throw e;

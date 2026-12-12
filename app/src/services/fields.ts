@@ -31,6 +31,8 @@ export interface FieldOpts {
   fitWidth?: boolean;
   header?: string;
   icon?: string | null;
+  /** The config of the column that this one copies: what it held passes the limits of a new save. */
+  copiedConfig?: Record<string, unknown> | null;
 }
 
 export interface FieldChanges {
@@ -59,8 +61,8 @@ export class FieldService {
     return name.slice(0, 200);
   }
 
-  private configCtx(board: Board, boardFields: Field[], existing?: Field | null): ConfigContext {
-    return { ctx: this.ctx, board, boardFields, existing: existing ?? null, actor: this.actor };
+  private configCtx(board: Board, boardFields: Field[], existing?: Field | null, previous?: Record<string, unknown> | null): ConfigContext {
+    return { ctx: this.ctx, board, boardFields, existing: existing ?? null, actor: this.actor, previous: previous ?? null };
   }
 
   create(board: Board, name: string, type: string, config: Record<string, unknown> | null = null, opts: FieldOpts = {}): Field {
@@ -75,7 +77,7 @@ export class FieldService {
       width: opts.width || (opts.isPrimary ? 280 : 180), description: opts.description ?? null, config: {},
       fit_width: Boolean(opts.fitWidth), header: opts.header ?? "both", icon: opts.icon || null, created_at: now, updated_at: now,
     };
-    const c = this.configCtx(board, [...siblings, f]);
+    const c = this.configCtx(board, [...siblings, f], null, opts.copiedConfig);
     try {
       f.config = cls.prepareConfig(config ?? {}, c);
     } catch (e) {
@@ -115,7 +117,7 @@ export class FieldService {
       this.changeType(board, f, changes.type, changes.config ?? {}, siblings);
     } else if (changes.config !== null && changes.config !== undefined) {
       const old = { ...(f.config ?? {}) };
-      const c = this.configCtx(board, siblings, f);
+      const c = this.configCtx(board, siblings, f, old);
       try {
         f.config = typeClass(f.type)!.prepareConfig({ ...old, ...changes.config }, c);
       } catch (e) {
@@ -158,7 +160,7 @@ export class FieldService {
     config = newCls.carryConfig(oldType.cls, { ...(f.config ?? {}) }, config ?? {});
     let newConfig: Record<string, unknown>;
     try {
-      newConfig = newCls.prepareConfig(config, this.configCtx(board, siblings, null));
+      newConfig = newCls.prepareConfig(config, this.configCtx(board, siblings, null, f.config ?? {}));
     } catch (e) {
       if (e instanceof FieldConfigError) throw new Invalid(e.message);
       throw e;
