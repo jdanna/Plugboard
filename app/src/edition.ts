@@ -97,6 +97,9 @@ export interface Edition {
    *  verification"). It runs when a session cookie has named the person (src/api/deps.ts `authenticate`), and for the
    *  live feed (`req` null; src/realtime.ts). It throws for a request that it stops. API keys do not come here. */
   sessionRule?: (ctx: Ctx, user: User, req: Request | null) => void;
+  /** A session was made (any way in: a password, a passkey, a sign-in link). The hosted edition notes that the
+   *  customer was used. It must not throw. */
+  onSession?: (db: Db) => void;
   /** The live feed of an object that holds no sessions (a hosted workspace's cell). `liveKeep`: what a new socket keeps
    *  in place of the session cookies. `liveUser`: the account of what a socket kept, or null when it is no longer
    *  valid. Both give undefined in an object that checks the session cookie itself. */

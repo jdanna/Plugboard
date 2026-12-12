@@ -118,6 +118,11 @@ export function makeAuth({ db, env, origin, secret }: AuthDeps) {
           },
           // Every way in makes a session: a password, a second step, a passkey, a social sign-in, a sign-in link.
           after: async (session, context) => {
+            try {
+              edition.onSession?.(db);
+            } catch (e) {
+              console.error("the session hook failed:", e);
+            }
             const u = db.raw<{ name: string | null; email: string | null; twoFactorEnabled: number | null }>(
               'SELECT name, email, twoFactorEnabled FROM "user" WHERE id = ?', session.userId)[0];
             // The password of a person with two-step verification on: Better Auth deletes this session again at once
