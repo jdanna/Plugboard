@@ -2,7 +2,7 @@
  *  evaluation, the length and depth of a formula, and the guard for REGEXMATCH patterns (src/formula/regex.ts). */
 import { describe, expect, it } from "vitest";
 import { Evaluator, MAX_TOTAL_TEXT, evaluate } from "../src/formula/evaluator";
-import { MAX_FORMULA_LENGTH, MAX_NESTING, parse } from "../src/formula/parser";
+import { MAX_FORMULA_LENGTH, MAX_NESTING, MAX_TREE_DEPTH, type Node, calledFunctions, parse, referencedTokens } from "../src/formula/parser";
 import { MAX_OPEN, MAX_REGEX_WORK, safeRegExp } from "../src/formula/regex";
 import { FormulaError } from "../src/formula/values";
 
@@ -68,6 +68,22 @@ describe("formula length and depth", () => {
     expect(() => run("1" + "+1".repeat(9000))).toThrow("Formula is nested too deeply");
     expect(run("(".repeat(MAX_NESTING - 1) + "1" + ")".repeat(MAX_NESTING - 1))).toBe(1);
     expect(run("1" + "+1".repeat(400))).toBe(401);
+  });
+
+  it("refuses a flat chain of operators deeper than the evaluator goes, at parse time (GAPC-2)", () => {
+    expect(() => parse("1" + "+1".repeat(9_999))).toThrow("Formula is nested too deeply");
+    expect(() => parse("1" + "+1".repeat(MAX_TREE_DEPTH))).toThrow("Formula is nested too deeply");
+    // The deepest chain that parses is also the deepest that the evaluator runs.
+    expect(run("1" + "+1".repeat(MAX_TREE_DEPTH - 1))).toBe(MAX_TREE_DEPTH);
+    expect(() => parse("ABS(".repeat(150) + "1" + "+1".repeat(400) + ")".repeat(150))).toThrow("Formula is nested too deeply");
+  });
+
+  it("walks a tree of any depth without a stack overflow (GAPC-2)", () => {
+    let deep: Node = ["tok", "A"];
+    for (let i = 0; i < 100_000; i++) deep = i % 2 ? ["bin", "+", deep, ["num", 1]] : ["call", "ABS", [deep]];
+    expect([...calledFunctions(deep)]).toEqual(["ABS"]);
+    expect([...referencedTokens(deep)]).toEqual(["A"]);
+    expect([...referencedTokens(parse("{B} + IF({A}, {C}, {B})"))]).toEqual(["B", "A", "C"]);
   });
 });
 

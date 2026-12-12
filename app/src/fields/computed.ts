@@ -456,14 +456,16 @@ export class FormulaField extends Derived {
     const expr = String(this.config.expression || "");
     if (seen.has(this.fid) || !expr.trim()) return false;
     const next = new Set([...seen, this.fid]);
-    let node;
+    let called: Set<string>, tokens: Set<string>;
     try {
-      node = parse(expr);
+      const node = parse(expr);
+      called = calledFunctions(node);
+      tokens = referencedTokens(node);
     } catch {
       return false; // always the same error
     }
-    if ([...calledFunctions(node)].some((fn) => VOLATILE.has(fn.toUpperCase()))) return true;
-    for (const tok of referencedTokens(node)) {
+    if ([...called].some((fn) => VOLATILE.has(fn.toUpperCase()))) return true;
+    for (const tok of tokens) {
       const t = tok.toLowerCase();
       if (VOLATILE_TOKENS.has(t)) return true;
       if (t === "$row.title") {

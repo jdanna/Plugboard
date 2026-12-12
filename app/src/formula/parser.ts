@@ -16,6 +16,9 @@ export type Node =
 export const MAX_FORMULA_LENGTH = 20_000;
 /** The deepest nesting of parentheses, calls and unary operators. The parser calls itself for each level. */
 export const MAX_NESTING = 200;
+/** The deepest tree that a formula may have. A chain of operators (`1+1+1+…`) is not nesting for the parser, but each
+ *  operator is one more level of the tree. The evaluator calls itself for each level (formula/evaluator.ts MAX_DEPTH). */
+export const MAX_TREE_DEPTH = 500;
 
 const OPERATORS = ["<=", ">=", "<>", "!=", "==", "&&", "||", "+", "-", "*", "/", "%", "^", "&", "=", "<", ">", "!"];
 
@@ -143,6 +146,7 @@ class Parser {
       const tok = this.peek();
       throw new FormulaError(`Unexpected '${tok.value}' at position ${tok.pos + 1}`);
     }
+    if (treeDepth(node) > MAX_TREE_DEPTH) throw new FormulaError("Formula is nested too deeply");
     return node;
   }
   binaryOp(tok: Token): string | null {
@@ -233,13 +237,36 @@ export function parse(src: string): Node {
   return n;
 }
 
-function walk(n: Node, visit: (n: Node) => void): void {
-  visit(n);
-  if (n[0] === "call") for (const a of n[2]) walk(a, visit);
-  else if (n[0] === "bin") {
-    walk(n[2], visit);
-    walk(n[3], visit);
-  } else if (n[0] === "un") walk(n[2], visit);
+/** The children of a node, in order. */
+function children(n: Node): Node[] {
+  if (n[0] === "call") return n[2];
+  if (n[0] === "bin") return [n[2], n[3]];
+  if (n[0] === "un") return [n[2]];
+  return [];
+}
+
+/** The levels of a tree (a single node has 1). Without recursion, so a deep tree cannot overflow the stack. */
+function treeDepth(root: Node): number {
+  let max = 0;
+  const stack: [Node, number][] = [[root, 1]];
+  while (stack.length) {
+    const [n, d] = stack.pop()!;
+    if (d > max) max = d;
+    for (const c of children(n)) stack.push([c, d + 1]);
+  }
+  return max;
+}
+
+/** Visit every node, parents before children and children in order. Without recursion: a stored formula from before
+ *  MAX_TREE_DEPTH, or a tree built by hand, cannot overflow the stack. */
+function walk(root: Node, visit: (n: Node) => void): void {
+  const stack: Node[] = [root];
+  while (stack.length) {
+    const n = stack.pop()!;
+    visit(n);
+    const kids = children(n);
+    for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]);
+  }
 }
 
 /** Names of all functions an AST calls. */

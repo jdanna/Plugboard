@@ -1,7 +1,7 @@
 /** Evaluates a formula AST (formula/evaluator.py). `resolve(token)` returns the formula value for a `{token}`. With a
  *  `seed`, random functions give the same results on every evaluation; without one, new ones. */
 import { FUNCTIONS, LAZY, SEEDED, addDays, seededRng, type Rng } from "./functions";
-import { type Node, parse } from "./parser";
+import { MAX_TREE_DEPTH, type Node, parse } from "./parser";
 import { MAX_REGEX_WORK, type RegexMeter, regexTest } from "./regex";
 import { DateTime, Day, FormulaError, asDateTime, isBlank, isDateLike, parseFloatStrict, toBool, toDate, toNumber, toText } from "./values";
 
@@ -14,8 +14,8 @@ const MAX_LIST = 10_000;
  *  results inside the step limit. Without this budget, they can fill the memory of the Durable Object. */
 export const MAX_TOTAL_TEXT = 5_000_000;
 export const MAX_TOTAL_ITEMS = 200_000;
-/** The deepest tree that is evaluated. `eval` calls itself for each level. */
-export const MAX_DEPTH = 500;
+/** The deepest tree that is evaluated. `eval` calls itself for each level. `parse` refuses a deeper tree. */
+export const MAX_DEPTH = MAX_TREE_DEPTH;
 
 export class Evaluator implements RegexMeter {
   steps = 0;
