@@ -26,6 +26,7 @@ import "./services/dbSize";
 import "./starter";
 import "./services/workspaceImport/importer";
 import { lifecycleStatus } from "./services/entitlements";
+import { logError } from "./errorLog";
 
 /** The original dev stack's accounts and password (its dev/seed.py), for TenantDO.devSeed. */
 const DEV_PASSWORD = "plugboard-dev";
@@ -228,7 +229,13 @@ export class TenantDO extends DurableObject<Env> {
         } });
       }
     } catch (e) {
-      console.error("job runner failed:", e);
+      let tenant: string | null = null;
+      try {
+        tenant = this.db.meta<TenantInfo>("tenant")?.id ?? null;
+      } catch {
+        tenant = null;
+      }
+      logError("jobs", { tenant }, e);
     } finally {
       this.working = false;
       this.alarmAt = undefined;

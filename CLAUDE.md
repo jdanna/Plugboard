@@ -151,6 +151,8 @@ A feature never reads, writes or combines data of two workspaces.
   `query(c, Schema)`.
 - Auth: `currentUser(c)`, `actorOf(c)`, `accountUser(c)` (`api/deps.ts`). Context: `c.get("ctx")`.
 - Throw service errors (`services/errors.ts`). `api/app.ts` turns them into `{detail, errors?}`.
+- An unexpected error gives 500 and one JSON log line (`logError`, `errorLog.ts`): the place, the method, the path
+  without the query, the tenant, the error and the stack. Never put a query, a body, a token or a cell value in it.
 - Keep the JSON response shapes. `shared-cases/openapi.json` is the contract.
 
 ### Jobs and alarms

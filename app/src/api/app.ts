@@ -18,6 +18,7 @@ import { Conflict, Forbidden, Invalid, ServiceError, Unauthorized } from "../ser
 import { nowIso } from "../db/sql";
 import { cleanDisplayName } from "../services/instance";
 import type { TenantDO } from "../tenant";
+import { logError } from "../errorLog";
 
 export type HonoEnv = { Bindings: { tenant: TenantDO }; Variables: { ctx: Ctx; auth?: Auth } };
 
@@ -227,7 +228,14 @@ function build(): Hono<HonoEnv> {
       if (err.answerCode) body.code = err.answerCode;
       return c.json(body, err.status as 400, err.headers);
     }
-    console.error(err);
+    let tenant: string | null = null;
+    try {
+      tenant = c.get("ctx")?.tenant.id ?? null;
+    } catch {
+      tenant = null;
+    }
+    // The path without the query: a query can hold a token.
+    logError("api", { method: c.req.method, path: c.req.path, tenant }, err);
     return c.json({ detail: "Internal server error" }, 500);
   });
 
