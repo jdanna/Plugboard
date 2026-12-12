@@ -7,7 +7,7 @@ export const PRODID = "-//Plugboard//Calendar feed//EN";
 export const REFRESH = "PT1H"; // Outlook and Apple read it; Google refreshes on its own schedule
 
 export function escape(text: string): string {
-  return text.replaceAll("\\", "\\\\").replaceAll(";", "\;").replaceAll(",", "\\,").replaceAll("\r\n", "\n").replaceAll("\r", "\n").replaceAll("\n", "\\n");
+  return text.replaceAll("\\", "\\\\").replaceAll(";", "\\;").replaceAll(",", "\\,").replaceAll("\r\n", "\n").replaceAll("\r", "\n").replaceAll("\n", "\\n");
 }
 
 const utf8 = new TextEncoder();
