@@ -104,6 +104,16 @@ describe("MIN and MAX of many values (GAPC-5)", () => {
   });
 });
 
+describe("text that reads as inf or nan (DATA-8)", () => {
+  it("is not a number", () => {
+    for (const t of ["inf", "Inf", "-inf", "infinity", "+Infinity", "nan", "NaN", "-nan"]) {
+      expect(() => run("NUMBER({T})", { T: t }), t).toThrow("is not a number");
+      expect(run("{T} + 1", { T: t }), t).toBe(1);
+    }
+    expect(run('NUMBER("1e3") + NUMBER(" -2.5 ") + NUMBER("1_000")')).toBe(1997.5);
+  });
+});
+
 describe("date math range (GAPC-6)", () => {
   const due = { Due: new Day(2026, 1, 1) };
   it("refuses a moved date outside the years 1 to 9999", () => {

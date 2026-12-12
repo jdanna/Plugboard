@@ -161,13 +161,19 @@ function values(run: (arg: Node) => unknown, args: Node[]): unknown[] {
   return flatten(args.map(run)).filter((v) => !isBlank(v));
 }
 
+/** A number of one item for a total. A value that is not finite (an overflow) makes the item an item in error. */
+function finite(x: number): number {
+  if (!Number.isFinite(x)) throw new FormulaError("The value is not a finite number");
+  return x;
+}
+
 class Sum implements Reducer {
   protected sum = 0;
   protected n = 0;
   constructor(protected readonly args: Node[]) {}
   row(run: (arg: Node) => unknown): void {
     // Every value is read before the total changes: an item in error adds nothing.
-    const nums = values(run, this.args).map((v) => toNumber(v));
+    const nums = values(run, this.args).map((v) => finite(toNumber(v)));
     for (const x of nums) this.sum += x;
     this.n += nums.length;
   }
@@ -186,7 +192,7 @@ class Median implements Reducer {
   private readonly nums: number[] = [];
   constructor(private readonly args: Node[]) {}
   row(run: (arg: Node) => unknown): void {
-    const nums = values(run, this.args).map((v) => toNumber(v));
+    const nums = values(run, this.args).map((v) => finite(toNumber(v)));
     if (this.nums.length + nums.length > MAX_HELD_VALUES) throw new TileTooHeavy();
     for (const x of nums) this.nums.push(x);
   }
@@ -211,7 +217,7 @@ class Extreme implements Reducer {
         if (d === null) throw new FormulaError(`'${toText(v)}' is not a date`);
         return [asDateTime(d).ms, d];
       }
-      return isDateLike(v) ? [asDateTime(v).ms, v] : [toNumber(v), null];
+      return isDateLike(v) ? [asDateTime(v).ms, v] : [finite(toNumber(v)), null];
     });
     for (const [x, d] of read) {
       const kind = d ? "date" : "number";

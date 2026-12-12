@@ -130,6 +130,35 @@ describe("formula tiles", () => {
     void g;
   });
 
+  it("leaves out an item whose text reads as inf or nan, or whose value overflows (DATA-8)", () => {
+    const w = seed();
+    const b = board(w.ws, "Sizes");
+    const text = field(b, "Size text", "text");
+    const num = field(b, "Big", "number");
+    for (const [t, n] of [["12", 1], ["8", 2], ["Inf", 3], ["nan", 4], ["-infinity", 5]] as const) addRow(b, { [text]: t, [num]: n });
+    backfill(ctx, 60_000);
+    const sources = [{ board_id: b.id }];
+    for (const useSql of [true, false]) {
+      const r = ask(w, ["SUM(NUMBER({Size text}))", "MAX(NUMBER({Size text}))", "MEDIAN(NUMBER({Size text}))", "SUM({Big} * 1e308 * 10)", "SUM({Big})"],
+        { sources }, { useSql }).answer.results;
+      expect(r[0]).toEqual({ id: "t0", ok: true, type: "number", value: 20, skipped: 3 });
+      expect(r[1]).toMatchObject({ ok: true, value: 12, skipped: 3 });
+      expect(r[2]).toMatchObject({ ok: true, value: 10, skipped: 3 });
+      expect(r[3]).toMatchObject({ ok: true, value: 0, skipped: 5 });
+      expect(r[4]).toMatchObject({ ok: true, value: 15 });
+    }
+  });
+
+  it("a write through a raw statement also ends a kept answer (DATA-9)", () => {
+    const w = seed();
+    const first = ask(w, ["COUNTROWS()"]);
+    expect(ask(w, ["COUNTROWS()"]).rows).toBe(0);
+    db.raw('UPDATE "row" SET deleted_at = ? WHERE id = ? RETURNING id', T0, w.rows[0]);
+    const after = ask(w, ["COUNTROWS()"]);
+    expect(after.rows).toBeGreaterThan(0);
+    expect((after.answer.results[0] as { value: number }).value).toBe((first.answer.results[0] as { value: number }).value - 1);
+  });
+
   it("refuses a formula with its own message and still answers the others", () => {
     const w = seed();
     const r = ask(w, ["{Value} * 2", "SUM({Value}", "SUM({Nope})", "NOPE(1)", "SUM({Value}) / (COUNTROWS() - COUNTROWS())", "COUNTROWS()", "",

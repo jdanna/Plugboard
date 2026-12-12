@@ -168,10 +168,8 @@ export function toNumber(v: unknown, opts: { strict?: boolean } = {}): number {
 export function parseFloatStrict(s: string): number | null {
   const t = s.trim();
   if (/^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(t.replaceAll("_", ""))) return Number(t.replaceAll("_", ""));
-  const low = t.toLowerCase();
-  if (["inf", "+inf", "infinity", "+infinity"].includes(low)) return Infinity;
-  if (["-inf", "-infinity"].includes(low)) return -Infinity;
-  if (["nan", "+nan", "-nan"].includes(low)) return NaN;
+  // Python's float() also reads "inf", "infinity" and "nan". Here they are text: a value that is not finite is no number
+  // a person means, and one such value made a whole total of a tile fail.
   return null;
 }
 
