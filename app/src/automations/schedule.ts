@@ -164,17 +164,20 @@ export async function firingId(automationId: string, at: string, part = ""): Pro
   return [...h].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** An enabled schedule on a live board without a time that changed since the pass last ran. Runs after each write
+ *  request, so it must use the index `ix_automation_unscheduled` (app migration 14): keep its expression text
+ *  `json_extract("trigger", '$.type')` and its conditions `enabled = 1` and `next_run_at IS NULL`. */
+export const UNSCHEDULED_SQL = `SELECT 1 FROM automation a JOIN board b ON b.id = a.board_id
+  WHERE json_extract(a."trigger", '$.type') = ? AND a.enabled = 1 AND a.next_run_at IS NULL AND b.deleted_at IS NULL
+    AND (? IS NULL OR a.updated_at >= ? OR b.updated_at >= ?) LIMIT 1`;
+
 /** When the schedules pass next has work (ms since the epoch), or null: the earliest next time of an enabled schedule;
  *  now when a schedule on a live board has no time yet and it or its board changed since the pass last ran (a copied
  *  board, an import, a new one, a board restored from the trash). One the pass could give no time (an invalid schedule)
  *  doesn't wake it again until it changes. A schedule on a trashed board wakes the pass one time at most: the pass then
  *  clears its time (`duePass`), and a restore gives it a new one. */
 export function nextDue(ctx: Ctx, lastRun: string | undefined): number | null {
-  const fresh = ctx.db.value(
-    `SELECT 1 FROM automation a JOIN board b ON b.id = a.board_id
-      WHERE json_extract(a."trigger", '$.type') = ? AND a.enabled = 1 AND a.next_run_at IS NULL AND b.deleted_at IS NULL
-        AND (? IS NULL OR a.updated_at >= ? OR b.updated_at >= ?) LIMIT 1`,
-    TRIGGER, lastRun ?? null, lastRun ?? null, lastRun ?? null);
+  const fresh = ctx.db.value(UNSCHEDULED_SQL, TRIGGER, lastRun ?? null, lastRun ?? null, lastRun ?? null);
   if (fresh !== undefined) return Date.now();
   const at = ctx.db.value<string | null>(
     `SELECT MIN(next_run_at) FROM automation WHERE next_run_at IS NOT NULL AND json_extract("trigger", '$.type') = ? AND enabled = 1`, TRIGGER);

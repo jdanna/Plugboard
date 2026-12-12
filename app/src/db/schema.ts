@@ -650,6 +650,17 @@ CREATE TRIGGER tr_row_dirty_updated_by AFTER UPDATE OF updated_by ON "row"
 END;
 `,
   },
+  {
+    // The alarm after each write asks for an enabled schedule without a time (src/automations/schedule.ts `nextDue`).
+    // Without this index that question reads and parses the trigger of every automation. Every automation that is not a
+    // schedule has no time, so the index holds only enabled automations without a time, by their trigger type. The
+    // query must use the same expression text.
+    version: 14,
+    name: "automation_unscheduled_index",
+    sql: `
+CREATE INDEX ix_automation_unscheduled ON automation(json_extract("trigger", '$.type')) WHERE enabled = 1 AND next_run_at IS NULL;
+`,
+  },
 ];
 
 function bump(key: string): string {

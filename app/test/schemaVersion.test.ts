@@ -4,6 +4,7 @@
 // @ts-ignore: this Workers project has no Node types; vitest runs the file in Node, which has node:sqlite.
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { UNSCHEDULED_SQL } from "../src/automations/schedule";
 import { MIGRATIONS } from "../src/db/schema";
 import { Db } from "../src/db/sql";
 import { memoryDb, sqlStorage } from "./sqlite";
@@ -92,5 +93,15 @@ describe("the row indexes of migration 5", () => {
   it("ensureRoom: the count of a board's live rows goes through the short index", () => {
     const p = plan(memoryDb(), `SELECT board_id, count(*) AS n FROM "row" WHERE board_id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL GROUP BY board_id`, '["b"]');
     expect(p).toContain("ix_row_live_board_cv (board_id=?)");
+  });
+});
+
+describe("the index of migration 14", () => {
+  const plan = (db: Db, q: string, ...p: (string | number | null)[]) => db.raw<{ detail: string }>(`EXPLAIN QUERY PLAN ${q}`, ...p).map((r) => r.detail).join("; ");
+
+  it("the alarm's question for a schedule without a time reads the index, not every automation", () => {
+    const p = plan(memoryDb(), UNSCHEDULED_SQL, "schedule", null, null, null);
+    expect(p).toContain("ix_automation_unscheduled");
+    expect(p).not.toMatch(/SCAN a\b(?! USING)/);
   });
 });
