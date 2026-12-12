@@ -3,7 +3,7 @@
  *  hook and live-feed requests to that tenant's TenantDO. Only this Worker sets the tenant headers the TenantDO trusts:
  *  any a client sent are dropped. */
 import { CACHE_HEADER } from "./boardCache/index";
-import { mergeAnswer, mergeable } from "./boardCache/merge";
+import { mergeAnswer, mergeMode } from "./boardCache/merge";
 import { TENANT_HEADERS, type Env } from "./env";
 import { tenantPrefix } from "./storage";
 
@@ -136,9 +136,12 @@ export function makeWorker(router: Router): ExportedHandler<Env> {
       headers.set(TENANT_HEADERS.origin, origin);
       const stub = env.TENANT.get(env.TENANT.idFromName(route.object ?? route.id));
       let res: Response;
-      if (mergeable(request.method, url.pathname)) {
+      const mode = mergeMode(request.method, url.pathname, request.headers.get("content-length"), request.body !== null);
+      // A large body, or one without a length, is not read here: it goes on as a stream, and the answer comes in full.
+      if (mode === "stream") headers.set(TENANT_HEADERS.noBoardCache, "1");
+      if (mode === "merge") {
         // A whole-board load can come back as a cached copy's key and the changed rows (src/boardCache/). The body is
-        // small and read first, so that the request can go again without the copy. A GET has none.
+        // at most MERGE_BODY_BYTES and read first, so that the request can go again without the copy. A GET has none.
         const sent = request.method === "GET" ? undefined : await request.arrayBuffer();
         const send = (h: Headers) => stub.fetch(new Request(url, { method: request.method, headers: h, body: sent }));
         res = await send(headers);

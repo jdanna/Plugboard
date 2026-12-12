@@ -24,6 +24,20 @@ export function mergeable(method: string, pathname: string): boolean {
   return (method === "POST" && ROWS_QUERY.test(pathname)) || (method === "GET" && ROWS_LIST.test(pathname));
 }
 
+/** The largest request body that the Worker reads into memory to merge an answer. A row query is small. */
+export const MERGE_BODY_BYTES = 1024 * 1024;
+
+/** How the Worker sends a request on: `merge` (the body is read first, so the request can go again without the copy),
+ *  `stream` (a mergeable path whose body has no `Content-Length` or a larger one: it goes on as a stream, without the
+ *  board cache), or `plain` (no mergeable path). The Worker reads no body before the TenantDO checks the request,
+ *  except a small one that it knows the length of. */
+export function mergeMode(method: string, pathname: string, contentLength: string | null, hasBody: boolean): "merge" | "stream" | "plain" {
+  if (!mergeable(method, pathname)) return "plain";
+  if (method === "GET" || !hasBody) return "merge";
+  const length = Number(contentLength ?? NaN);
+  return contentLength !== null && contentLength.trim() !== "" && Number.isFinite(length) && length >= 0 && length <= MERGE_BODY_BYTES ? "merge" : "stream";
+}
+
 const PREFIX = new TextEncoder().encode('{"id":"');
 const NEWLINE = 0x0a, QUOTE = 0x22, COMMA = 0x2c;
 /** The size of the pieces the merge reads the copy in. Each piece costs a little JavaScript, so fewer is cheaper. */
