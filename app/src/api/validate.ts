@@ -36,8 +36,14 @@ export class BodyTooLarge extends ServiceError {
   }
 }
 
-/** The longest time that the read of a JSON body may take. A slow body would hold the request open. */
-export const BODY_TIME_LIMIT_MS = 30_000;
+/** The pace rule of a JSON body: a slow body would hold the request open. A body may take any time during the first
+ *  `graceMs`. After that, its average rate since the start must stay at `floorBytesPerSecond` or more, else it is a
+ *  408. A large import on a slow line passes; a body that trickles in fails after the grace time. */
+export interface BodyPace {
+  graceMs: number;
+  floorBytesPerSecond: number;
+}
+export const BODY_PACE: BodyPace = { graceMs: 30_000, floorBytesPerSecond: 16 * 1024 };
 
 export class BodyTimeout extends ServiceError {
   status = 408;
@@ -64,16 +70,18 @@ async function readBefore(reader: ReadableStreamDefaultReader<Uint8Array>, deadl
 
 /** The request body as text, at most `maxBytes` bytes: a larger body is a 413. The `Content-Length` header refuses it
  *  before a byte is read. The header can be absent or wrong, so the bytes are also counted while they are read. A body
- *  that takes longer than `timeMs` to arrive is a 408. */
-export async function limitedText(req: Request, maxBytes: number, timeMs = BODY_TIME_LIMIT_MS): Promise<string> {
+ *  that arrives slower than the pace rule allows (`BODY_PACE`) is a 408. */
+export async function limitedText(req: Request, maxBytes: number, pace: BodyPace = BODY_PACE): Promise<string> {
   const declared = Number(req.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > maxBytes) throw new BodyTooLarge(maxBytes);
   if (!req.body) return "";
   const reader = req.body.getReader();
-  const deadline = Date.now() + timeMs;
+  const start = Date.now();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
+    // The time at which the bytes so far fall under the floor rate, never before the grace time ends.
+    const deadline = start + Math.max(pace.graceMs, (size / pace.floorBytesPerSecond) * 1000);
     const { done, value } = await readBefore(reader, deadline);
     if (done) break;
     size += value.byteLength;

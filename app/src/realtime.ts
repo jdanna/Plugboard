@@ -34,7 +34,8 @@ const ATTACHED_SUBSCRIPTIONS = 300;
 const SUB_KEY = "live:sub:";
 /** The open sockets of one person in one object. A browser tab has one or two; more is a script. */
 export const MAX_SOCKETS_PER_USER = 20;
-/** Subscription messages that a socket may send in a minute. The others are ignored. */
+/** Subscription changes that a socket may make in a minute. Over that, it hears every visible board until the minute
+ *  ends. */
 export const MAX_SUBSCRIBE_PER_MINUTE = 10;
 
 interface Attachment {
@@ -305,14 +306,18 @@ export class Hub {
   private subscribe(ctx: Ctx, ws: WebSocket, client: Client, boardIds: Set<string> | null): void {
     // The same list as now: nothing to write.
     if (sameSubscription(client.subscribed, boardIds)) return;
-    // A few changes a minute for each socket: a page shows other boards when a person moves. More is ignored.
+    // A few narrowed lists a minute for each socket: a page shows other boards when a person moves. Over that, the socket
+    // hears every board it can see until the minute ends. That loses no event and writes no large `_meta` row. The next
+    // list after the minute narrows it again.
     const now = Date.now();
     if (!client.subsSince || now - client.subsSince >= 60_000) {
       client.subsSince = now;
       client.subs = 0;
     }
-    if ((client.subs ?? 0) >= MAX_SUBSCRIBE_PER_MINUTE) return;
-    client.subs = (client.subs ?? 0) + 1;
+    if ((client.subs ?? 0) >= MAX_SUBSCRIBE_PER_MINUTE) {
+      if (client.subscribed === null) return;
+      boardIds = null;
+    } else client.subs = (client.subs ?? 0) + 1;
     client.subscribed = boardIds;
     const a = ws.deserializeAttachment() as Attachment;
     const list = boardIds ? [...boardIds] : null;

@@ -189,7 +189,8 @@ A feature never reads, writes or combines data of two workspaces.
   socket of their own in `feeds`; this server names none.
 - Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
   One large body is in memory at a time (`LargeBodyGate`): a route that reads one takes the turn after it checked who
-  asks (`largeBodyTurn` in `api/deps.ts`). A JSON body must arrive within 30 seconds (`limitedText`, else 408).
+  asks (`largeBodyTurn` in `api/deps.ts`). A JSON body may take
+  30 seconds; after that its average rate must stay at 16 KB a second or more (`BODY_PACE` in `limitedText`, else 408).
 - Do not put secrets in the repository. `.env` is git-ignored.
 
 ### GitHub
@@ -351,8 +352,9 @@ computes the answer. Both editions have it.
 
 ### Live feed
 
-One person has at most 20 live sockets in an object (`MAX_SOCKETS_PER_USER`; the next gets 429). A socket changes its
-subscription at most 10 times a minute (`MAX_SUBSCRIBE_PER_MINUTE`), and the same list again writes nothing.
+One person has at most 20 live sockets in an object (`MAX_SOCKETS_PER_USER`; the next gets 429). A socket narrows its
+subscription at most 10 times a minute (`MAX_SUBSCRIBE_PER_MINUTE`). Over that it hears every visible board until the
+minute ends, so no event is lost. The same list again writes nothing.
 
 Call `publish` to push a message to `ctx.live`. The `TenantDO` broadcasts after the request. The frontend's
 `web/src/lib/realtime.ts` depends on the event registry from `/meta`.

@@ -1,5 +1,6 @@
 /** Limits of the live feed (src/realtime.ts): one person has at most MAX_SOCKETS_PER_USER sockets in an object, and a
- *  socket changes its subscription at most MAX_SUBSCRIBE_PER_MINUTE times a minute. The same list writes nothing. */
+ *  socket narrows its subscription at most MAX_SUBSCRIBE_PER_MINUTE times a minute. Over that it hears every visible
+ *  board until the minute ends, so no event is lost. The same list writes nothing. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SESSION_COOKIE_NAMES } from "../src/api/deps";
 import { Ctx } from "../src/ctx";
@@ -103,11 +104,16 @@ describe("subscriptions", () => {
     expect(sameSubscription(new Set(["a"]), new Set(["b"]))).toBe(false);
   });
 
-  it("writes a large list once, ignores the same list, and takes a few changes a minute", () => {
+  function member() {
     const u = person();
     const ws = uid();
     db.insert("workspace", { id: ws, name: "W", created_at: T0, updated_at: T0 });
     db.insert("workspace_member", { id: uid(), workspace_id: ws, user_id: u, role: "member", created_at: T0 });
+    return { u, ws };
+  }
+
+  it("writes a large list once, ignores the same list, and writes no large list over the limit", () => {
+    const { u, ws } = member();
     board(ws, "B");
     const s = socketFor(u);
     const hub = hubWith([s]);
@@ -119,8 +125,33 @@ describe("subscriptions", () => {
     expect(writes()).toBe(1);
     for (let i = 2; i < 30; i++) hub.message(s as unknown as WebSocket, list(i));
     expect(writes()).toBe(MAX_SUBSCRIBE_PER_MINUTE);
+    // Over the limit the socket hears every board: its large list is gone from `_meta`.
+    expect((s.deserializeAttachment() as { sub: unknown; big: boolean })).toMatchObject({ sub: null, big: false });
+    expect(db.raw("SELECT key FROM _meta WHERE key LIKE 'live:sub:%'")).toHaveLength(0);
     vi.setSystemTime(Date.now() + 61_000);
     hub.message(s as unknown as WebSocket, list(99));
     expect(writes()).toBe(MAX_SUBSCRIBE_PER_MINUTE + 1);
+  });
+
+  it("still hears the newest board after many changes in a minute, and narrows again after the minute", () => {
+    const { u, ws } = member();
+    const boards = Array.from({ length: 14 }, (_, i) => board(ws, `B${i}`).id);
+    const s = socketFor(u);
+    const hub = hubWith([s]);
+    const heard = (b: string) => {
+      s.sent = [];
+      hub.broadcast([{ t: "row.updated", w: ws, b, r: uid() }]);
+      return s.sent.length > 0;
+    };
+    // The web app sends one list for each board that a person opens.
+    for (const b of boards.slice(0, 12)) {
+      hub.message(s as unknown as WebSocket, JSON.stringify({ subscribe: [b] }));
+      expect(heard(b), b).toBe(true);
+    }
+    expect(heard(boards[0])).toBe(true); // every visible board, over the limit
+    vi.setSystemTime(Date.now() + 61_000);
+    hub.message(s as unknown as WebSocket, JSON.stringify({ subscribe: [boards[13]] }));
+    expect(heard(boards[13])).toBe(true);
+    expect(heard(boards[0])).toBe(false);
   });
 });

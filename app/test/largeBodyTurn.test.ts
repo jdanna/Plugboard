@@ -73,14 +73,40 @@ describe("the turn for a large body", () => {
   });
 });
 
-describe("the time limit of a JSON body", () => {
-  it("refuses a body that does not arrive in time", async () => {
+describe("the pace rule of a JSON body", () => {
+  /** A body that sends `bytes` bytes every `everyMs` milliseconds, `times` times. */
+  function paced(bytes: number, everyMs: number, times: number): Request {
+    let n = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(c) {
+        if (n++ >= times) return c.close();
+        await new Promise((r) => setTimeout(r, everyMs));
+        c.enqueue(new Uint8Array(bytes).fill(0x20));
+      },
+    });
+    return new Request("https://acme.example/x", { method: "POST", body, duplex: "half" } as RequestInit);
+  }
+  // Small numbers, so the test is fast: 60 ms of grace, then at least 2,000 bytes a second on average.
+  const pace = { graceMs: 60, floorBytesPerSecond: 2000 };
+
+  it("refuses a body that stalls", async () => {
     const stalled = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined) });
     const req = new Request("https://acme.example/x", { method: "POST", body: stalled, duplex: "half" } as RequestInit);
-    await expect(limitedText(req, 1024, 30)).rejects.toBeInstanceOf(BodyTimeout);
+    await expect(limitedText(req, 1024, pace)).rejects.toBeInstanceOf(BodyTimeout);
   });
 
-  it("reads a body that arrives in time", async () => {
+  it("refuses a body that trickles in after the grace time", async () => {
+    // 1 byte every 10 ms: 100 bytes a second, far under the floor.
+    await expect(limitedText(paced(1, 10, 100), 10_000, pace)).rejects.toBeInstanceOf(BodyTimeout);
+  });
+
+  it("reads a slow body that keeps the floor rate, longer than the grace time", async () => {
+    // 100 bytes every 10 ms: about 10,000 bytes a second, for about 250 ms.
+    const text = await limitedText(paced(100, 10, 25), 10_000, pace);
+    expect(text.length).toBe(2500);
+  });
+
+  it("reads a body that arrives in time with the default rule", async () => {
     const req = new Request("https://acme.example/x", { method: "POST", body: '{"a":1}' });
     expect(await limitedText(req, 1024)).toBe('{"a":1}');
   });
