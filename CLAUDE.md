@@ -299,6 +299,8 @@ only the rows that changed since a copy (`app/src/boardCache/`).
   (`skip`, `rows`). The app Worker (`worker.ts`, `boardCache/merge.ts`) reads the copy, drops the skipped lines, adds the
   rows and streams a normal answer (`x-plugboard-rows: cache`). When the copy is missing, it asks again with
   `x-tsaas-no-board-cache`. Both headers are in `TENANT_HEADERS`, so a client cannot send them.
+- The Worker reads a `rows/query` body into memory only with a `Content-Length` of at most 1 MB (`mergeMode`,
+  `MERGE_BODY_BYTES`). Any other body goes on as a stream with `x-tsaas-no-board-cache`, and the answer comes in full.
 - No copy: a board under `limits.minRows` (1,000) live rows, a subitems board, a board with a volatile column, kept
   values that are not current, a new `computed_version` or other columns than the copy's, or more than
   `limits.maxChanges` changed rows. These boards get the answer in full, and a big one queues a build.
