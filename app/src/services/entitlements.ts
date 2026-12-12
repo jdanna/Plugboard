@@ -255,19 +255,39 @@ export const API_USAGE = "usage:api:";
  *  write is billed, so a client that sends many requests a second must not cost one write for each. */
 export const API_COUNT_FLUSH_MS = 10_000;
 export const API_COUNT_FLUSH_REQUESTS = 100;
-/** Requests counted in memory and not written yet, for each database (one TenantDO has one `Db`). They are lost when
- *  the object leaves memory first: at most the requests of one burst's last API_COUNT_FLUSH_MS. */
-const WAITING = new WeakMap<Db, { day: string; n: number; wroteAt: number }>();
+/** Requests counted in memory and not written yet, for each database (one TenantDO has one `Db`). A timer writes them
+ *  at the latest API_COUNT_FLUSH_MS after the last write (`countApiRequest` with `keepAlive`). Without the timer they
+ *  are lost when the object leaves memory first. */
+const WAITING = new WeakMap<Db, { day: string; n: number; wroteAt: number; timer?: boolean }>();
 
 /** Count one request of an API key. The first request after a quiet time is written at once, so a client that sends a
- *  request now and then is always counted. */
-export function countApiRequest(db: Db, now = Date.now()): void {
+ *  request now and then is always counted. The next ones wait in memory; `keepAlive` (the object's `waitUntil`) keeps
+ *  the object alive for one timer that writes them when the burst's time is up, so a burst is counted whole. */
+export function countApiRequest(db: Db, now = Date.now(), keepAlive?: (p: Promise<unknown>) => void): void {
   const day = new Date(now).toISOString().slice(0, 10);
   let w = WAITING.get(db);
   if (w && w.day !== day) flushApiRequests(db);
   if (!w || w.day !== day) WAITING.set(db, (w = { day, n: 0, wroteAt: w?.wroteAt ?? 0 }));
   w.n += 1;
-  if (now - w.wroteAt >= API_COUNT_FLUSH_MS || w.n >= API_COUNT_FLUSH_REQUESTS) flushApiRequests(db, now);
+  if (now - w.wroteAt >= API_COUNT_FLUSH_MS || w.n >= API_COUNT_FLUSH_REQUESTS) {
+    flushApiRequests(db, now);
+    return;
+  }
+  if (!keepAlive || w.timer) return;
+  const entry = w;
+  entry.timer = true;
+  keepAlive(new Promise<void>((resolve) => {
+    setTimeout(() => {
+      entry.timer = false;
+      try {
+        flushApiRequests(db);
+      } catch (e) {
+        // The object's data is gone (a deleted customer): nothing to count.
+        console.error("the API request count was not written:", e);
+      }
+      resolve();
+    }, Math.max(0, API_COUNT_FLUSH_MS - (now - entry.wroteAt)));
+  }));
 }
 
 /** Write the requests that wait in memory to their day's counter. */
