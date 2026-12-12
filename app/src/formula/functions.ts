@@ -1,7 +1,8 @@
 /** Formula function library (formula/functions.py). Each function receives evaluated arguments; names in LAZY are
  *  evaluated by the Evaluator itself. */
 import {
-  Day, DateTime, FormulaError, asDateTime, daysInMonth, flatten, formatFixedGrouped, isBlank, isDateLike, maxOf, minOf, pad2,
+  Day, DateTime, FormulaError, asDateTime, checkYear, daysInMonth, flatten, formatFixedGrouped, isBlank, isDateLike, maxOf,
+  minOf, pad2,
   toBool, toDate, toNumber, toText,
 } from "./values";
 import { parseLooseDate, parseOrder } from "./parseDate";
@@ -331,6 +332,7 @@ fn("DATEADD", "DATEADD(date, amount, unit='days') – unit: days|weeks|months|ye
     const months = int(n) * (unit.startsWith("y") ? 12 : 1);
     const total = d.m - 1 + months;
     const year = d.y + Math.floor(total / 12);
+    checkYear(year);
     const month = (((total % 12) + 12) % 12) + 1;
     const day = Math.min(d.d, daysInMonth(year, month));
     if (d instanceof Day) return new Day(year, month, day);

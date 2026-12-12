@@ -4,6 +4,21 @@
 
 export class FormulaError extends Error {}
 
+/** The years a moved date may have (Python's `date`): a year outside them is not read back as a date. */
+export const MIN_YEAR = 1;
+export const MAX_YEAR = 9999;
+
+/** Throws when `ms` is not a time, or its year (in UTC) is outside MIN_YEAR to MAX_YEAR. */
+function checkMs(ms: number): void {
+  if (!Number.isFinite(ms)) throw new FormulaError("Date is out of range");
+  checkYear(new Date(ms).getUTCFullYear());
+}
+
+/** Throws when `y` is outside MIN_YEAR to MAX_YEAR (also NaN). */
+export function checkYear(y: number): void {
+  if (!(y >= MIN_YEAR && y <= MAX_YEAR)) throw new FormulaError("Date is out of range");
+}
+
 /** A calendar date (Python's `date`). */
 export class Day {
   constructor(readonly y: number, readonly m: number, readonly d: number) {}
@@ -26,7 +41,9 @@ export class Day {
     return `${String(this.y).padStart(4, "0")}-${pad2(this.m)}-${pad2(this.d)}`;
   }
   addDays(n: number): Day {
-    return Day.fromUtcMs(this.ms + Math.floor(n) * 86400000);
+    const ms = this.ms + Math.floor(n) * 86400000;
+    checkMs(ms);
+    return Day.fromUtcMs(ms);
   }
   /** 1 = Monday … 7 = Sunday. */
   isoWeekday(): number {
@@ -75,7 +92,9 @@ export class DateTime {
     return w === 0 ? 7 : w;
   }
   addMs(n: number): DateTime {
-    return new DateTime(this.ms + n, this.offsetMin);
+    const ms = this.ms + n;
+    checkMs(ms + this.offsetMin * 60000);
+    return new DateTime(ms, this.offsetMin);
   }
   offsetText(): string {
     const o = this.offsetMin;

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Evaluator, MAX_TOTAL_TEXT, evaluate } from "../src/formula/evaluator";
 import { MAX_FORMULA_LENGTH, MAX_NESTING, MAX_TREE_DEPTH, type Node, calledFunctions, parse, referencedTokens } from "../src/formula/parser";
 import { MAX_OPEN, MAX_REGEX_WORK, safeRegExp } from "../src/formula/regex";
-import { FormulaError } from "../src/formula/values";
+import { Day, FormulaError } from "../src/formula/values";
 
 const run = (src: string, tokens: Record<string, unknown> = {}) => evaluate(src, (t) => tokens[t] ?? null);
 const str = (s: string) => JSON.stringify(s);
@@ -101,6 +101,28 @@ describe("MIN and MAX of many values (GAPC-5)", () => {
     expect(run("MAX(3, -2, 7)")).toBe(7);
     expect(run("MIN()")).toBe(0);
     expect(Object.is(run("MIN(0, -0)"), -0)).toBe(Object.is(Math.min(0, -0), -0));
+  });
+});
+
+describe("date math range (GAPC-6)", () => {
+  const due = { Due: new Day(2026, 1, 1) };
+  it("refuses a moved date outside the years 1 to 9999", () => {
+    expect(() => run("DATEADD({Due}, 1e18)", due)).toThrow("Date is out of range");
+    expect(() => run("{Due} + 1e18", due)).toThrow("Date is out of range");
+    expect(() => run("{Due} - 1e18", due)).toThrow("Date is out of range");
+    expect(() => run('DATEADD(DATE(9999, 6, 1), 1, "years")')).toThrow("Date is out of range");
+    expect(() => run('DATEADD(DATE(1, 1, 1), -1, "months")')).toThrow("Date is out of range");
+    expect(() => run('DATEADD(DATE(9999, 12, 31), 1)')).toThrow("Date is out of range");
+    expect(() => run('DATEADD({Due}, 1e15, "hours")', due)).toThrow("Date is out of range");
+    expect(() => run('DATEADD({Due}, 1e18, "weeks")', due)).toThrow("Date is out of range");
+  });
+
+  it("keeps the answers inside the range", () => {
+    expect(String(run("DATEADD({Due}, 30)", due))).toBe("2026-01-31");
+    expect(String(run('DATEADD(DATE(9998, 6, 1), 1, "years")'))).toBe("9999-06-01");
+    expect(String(run('DATEADD(DATE(9999, 12, 30), 1)'))).toBe("9999-12-31");
+    expect(String(run("{Due} - 365", due))).toBe("2025-01-01");
+    expect(String(run('DATEADD(DATE(2026, 1, 31), 1, "months")'))).toBe("2026-02-28");
   });
 });
 
