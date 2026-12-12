@@ -164,6 +164,8 @@ const SETUP = `1. Sign in at [developer.intuit.com](https://developer.intuit.com
 
 /** No record has that name or id (`ref`), as opposed to a request failing. */
 class Missing extends IntegrationError {}
+/** Intuit has no record with that id any more (HTTP 404, or its fault code 610 "Object Not Found"). */
+class Gone extends IntegrationError {}
 
 function get(obj: any, path: string[]): any {
   for (const p of path) {
@@ -208,7 +210,7 @@ const q = (value: unknown): string => "'" + String(value).replaceAll("\\", "\\\\
 const like = (text: string): string => q("%" + text.replaceAll("%", "") + "%");
 const env = (settings: Record<string, any>): string => (settings.environment === "production" ? "production" : "sandbox");
 const digits = (s: string): boolean => /^\d+$/.test(s);
-/** A reference written as an id: "#1042". Text of digits alone is a name (a job number can be a customer's name). */
+/** A reference written as an id: "#1042". Text of digits alone is a name first, and an id only when no name matches. */
 const ID_FORM = /^#(\d+)$/;
 /** Kinds whose records can sit under a parent ("Parent:Child", `FullyQualifiedName`): a sub-customer, a sub-item. */
 const NESTED = ["Customer", "Item", "Account"];
@@ -222,6 +224,14 @@ function fault(r: ApiResponse): string {
     return String(e.Detail || e.detail || e.Message || e.message || "error").slice(0, 400);
   }
   return `HTTP ${r.status}`;
+}
+
+/** Whether Intuit's answer says that the record does not exist (fault code 610, or HTTP 404). */
+function notFound(r: ApiResponse): boolean {
+  if (r.status === 404) return true;
+  const body = r.jsonOr(undefined);
+  const errors = body && typeof body === "object" ? (body.Fault ?? body.fault ?? {}).Error ?? (body.fault ?? {}).error ?? [] : [];
+  return errors.some((e: Record<string, unknown>) => String(e.code ?? e.Code ?? "") === "610");
 }
 
 type Refs = (api: Api, entity: string, value: unknown) => Promise<Record<string, string>>;
@@ -339,6 +349,7 @@ export class QuickBooks extends Provider {
       }
       // A server error to a write: Intuit can have saved it before it failed (http.ts does not send it again).
       if (r.status >= 500 && this.isWrite(method, path)) throw unsureWrite("QuickBooks", fault(r));
+      if (notFound(r)) throw new Gone(`QuickBooks: ${fault(r)}`);
       throw new IntegrationError(`QuickBooks: ${fault(r)}`);
     }
     return r;
@@ -354,7 +365,7 @@ export class QuickBooks extends Provider {
     } catch {
       throw new IntegrationError("QuickBooks sent an unreadable answer");
     }
-    if (body?.Fault) throw new IntegrationError(`QuickBooks: ${fault(r)}`);
+    if (body?.Fault) throw new (notFound(r) ? Gone : IntegrationError)(`QuickBooks: ${fault(r)}`);
     return body ?? {};
   }
 
@@ -552,9 +563,10 @@ export class QuickBooks extends Provider {
     return asked.then((r) => ({ ...r }));
   }
 
-  /** The rules: a name first. "Parent:Child" names a record under its parent (`FullyQualifiedName`). "#1042" is an id.
-   *  Text of digits alone is a name, never an id: a job number can name a customer, and Intuit's ids are small numbers
-   *  that another record has. Two records with the name (products under two categories) are refused. */
+  /** The rules: a name first. "Parent:Child" names a record under its parent (`FullyQualifiedName`). "#1042" is always
+   *  an id. Text of digits alone is a name first (a job number can name a customer, and Intuit's ids are small numbers
+   *  that another record has); only when no name matches is it an id. Two records with the name (products under two
+   *  categories) are refused. */
   private async findRef(api: Api, entity: string, value: unknown): Promise<Record<string, string>> {
     const text = String(value).trim();
     const label = entity in TABLES ? TABLES[entity].spec.label.toLowerCase() : entity.toLowerCase();
@@ -571,10 +583,13 @@ export class QuickBooks extends Provider {
       const full = entity === "Item" ? " (Category:Name)" : NESTED.includes(entity) ? " (Parent:Name)" : "";
       throw new IntegrationError(`QuickBooks has more than one ${label} named “${text}”: use the full name${full} or the id (#${found[0].Id})`);
     }
-    if (!found.length) {
-      throw new Missing(`QuickBooks has no ${label} named “${text}”` + (digits(text) ? ` (for the record with that id, write #${text})` : ""));
+    if (found.length) return { value: found[0].Id };
+    // Digits that no name matches: an id, as before (a saved automation can give `{$record.id}`).
+    if (digits(text)) {
+      const byId = await this.query(api, entity, `Id = ${q(text)}`, { limit: 1 });
+      if (byId.length) return { value: byId[0].Id };
     }
-    return { value: found[0].Id };
+    throw new Missing(`QuickBooks has no ${label} named “${text}”`);
   }
 
   /** A `ref` for one invoice's or estimate's lines that creates the services they name and QuickBooks lacks, once each,
@@ -589,7 +604,8 @@ export class QuickBooks extends Provider {
         try {
           return await this.ref(api, entity, value);
         } catch (e) {
-          // An id ("#5") that QuickBooks lacks makes no service of that name.
+          // An id ("#5") that QuickBooks lacks makes no service of that name. Digits alone reach here only when no
+          // item has that name or that id (`findRef`), so an existing item with that id is used, never a new "1042".
           if (!(e instanceof Missing) || ID_FORM.test(name)) throw e;
         }
         if ((await this.query(api, "Item", `Name = ${q(name)} AND Active = false`, { limit: 1 })).length) {
@@ -738,13 +754,19 @@ export class QuickBooks extends Provider {
   }
 
   /** The invoice of an estimate. An estimate that Intuit links to an invoice already (`LinkedTxn`, after a first
-   *  conversion) gives that invoice (`already`): a second one would be a second open invoice for one estimate.
-   *  `difference`: the invoice's total less the estimate's, when they differ (for the run log). */
+   *  conversion) gives that invoice (`already`; a voided one too, so the run log can name it): a second one would be a
+   *  second open invoice for one estimate. A linked invoice that no longer exists gives a new one. `difference`: the
+   *  invoice's total less the estimate's, when they differ (for the run log). */
   async convertEstimate(api: Api, estimateId: string): Promise<{ invoice: RecordData; already: boolean; difference: number | null }> {
     const est = await this.read(api, "Estimate", estimateId);
     const linked = ((est.LinkedTxn ?? []) as Record<string, any>[]).find((t) => t.TxnType === "Invoice" && t.TxnId);
     if (linked) {
-      const invoice = await this.read(api, "Invoice", String(linked.TxnId));
+      let invoice: Record<string, any> = {};
+      try {
+        invoice = await this.read(api, "Invoice", String(linked.TxnId));
+      } catch (e) {
+        if (!(e instanceof Gone)) throw e; // a failed read must not make a second invoice
+      }
       if (invoice.Id && invoice.status !== "Deleted") return { invoice: this.rec(api, "Invoice", invoice), already: true, difference: null };
     }
     const body: Record<string, any> = { CustomerRef: est.CustomerRef ?? null, Line: estimateLines(est.Line ?? []),

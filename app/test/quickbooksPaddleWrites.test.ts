@@ -112,17 +112,37 @@ describe("QuickBooks lines", () => {
 });
 
 describe("QuickBooks references", () => {
-  it("read text of digits as a name, never as another record's id", async () => {
+  it("read text of digits as a name first, also when another record has that id", async () => {
     const c = await company();
-    serve((call) => ({ QueryResponse: /DisplayName = '1042'/.test(queryOf(call)) ? { Customer: [{ Id: "77", DisplayName: "1042" }] } : {} }));
+    serve((call) => ({ QueryResponse: /DisplayName = '1042'/.test(queryOf(call)) ? { Customer: [{ Id: "77", DisplayName: "1042" }] }
+      : /Id = '1042'/.test(queryOf(call)) ? { Customer: [{ Id: "1042", DisplayName: "Other" }] } : {} }));
     expect(await qb().ref(await apiOf(c), "Customer", "1042")).toEqual({ value: "77" });
-    expect(calls.some((x) => /Id = /.test(queryOf(x)))).toBe(false);
+    expect(calls.some((x) => /\bId = /.test(queryOf(x)))).toBe(false);
   });
 
-  it("text of digits without such a name is refused, and says how to name an id", async () => {
+  it("read text of digits as an id when no record has that name", async () => {
+    const c = await company();
+    serve((call) => ({ QueryResponse: /\bId = '1042'/.test(queryOf(call)) ? { Customer: [{ Id: "1042", DisplayName: "Other" }] } : {} }));
+    expect(await qb().ref(await apiOf(c), "Customer", "1042")).toEqual({ value: "1042" });
+  });
+
+  it("refuse text of digits that is no name and no id", async () => {
     const c = await company();
     serve(() => ({ QueryResponse: {} }));
-    await expect(qb().ref(await apiOf(c), "Customer", "1042")).rejects.toThrow(/write #1042/);
+    await expect(qb().ref(await apiOf(c), "Customer", "1042")).rejects.toThrow(/no customer named “1042”/);
+  });
+
+  it("with create_items, digits that are an item's id use that item and make no service", async () => {
+    const c = await company();
+    serve((call) => {
+      if (call.method === "POST") return { Invoice: { Id: "9", TotalAmt: 10, Balance: 10 } };
+      if (/from Customer/.test(queryOf(call))) return { QueryResponse: { Customer: [{ Id: "1", DisplayName: "Acme" }] } };
+      return { QueryResponse: /\bId = '1042'/.test(queryOf(call)) ? { Item: [{ Id: "1042", Name: "Widget" }] } : {} };
+    });
+    await qb().create(await apiOf(c), "Invoice", { customer: "Acme" }, [{ item: "1042", quantity: "1", rate: "10" }], { create_items: true });
+    const posts = calls.filter((x) => x.method === "POST");
+    expect(posts.map((x) => x.url.pathname.split("/").pop())).toEqual(["invoice"]);
+    expect(JSON.parse(posts[0].body).Line[0].SalesItemLineDetail.ItemRef).toEqual({ value: "1042" });
   });
 
   it("read #1042 as an id", async () => {
@@ -280,6 +300,43 @@ describe("QuickBooks estimates", () => {
     const out = await qb().convertEstimate(await apiOf(c), "20");
     expect(out.already).toBe(true);
     expect(out.invoice.id).toBe("31");
+    expect(calls.some((x) => x.method === "POST")).toBe(false);
+  });
+
+  const gone = () => new Response(JSON.stringify({ Fault: { Error: [{ Message: "Object Not Found", Detail: "Object Not Found", code: "610" }], type: "ValidationFault" } }), { status: 400 });
+
+  it("an estimate whose linked invoice no longer exists gets a new invoice", async () => {
+    const c = await company();
+    serve((call) => call.method === "POST" ? { Invoice: { Id: "32", DocNumber: "1032", TotalAmt: 900, Balance: 900 } }
+      : /\/invoice\/31/.test(call.url.pathname) ? gone() : { Estimate: { ...estimate, LinkedTxn: [{ TxnId: "31", TxnType: "Invoice" }] } });
+    const out = await qb().convertEstimate(await apiOf(c), "20");
+    expect(out.already).toBe(false);
+    expect(out.invoice.id).toBe("32");
+    expect(calls.filter((x) => x.method === "POST")).toHaveLength(1);
+  });
+
+  it("a failed read of the linked invoice makes no second invoice", async () => {
+    const c = await company();
+    serve((call) => /\/invoice\/31/.test(call.url.pathname) ? new Response(JSON.stringify({ Fault: { Error: [{ Message: "Busy" }] } }), { status: 500 })
+      : { Estimate: { ...estimate, LinkedTxn: [{ TxnId: "31", TxnType: "Invoice" }] } });
+    await expect(qb().convertEstimate(await apiOf(c), "20")).rejects.toThrow(/Busy/);
+    expect(calls.some((x) => x.method === "POST")).toBe(false);
+  });
+
+  it("the step gives the voided invoice that the estimate links, and names it as voided", async () => {
+    const c = await company();
+    const B = board("Jobs");
+    const est = recordColumn(B, c, "Estimate", "Estimate");
+    const inv = recordColumn(B, c, "Invoice", "Invoice");
+    const item = row(B, { [B.name_id]: "Job", [est.id]: "20" }, { group_id: B.group_id });
+    serve((call) => /\/invoice\/31/.test(call.url.pathname)
+      ? { Invoice: { Id: "31", DocNumber: "1031", CustomerRef: { value: "1", name: "Acme" }, TotalAmt: 0, Balance: 0, PrivateNote: "Voided" } }
+      : { Estimate: { ...estimate, LinkedTxn: [{ TxnId: "31", TxnType: "Invoice" }] } });
+    const auto = automation(B, "Convert", { type: "row_updated" }, [{ type: "quickbooks.convert_estimate", field_id: est.id, invoice_field_id: inv.id }]);
+    const run = await runAutomation(ctx(), auto, domainEvent({ type: ROW_UPDATED, workspace_id: WS, board_id: B.id, row_id: item.id, actor: admin, data: { changes: [] } }));
+    expect(run.status).toBe("success");
+    const step = (run.log as Record<string, any>[]).find((s) => s.action === "quickbooks.convert_estimate")!;
+    expect(step.result).toEqual({ invoice: "#1031 · Acme", converted_before: true, voided: true });
     expect(calls.some((x) => x.method === "POST")).toBe(false);
   });
 

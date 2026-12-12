@@ -76,7 +76,7 @@ export class ConvertEstimate extends RemoteAction {
   static label = "QuickBooks: turn the estimate into an invoice";
   static description = "Creates an invoice with the estimate's lines and links it in the invoice column (in place of one linked there " +
     "already, or, with Replace off, the step is skipped). An estimate that was turned into an invoice before gives that invoice: " +
-    "the step links it and makes no second one.";
+    "the step links it and makes no second one (the run log says when that invoice is voided).";
   static settings = [column(["Estimate"]), column(["Invoice"], { key: "invoice_field_id", label: "Link the invoice in" }),
     { ...REPLACE, label: "Replace the invoice the item links already" }];
 
@@ -92,7 +92,8 @@ export class ConvertEstimate extends RemoteAction {
     });
     if (!linked) throw this.notLinked(a, target, invoice);
     // The run log names the invoice that no cell links now, and a total that differs from the estimate's.
-    return { invoice: invoice.display, ...(already ? { converted_before: true } : {}), ...linked,
+    return { invoice: invoice.display, ...(already ? { converted_before: true } : {}),
+      ...(already && invoice.status === "Voided" ? { voided: true } : {}), ...linked,
       ...(difference !== null ? { total_difference: difference } : {}) };
   }
 }
