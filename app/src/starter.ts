@@ -24,8 +24,10 @@ import { nowIso } from "./db/sql";
 import { registerJob } from "./jobs";
 import type { User } from "./models";
 import { tokenUrlsafe } from "./services/validation";
+import { STARTER_AGENT, STARTER_HEADER } from "./starterMark";
 
 export const JOB = "starter_templates";
+export { STARTER_AGENT, STARTER_HEADER };
 export const WORKSPACE = "Startup Templates";
 /** The project template's. */
 const STATUS = [{ label: "Not started", color: "slate" }, { label: "In progress", color: "amber" },
@@ -45,7 +47,7 @@ function signedIn(ctx: Ctx, userId: string): { caller: Caller; close: () => void
   const token = tokenUrlsafe(32), sid = crypto.randomUUID().replaceAll("-", "");
   const now = nowIso();
   ctx.db.insert("session", { id: sid, token, userId, expiresAt: new Date(Date.now() + 3_600_000).toISOString(), createdAt: now, updatedAt: now,
-    userAgent: "Plugboard starter templates" });
+    userAgent: STARTER_AGENT });
   const base = `${ctx.tenant.origin.replace(/\/+$/, "")}/api/v1`;
   // The API accepts only a signed session cookie (api/deps.ts `userFromCookie`).
   const cookie = `better-auth.session_token=${sessionCookieValue(ctx, token)}`;
@@ -55,7 +57,7 @@ function signedIn(ctx: Ctx, userId: string): { caller: Caller; close: () => void
     return text ? JSON.parse(text) : null;
   };
   const caller = (async (method: string, path: string, body?: unknown) => {
-    const init: RequestInit = { method, headers: { cookie, ...(body === undefined ? {} : { "content-type": "application/json" }) } };
+    const init: RequestInit = { method, headers: { cookie, [STARTER_HEADER]: "1", ...(body === undefined ? {} : { "content-type": "application/json" }) } };
     if (body !== undefined) init.body = JSON.stringify(body);
     return result(`${method} ${path}`, await handle(new Request(base + path, init), ctx.owner));
   }) as Caller;
@@ -65,7 +67,7 @@ function signedIn(ctx: Ctx, userId: string): { caller: Caller; close: () => void
     // An upload must state its length (api/routes/files.ts `uploadForm`): send the form as bytes.
     const sent = new Response(form);
     const bytes = await sent.arrayBuffer();
-    const headers = { cookie, "content-type": sent.headers.get("content-type") ?? "", "content-length": String(bytes.byteLength) };
+    const headers = { cookie, [STARTER_HEADER]: "1", "content-type": sent.headers.get("content-type") ?? "", "content-length": String(bytes.byteLength) };
     return result(`POST ${path} (${name})`, await handle(new Request(base + path, { method: "POST", headers, body: bytes }), ctx.owner));
   };
   return { caller, close: () => ctx.db.run("DELETE FROM session WHERE id = ?", sid) };
