@@ -256,12 +256,18 @@ const PUBLIC_BODY_BYTES = 256 * 1024;
 publicRouter.post("/public/:token/unlock", async (c) => {
   const ctx = c.get("ctx");
   const token = c.req.param("token");
-  // Before the body is read, and kept (`_meta`): a guesser gets no new tries when the TenantDO leaves memory.
-  ratelimit.checkKept(ctx, `unlock:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.unlock);
-  ratelimit.checkKept(ctx, `unlock-link:${token.slice(0, 64)}`, ratelimit.LIMITS.unlock * 3);
-  const b = await body(c, UnlockIn, { maxBytes: PUBLIC_BODY_BYTES });
+  const ip = ratelimit.clientIp(c.req.raw);
+  // Every call, in memory: an unknown token costs no write.
+  ratelimit.check(ctx, `unlock:${ip}`, ratelimit.LIMITS.unlock);
   const link = pl.byToken(ctx, token);
   if (link.kind === "calendar") throw new NotFound("Link not found");
+  // A link with a password: the tries are also kept (`_meta`), before the body is read. A guesser gets no new tries when
+  // the TenantDO leaves memory.
+  if (link.password_hash) {
+    ratelimit.checkKept(ctx, `unlock:${ip}`, ratelimit.LIMITS.unlock);
+    ratelimit.checkKept(ctx, `unlock-link:${link.token.slice(0, 64)}`, ratelimit.LIMITS.unlock * 3);
+  }
+  const b = await body(c, UnlockIn, { maxBytes: PUBLIC_BODY_BYTES });
   if (link.password_hash && !pl.checkPassword(b.password, link.password_hash)) throw new Forbidden("Wrong password");
   return c.json({ access: pl.grant(link) });
 });
@@ -482,13 +488,22 @@ function searchText(g: DataGraph, row: Row, f: Field, scopes: pl.Scope[]): strin
   return pl.publicText(g, row, f);
 }
 
+/** A public row query: a page's own filters, sorts and search text. Smaller than a signed-in query. */
+const PublicRowQuery = RowQuery.extend({
+  filters: z.array(z.record(z.string(), z.any())).max(200).default([]),
+  sort: z.array(z.record(z.string(), z.any())).max(50).default([]),
+  q: z.string().max(500).nullable().optional(),
+});
+
 /** Rows as the page shows them. `filters` must be one of the page's own (a view's, a widget's), which pick the scope: the
  *  server applies them, and sorts and search may only use that scope's columns, whose values alone come back. */
 publicRouter.post("/public/:token/boards/:board_id/rows/query", async (c) => {
   const ctx = c.get("ctx");
   const boardId = uuidParam(c, "board_id");
-  const b = await body(c, RowQuery);
-  const ls = scopeOf(c);
+  // The rate limit and the token first: a request for a link that does not exist reads no body.
+  const link = linkOf(c);
+  const b = await body(c, PublicRowQuery, { maxBytes: PUBLIC_BODY_BYTES });
+  const ls = pl.load(ctx, link);
   const board = boardOf(ls, boardId);
   const fields = ls.columns.get(board.id) ?? [];
   const scopes = pl.matchingScopes(ls, board.id, b.filters, pl.knownColumns(fields));
