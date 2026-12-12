@@ -80,8 +80,44 @@ export class Limiter {
 
 export const limiter = new Limiter();
 
+/** The client address that a per-address limit keys on. An IPv4 address stays as it is. An IPv6 address becomes its
+ *  /64 prefix (`2001:db8:1:2::/64`): one customer line holds a whole /64, so a limit per full address would not limit
+ *  it. An IPv4-mapped IPv6 address (`::ffff:192.0.2.1`) becomes the IPv4 address. */
 export function clientIp(request: Request): string {
-  return request.headers.get("cf-connecting-ip") || "unknown";
+  return addressKey(request.headers.get("cf-connecting-ip") || "unknown");
+}
+
+/** `clientIp` for an address as text. Text that is no IPv6 address comes back as it is. */
+export function addressKey(raw: string): string {
+  const ip = raw.trim().toLowerCase().replace(/%.*$/, "");
+  if (!ip.includes(":")) return ip;
+  const groups = ipv6Groups(ip);
+  if (!groups) return ip;
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return [groups[6] >> 8, groups[6] & 255, groups[7] >> 8, groups[7] & 255].join(".");
+  }
+  return `${groups.slice(0, 4).map((g) => g.toString(16)).join(":")}::/64`;
+}
+
+/** The eight 16-bit groups of an IPv6 address, or null for text that is no IPv6 address. */
+function ipv6Groups(ip: string): number[] | null {
+  let text = ip;
+  // A dotted IPv4 tail (`::ffff:192.0.2.1`) is two groups.
+  const tail = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (tail) {
+    const b = tail.slice(1).map(Number);
+    if (b.some((n) => n > 255)) return null;
+    text = `${text.slice(0, tail.index)}${((b[0] << 8) | b[1]).toString(16)}:${((b[2] << 8) | b[3]).toString(16)}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const part = (s: string) => (s ? s.split(":") : []);
+  const head = part(halves[0]), back = halves.length === 2 ? part(halves[1]) : [];
+  const missing = 8 - head.length - back.length;
+  if (halves.length === 2 ? missing < 1 : missing !== 0) return null;
+  const all = [...head, ...Array<string>(halves.length === 2 ? missing : 0).fill("0"), ...back];
+  if (!all.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
+  return all.map((g) => parseInt(g, 16));
 }
 
 /** Throws RateLimited (429 with Retry-After) when the key's bucket is empty. `message` replaces the general text. */
