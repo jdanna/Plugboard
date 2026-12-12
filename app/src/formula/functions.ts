@@ -1,7 +1,7 @@
 /** Formula function library (formula/functions.py). Each function receives evaluated arguments; names in LAZY are
  *  evaluated by the Evaluator itself. */
 import {
-  Day, DateTime, FormulaError, asDateTime, daysInMonth, flatten, formatFixedGrouped, isBlank, isDateLike, pad2,
+  Day, DateTime, FormulaError, asDateTime, daysInMonth, flatten, formatFixedGrouped, isBlank, isDateLike, maxOf, minOf, pad2,
   toBool, toDate, toNumber, toText,
 } from "./values";
 import { parseLooseDate, parseOrder } from "./parseDate";
@@ -40,11 +40,11 @@ fn("AVG", "AVG(a, b, …) – average", avg);
 FUNCTIONS.AVERAGE = avg;
 fn("MIN", "MIN(a, b, …)", (a) => {
   const n = nums(a);
-  return n.length ? Math.min(...n) : 0;
+  return n.length ? minOf(n) : 0;
 });
 fn("MAX", "MAX(a, b, …)", (a) => {
   const n = nums(a);
-  return n.length ? Math.max(...n) : 0;
+  return n.length ? maxOf(n) : 0;
 });
 fn("COUNT", "COUNT(list, …) – number of non-empty values", (a) => flatten(a).filter((x) => !isBlank(x)).length);
 fn("ROUND", "ROUND(n, digits=0)", (a) => {

@@ -3,8 +3,8 @@ import { Evaluator } from "../formula/evaluator";
 import { calledFunctions, parse, referencedTokens, tokenize } from "../formula/parser";
 import { VOLATILE } from "../formula/functions";
 import {
-  FormulaError, asDateTime, clampDecimals, flatten, formatNumber, formatNumeric, isBlank, numericSortKey, toDate, toJson,
-  toNumber, toText,
+  FormulaError, asDateTime, clampDecimals, flatten, formatNumber, formatNumeric, isBlank, maxOf, minOf, numericSortKey, toDate,
+  toJson, toNumber, toText,
 } from "../formula/values";
 import type { Board, Field, Row } from "../models";
 import type { DataGraph } from "../services/graph";
@@ -166,7 +166,7 @@ export class ReferenceField extends Derived {
     const nums = fvals.filter((v) => !isBlank(v)).map((v) => toNumber(v));
     if (!nums.length) return null;
     const sum = nums.reduce((s, x) => s + x, 0);
-    const res = { sum, avg: sum / nums.length, min: Math.min(...nums), max: Math.max(...nums) }[agg as "sum"];
+    const res = { sum, avg: sum / nums.length, min: minOf(nums), max: maxOf(nums) }[agg as "sum"];
     return toJson(res);
   }
 

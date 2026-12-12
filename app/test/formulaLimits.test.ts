@@ -87,6 +87,23 @@ describe("formula length and depth", () => {
   });
 });
 
+describe("MIN and MAX of many values (GAPC-5)", () => {
+  it("gives the right number for 150,000 values, not a stack error", () => {
+    const part = (d: string) => `SPLIT(REPEAT("${d.repeat(10)}", 1000), "")`;
+    const args = Array.from({ length: 15 }, (_, i) => part(String((i % 9) + 1))).join(", ");
+    expect(run(`MAX(${args})`)).toBe(9);
+    expect(run(`MIN(${args})`)).toBe(1);
+    expect(run(`COUNT(${args})`)).toBe(150_000);
+  });
+
+  it("keeps the answers of Math.min and Math.max for short lists", () => {
+    expect(run("MIN(3, -2, 7)")).toBe(-2);
+    expect(run("MAX(3, -2, 7)")).toBe(7);
+    expect(run("MIN()")).toBe(0);
+    expect(Object.is(run("MIN(0, -0)"), -0)).toBe(Object.is(Math.min(0, -0), -0));
+  });
+});
+
 describe("REGEXMATCH guard", () => {
   const slow = ["((a+))+$", "((a|a))+$", "a*a*a*a*a*a*a*a*a*a*b"];
   for (const p of slow) {

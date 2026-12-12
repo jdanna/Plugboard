@@ -188,7 +188,7 @@ class Median implements Reducer {
   row(run: (arg: Node) => unknown): void {
     const nums = values(run, this.args).map((v) => toNumber(v));
     if (this.nums.length + nums.length > MAX_HELD_VALUES) throw new TileTooHeavy();
-    this.nums.push(...nums);
+    for (const x of nums) this.nums.push(x);
   }
   result(): unknown {
     const s = this.nums.sort((a, b) => a - b);

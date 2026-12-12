@@ -308,11 +308,25 @@ export function asDateTime(d: Day | DateTime): DateTime {
 
 export function flatten(args: unknown[]): unknown[] {
   const out: unknown[] = [];
-  for (const a of args) {
-    if (Array.isArray(a)) out.push(...flatten(a));
-    else out.push(a);
-  }
+  // No spread: a call takes one argument for each value, and the engine refuses more than about 120,000 of them.
+  const add = (list: unknown[]) => {
+    for (const a of list) {
+      if (Array.isArray(a)) add(a);
+      else out.push(a);
+    }
+  };
+  add(args);
   return out;
+}
+
+/** The smallest number, as `Math.min(...n)` gives it (NaN when one is NaN), for a list of any length. */
+export function minOf(n: number[]): number {
+  return n.reduce((m, x) => Math.min(m, x), Infinity);
+}
+
+/** The largest number, as `Math.max(...n)` gives it, for a list of any length. */
+export function maxOf(n: number[]): number {
+  return n.reduce((m, x) => Math.max(m, x), -Infinity);
 }
 
 /** Formula result → JSON-safe value. Numbers keep 15 significant digits, which drops binary noise (0.1 + 0.2 is 0.3,
