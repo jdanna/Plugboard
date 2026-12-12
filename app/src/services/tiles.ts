@@ -31,6 +31,8 @@ export const MAX_TILE_SOURCES = 20;
 /** The longest time an answer is kept. A filter or a formula can ask about "today", so no answer is kept for longer. */
 export const KEEP_MS = 5 * 60_000;
 const MAX_KEPT = 200;
+/** The rows that the read without SQL (`scanValues` cannot read the columns) loads at a time. */
+export const FALLBACK_PAGE = 1_000;
 
 export interface TileSource {
   board_id: string;
@@ -63,6 +65,8 @@ export interface TileOptions {
   useSql?: boolean;
   /** In place of `TILE_MAX_STEPS` (tests). */
   maxSteps?: number;
+  /** In place of `FALLBACK_PAGE` (tests). */
+  page?: number;
 }
 
 // ── kept answers ──
@@ -111,7 +115,7 @@ export function evaluateTiles(ctx: Ctx, actor: Actor, workspaceId: string, req: 
   }
 
   const gates = [...sources.values()].map((s) => gateKey(s.gate, opts.reader));
-  const key = gates.includes(null) || opts.useSql === false || opts.maxSteps !== undefined ? null : JSON.stringify([workspaceId, [...sources].map(([id, s]) => [id, s.filters]), gates, req.q ?? "", req.tz ?? "", req.tiles]);
+  const key = gates.includes(null) || opts.useSql === false || opts.maxSteps !== undefined || opts.page !== undefined ? null : JSON.stringify([workspaceId, [...sources].map(([id, s]) => [id, s.filters]), gates, req.q ?? "", req.tz ?? "", req.tiles]);
   let kept = KEPT.get(ctx.db);
   if (key !== null) {
     const hit = kept?.get(key);
@@ -209,16 +213,25 @@ export function evaluateTiles(ctx: Ctx, actor: Actor, workspaceId: string, req: 
       for (row of texts) if (!item(resolve)) break;
     } else {
       const [, rowIds] = rowQuery(ctx, source.board, q, source.gate, { idsOnly: true, useSql: opts.useSql });
-      g.fetchRows(rowIds);
-      const rows = rowIds.map((id) => g.rows.get(id)).filter((r): r is Row => Boolean(r));
-      if (fields.length) g.load(rows, fields.map((f) => f.id));
-      for (const r of rows) {
-        const resolve = (token: string): unknown => {
-          const f = g.field(token);
-          if (!f) throw new TileError(DELETED);
-          return g.formulaValue(r, f);
-        };
-        if (!item(resolve)) break;
+      // Pages of rows, each in a graph of its own: a graph keeps every row it loads until it goes, and one graph for all
+      // sources could hold MAX_TILE_SOURCES boards of whole rows in the object's memory.
+      const size = opts.page ?? FALLBACK_PAGE;
+      pages: for (let at = 0; at < rowIds.length; at += size) {
+        const pg = new DataGraph(ctx);
+        pg.tz = g.tz;
+        pg.loadSchema([boardId]);
+        const page = rowIds.slice(at, at + size);
+        pg.fetchRows(page);
+        const rows = page.map((id) => pg.rows.get(id)).filter((r): r is Row => Boolean(r));
+        if (fields.length) pg.load(rows, fields.map((f) => f.id));
+        for (const r of rows) {
+          const resolve = (token: string): unknown => {
+            const f = pg.field(token);
+            if (!f) throw new TileError(DELETED);
+            return pg.formulaValue(r, f);
+          };
+          if (!item(resolve)) break pages;
+        }
       }
     }
     for (const w of work) {

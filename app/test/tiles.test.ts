@@ -159,6 +159,24 @@ describe("formula tiles", () => {
     expect((after.answer.results[0] as { value: number }).value).toBe((first.answer.results[0] as { value: number }).value - 1);
   });
 
+  it("reads the rows without SQL in pages, with the same answers (DATA-6)", () => {
+    const w = seed();
+    // A column that reads the clock: scanValues cannot read it, so the rows load into graphs.
+    field(w.main, "Age", "formula", { expression: `DAYS(TODAY(), {${w.f.due}})` });
+    backfill(ctx, 60_000);
+    const sources = [{ board_id: w.main.id }, { board_id: w.clients.id }];
+    const formulas = ["SUM({Age})", "COUNT({Age})", `SUM({${w.f.value}})`, `SUM({${w.f.clientSize}})`, `COUNTUNIQUE({${w.f.owner}})`, `SUM({${w.f.subHours}})`,
+      `SUM({${w.cf.size}})`, `MEDIAN({${w.f.weighted}})`, `LATEST({${w.f.due}})`];
+    const whole = ask(w, formulas, { sources }, { useSql: false });
+    for (const page of [1, 7, 50]) {
+      const paged = ask(w, formulas, { sources }, { useSql: false, page });
+      expect(paged.answer, `page ${page}`).toEqual(whole.answer);
+      expect(paged.rows).toBe(whole.rows);
+      expect(ask(w, formulas, { sources }, { page }).answer).toEqual(whole.answer);
+    }
+    expect(whole.answer.results.filter((r) => !r.ok)).toEqual([]);
+  });
+
   it("refuses a formula with its own message and still answers the others", () => {
     const w = seed();
     const r = ask(w, ["{Value} * 2", "SUM({Value}", "SUM({Nope})", "NOPE(1)", "SUM({Value}) / (COUNTROWS() - COUNTROWS())", "COUNTROWS()", "",
