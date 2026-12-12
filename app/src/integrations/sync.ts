@@ -304,6 +304,8 @@ function pyStr(v: unknown): string {
 export async function run(ctx: Ctx, connectionId: string): Promise<void> {
   const conn = ctx.db.get<IntegrationConnection>("integration_connection", connectionId);
   if (!conn || conn.status !== "connected") return;
+  // A job queued before the plan paused the connection: it reads nothing (`requestSync` and the due pass check it too).
+  if (!integrationOn(ctx, conn.provider)) return;
   const provider = PROVIDERS.get(conn.provider);
   if (!provider) return;
   try {
@@ -386,7 +388,8 @@ async function syncOnce(ctx: Ctx, conn: IntegrationConnection, provider: Provide
     for (const [entity, list] of missing) {
       records.store(ctx, conn.id, entity, list.map((i) => found.get(entity)?.get(i) ?? recordData(i, `#${i}`, { deleted: true })));
     }
-    const today = now.toISOString().slice(0, 10);
+    // The day in the connection's time zone (`Provider.today`): a due date is a day where the company is.
+    const today = provider.today(stored, now);
     if (cursor.restatus !== today) changed.push(...restatus(ctx, conn, provider, use, today));
     const refresh = new Set<string>();
     for (const e of missing.keys()) for (const f of use.columns.get(e) ?? []) refresh.add(f.board_id);
@@ -429,7 +432,9 @@ export function written(ctx: Ctx, conn: IntegrationConnection, entity: string, r
  *  Returns them stored. */
 export function observed(ctx: Ctx, conn: IntegrationConnection, entity: string, recs: RecordData[], opts: { actor?: Actor | null; fed?: boolean } = {}): ExternalRecord[] {
   const provider = getProvider(conn.provider);
-  const changed = storeChanges(ctx, conn, provider, recs.map((r) => ({ entity, record: r, op: "updated" })), { fed: opts.fed ?? false });
+  // As the sync does, the cache explains them first (`Provider.settle`: QuickBooks keeps a voided invoice voided).
+  const settled = provider.settle(ctx, conn.id, recs.map((r): RemoteChange => ({ entity, record: r, op: "updated" })));
+  const changed = storeChanges(ctx, conn, provider, settled, { fed: opts.fed ?? false });
   if (changed.length) dispatch(ctx, conn, provider, usage(ctx, conn), changed, { actor: opts.actor, addItems: false });
   // A new name: other cached records carry the old one (an invoice shows its customer's), and the feed's later report
   // of this record is no news any more. Only a sync can read them again (it awaits): mark the record and ask for one.

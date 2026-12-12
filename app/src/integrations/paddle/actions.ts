@@ -1,10 +1,9 @@
 /** Paddle's own automation steps (integrations/paddle/actions.py; integrations/index.ts registers `STEPS` after the provider's generic steps). */
-import { type ActionClass, type ActionContext, type Setting } from "../../automations/actions";
+import { type ActionClass, type ActionContext, type Setting, StopAutomation } from "../../automations/actions";
 import { fieldType } from "../../fields/base";
 import { isBlank, toDate } from "../../formula/values";
 import { Invalid } from "../../services/errors";
 import { storeUpload } from "../../services/files";
-import { RowService } from "../../services/rows";
 import { RemoteAction } from "../automations";
 import * as connections from "../connections";
 import type { Paddle } from "./index";
@@ -134,10 +133,8 @@ export class AttachInvoicePdf extends RemoteAction {
     const rec = a.graph.record(conn.id, spec.key, externalId);
     const name = `Invoice ${(rec?.fields ?? {}).number || externalId}.pdf`;
     const stored = await storeUpload(a.ctx, a.actor, a.board.workspace_id, { name, type: "application/pdf", size: data.byteLength, body: data }, { field: files });
-    a.ctx.db.tx(() => {
-      const current = ((a.graph.value(a.row, files) as { id: string }[] | null) ?? []).map((x) => x.id);
-      new RowService(a.ctx, a.actor).update(a.row, { [files.id]: [...current, stored.id] });
-    });
+    // The file list of the item as stored now: a file that a person added during the download stays.
+    if (!a.ctx.db.tx(() => this.addFile(a, files, stored.id))) throw new StopAutomation("The item was deleted or moved during the step", { file: name });
     return { file: name };
   }
 }

@@ -102,11 +102,13 @@ export class RunWorkflow extends RemoteAction {
       throw e;
     }
     const rec = out.record;
+    let linked: unknown = {};
     if (rec) {
-      a.ctx.db.tx(() => {
+      linked = a.ctx.db.tx(() => {
         this.remember(a, conn, "WorkflowRun", rec);
-        if (column) this.link(a, column[0], rec);
+        return column ? this.link(a, column[0], rec) : {};
       });
+      if (!linked) throw this.notLinked(a, column![0], rec);
     }
     return { repo: out.repo, workflow: render(this.config.workflow), ref: out.ref, inputs: Object.keys(inputs), workflow_run_id: out.workflow_run_id,
       run_url: out.run_url, html_url: out.html_url, ...(rec ? { record: rec.display } : {}) };
@@ -142,13 +144,14 @@ export class CreateRelease extends RemoteAction {
     const values = { repo: render(this.config.repo), tag: render(this.config.tag), target: render(this.config.target), name: render(this.config.name), notes };
     if (!values.tag) throw new Invalid("Tag: empty for this item");
     const rec = await createDraftRelease((provider as GitHub).stage3, api, values);
-    a.ctx.db.tx(() => {
+    const linked = a.ctx.db.tx(() => {
       // A record that GraphQL did not give yet (`partial`): the sync reads it whole. Kept from the REST answer, its next
       // read would differ and tell a change that this step made.
       if (rec.partial) sync.requestSync(a.ctx, conn);
       else this.remember(a, conn, "Release", rec);
-      if (column) this.link(a, column[0], rec);
+      return column ? this.link(a, column[0], rec) : {};
     });
+    if (!linked) throw this.notLinked(a, column![0], rec);
     return { record: rec.display, tag: values.tag, draft: true, url: rec.fields.url ?? null };
   }
 }

@@ -160,6 +160,10 @@ A feature never reads, writes or combines data of two workspaces.
 - Do not poll. A pass that runs more often than hourly must give `due`.
 - An automation run is not one transaction. Each step is its own `ctx.db.tx`. A step that uses the network sets
   `static network = true`.
+- Another request can change a row while a network step awaits. `RowService.update` writes from the row as stored
+  now, not from the caller's copy, so an edit, a trash or a move made meanwhile stays. A remote step reads its row
+  again in its last `ctx.db.tx` (`RemoteAction.freshTarget`, `link`, `addFile`) and stops when the row is gone, in the
+  trash or moved; the run log then names the record that the service made.
 
 ### Files, email, secrets
 
@@ -232,6 +236,19 @@ GitHub"), `manifest.ts` and `jwt.ts`, `markdown.ts`, `isWrite.ts`, `applied.ts`.
   `connectionDetails`, `connectionFields`, `connectionSettings`, `matchesFor`, `notApplied`, `mentions`, `resolveKey`,
   `mentionLabel`, `mentionNote`, `usableByHelp`.
 - The cursor's hints (`CursorHints`): the provider returns in its new cursor only the hints it did not read.
+- `today(conn, now)`: the date that record statuses read (an invoice falls overdue). Default: the UTC date. QuickBooks
+  reads the connection setting `timezone` (an IANA name; empty: UTC), because a due date is a day where the company is.
+- `settle` runs in the sync and in `observed` (steps, refreshes). QuickBooks keeps an invoice voided when the cache holds
+  it as voided and its total is still 0: a new internal note would else make it "Paid". A step that writes a note on a
+  voided invoice keeps the word "Voided".
+- Number values of remote steps go through `remoteNumber` (base.ts): a comma must group three digits ("1,250.00"); a
+  decimal comma ("12,50") is refused. A server error (5xx) to a write gives `unsureWrite`: the change may exist.
+- QuickBooks references (`findRef`): a name first; "Parent:Name" is the full name (`FullyQualifiedName`); "#1042" is an
+  id. Text of digits alone is a name, never an id. Two records with one name are refused. A unit price keeps 5 decimal
+  places (`UNIT_PRICE_DECIMALS`); an amount keeps 2. "Turn the estimate into an invoice" gives the invoice that the
+  estimate links already (`LinkedTxn`), copies every line but a subtotal, and names a total that differs.
+- An import into a board again changes no automation whose steps a person changed, never turns one on, and writes
+  `automation.created` and `automation.changed` audit events.
 - Baseline tests pin the behaviour of the older providers. Never edit them to make a change pass:
   `app/test/automationMeta.test.ts`, `automationMetaSnapshot.ts`, `fixtures/automationMeta.baseline.json`,
   `automationDefinitions.test.ts`, `automationMatching.test.ts`, `automationGuards.test.ts`, `remoteActionRuns.test.ts`,

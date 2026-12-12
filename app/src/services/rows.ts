@@ -363,9 +363,17 @@ export class RowService {
     }
   }
 
-  /** `graph`: one already holding `row` (see `updateMany`). */
+  /** `graph`: one already holding `row` (see `updateMany`).
+   *
+   *  The write starts from the row as stored now, not from `row` as the caller read it. A caller that awaited between its
+   *  read and this call (a network step, an upload) holds an old copy: another request can have changed a value, moved
+   *  the row or put it in the trash meanwhile. `saveRow` writes every column that differs, so an old copy would undo
+   *  those changes. `row` is updated in place, so a graph that holds it sees the stored values. */
   update(row: Row, values: Record<string, unknown> | null, opts: { groupId?: string | null; position?: number | null;
     parentRowId?: string | null; graph?: DataGraph } = {}): Change[] {
+    const stored = getRow(this.ctx, row.id);
+    if (!stored) throw new NotFound("Item not found");
+    for (const k of SAVED_COLUMNS) (row as unknown as Record<string, unknown>)[k] = stored[k];
     const board = this.board(row.board_id);
     let graph = opts.graph;
     if (!graph) {

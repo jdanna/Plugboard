@@ -17,6 +17,7 @@ import { isBlank } from "../formula/values";
 import type { Automation, Board, Field, Group, IntegrationConnection, Row } from "../models";
 import type { Actor } from "../services/actor";
 import { BoardService, subitemsBoardOf } from "../services/boards";
+import * as audit from "../services/audit";
 import { Invalid } from "../services/errors";
 import { FieldService, boardFields } from "../services/fields";
 import { MAX_PROBLEMS } from "../services/imports";
@@ -505,9 +506,9 @@ export function write(ctx: Ctx, actor: Actor, conn: IntegrationConnection, choic
     const status = lookups.get("status")!;
     const paths = [...statusGroups].map(([s, gid]) => ({ name: s, conditions: [{ field_id: status.id, op: "eq", value: s }],
       actions: [{ type: "move_to_group", group_id: gid }] })).slice(0, MAX_PATHS);
-    automation(ctx, actor, board, `Keep ${spec.label.toLowerCase()} in their status's group`,
-      { type: `${provider.key}.record_changed`, field_id: main.id, event: "any" }, [{ type: "branch", paths }]);
-    notes.push(`An automation moves an item to its status's group when the ${entity.label.toLowerCase()} changes`);
+    const name = `Keep ${spec.label.toLowerCase()} in their status's group`;
+    const kept = automation(ctx, actor, board, name, { type: `${provider.key}.record_changed`, field_id: main.id, event: "any" }, [{ type: "branch", paths }]);
+    notes.push(kept ? keptNote(kept) : `An automation moves an item to its status's group when the ${entity.label.toLowerCase()} changes`);
   }
   if (choice.addNew) {
     // The import's choices, as the step making each new record's item (the sync builds the item with it).
@@ -524,26 +525,43 @@ export function write(ctx: Ctx, actor: Actor, conn: IntegrationConnection, choic
     const statused = Boolean(spec.newStatuses && choice.statuses?.length);
     if (statused) trigger.statuses = choice.statuses;
     const kept = Object.fromEntries(Object.entries(step).filter(([, v]) => v && !(typeof v === "object" && !Object.keys(v as object).length)));
-    automation(ctx, actor, board, `Add new ${spec.label.toLowerCase()}`, trigger, [kept]);
-    notes.push(`An automation adds an item for each new ${entity.label.toLowerCase()}` + (filtered ? " that matches the import's filters" : "") +
+    const own = automation(ctx, actor, board, `Add new ${spec.label.toLowerCase()}`, trigger, [kept]);
+    notes.push(own ? keptNote(own) : `An automation adds an item for each new ${entity.label.toLowerCase()}` + (filtered ? " that matches the import's filters" : "") +
       (choice.folder !== null ? ` in ${choice.folder || "the top folder"}` : statused ? ` with the status ${choice.statuses!.join(" or ")}` : ", whatever its status"));
   }
   rs.announceBulk();
   return { name: board.name, board_id: board.id, items: rows.length, subitems, notes, problem_count: problems.length, problems: problems.slice(0, MAX_PROBLEMS) };
 }
 
-/** The board's automation on this trigger and column, made, or (importing into the board again) given these steps. */
-function automation(ctx: Ctx, actor: Actor, board: Board, name: string, trigger: Record<string, any>, actions: Record<string, any>[]): void {
+/** The board's automation on this trigger and column: made, or (importing into the board again) found. A found one
+ *  keeps its steps when a person changed them (it is returned, for the note), and it is never turned on again. When
+ *  its steps are the import's, only its trigger takes the import's choices. Created or changed: an audit event. */
+function automation(ctx: Ctx, actor: Actor, board: Board, name: string, trigger: Record<string, any>, actions: Record<string, any>[]): Automation | null {
   trigger = validateDefinition(trigger, actions, []);
   const autos = ctx.db.all<Automation>("automation", "SELECT * FROM automation WHERE board_id = ?", board.id);
   const same = autos.find((a) => (a.trigger ?? {}).type === trigger.type && (a.trigger ?? {}).field_id === trigger.field_id && !(a.conditions ?? []).length);
   const now = nowIso();
   if (same) {
-    ctx.db.update("automation", { trigger, actions, enabled: true, updated_at: now }, "id = ?", same.id);
-    return;
+    if (JSON.stringify(same.actions ?? []) !== JSON.stringify(actions)) return same;
+    if (JSON.stringify(same.trigger ?? {}) !== JSON.stringify(trigger)) {
+      ctx.db.update("automation", { trigger, updated_at: now }, "id = ?", same.id);
+      audit.record(ctx, actor, "automation.changed", { kind: "automation", id: same.id, label: same.name, workspace_id: board.workspace_id },
+        { board: board.name, via: "import", fields: ["trigger"] });
+    }
+    return null;
   }
-  ctx.db.insert("automation", { id: uuid(), board_id: board.id, name: name.slice(0, 200), enabled: true, trigger, conditions: [], actions,
+  const id = uuid();
+  ctx.db.insert("automation", { id, board_id: board.id, name: name.slice(0, 200), enabled: true, trigger, conditions: [], actions,
     created_by: actor.user_id, run_count: 0, last_run_at: null, next_run_at: null, created_at: now, updated_at: now });
+  audit.record(ctx, actor, "automation.created", { kind: "automation", id, label: name.slice(0, 200), workspace_id: board.workspace_id },
+    { board: board.name, enabled: true, via: "import" });
+  return null;
+}
+
+/** The note for an automation that the import found with other steps, and left as it is. */
+function keptNote(a: Automation): string {
+  return `The board has the automation “${a.name}” for this already: its steps are not the import's, so the import did not change it` +
+    (a.enabled ? "" : " (it stays off)");
 }
 
 /** Read, then write in one transaction. `conn` and `board` are checked by the caller. Nothing is written while the

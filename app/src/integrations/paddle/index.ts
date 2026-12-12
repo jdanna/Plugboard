@@ -12,10 +12,10 @@
  *
  *  Port note: `webUrl` can't unseal the key (sealing is asynchronous here), so it reads the environment from the
  *  account's name, which `accountInfo` ends with " (sandbox)" for a sandbox key. */
-import { isBlank, toNumber } from "../../formula/values";
+import { isBlank } from "../../formula/values";
 import type { IntegrationConnection } from "../../models";
 import { type ChangeSet, EntitySpec, IntegrationError, Provider, type RecordData, type RemoteChange, type RemoteField, type Snapshot, importSpec,
-  isoSeconds, parseWhen, recordData, remoteField } from "../base";
+  isoSeconds, parseWhen, recordData, remoteField, remoteNumber, unsureWrite } from "../base";
 import { hex, hmacSha256, sameText } from "../crypto";
 import type { Api, ApiResponse } from "../http";
 import { register } from "../registry";
@@ -219,6 +219,8 @@ export class Paddle extends Provider {
         await api.refused(`${message}: enter a new one in Settings → Integrations`);
         throw new IntegrationError(message);
       }
+      // A server error to a write: Paddle can have made the change before it failed (http.ts does not send it again).
+      if (r.status >= 500 && this.isWrite(method, path)) throw unsureWrite("Paddle", errorOf(r));
       throw new IntegrationError(`Paddle: ${errorOf(r)}`);
     }
     try {
@@ -465,7 +467,25 @@ export class Paddle extends Provider {
     else if (text.includes("@")) [found] = await this.list(api, "Customer", { email: text });
     else found = (await this.list(api, "Customer", { search: text, per_page: 50 }))[0].filter((c) => String(c.name ?? "").toLowerCase() === text.toLowerCase());
     if (!found.length) throw new IntegrationError(`Paddle has no customer “${text}”`);
+    // Names are not unique in Paddle (two legal entities can share one); emails and ids are.
+    if (found.length > 1) throw new IntegrationError(`Paddle has ${found.length} customers named “${text}”: use the email or the customer id (ctm_…)`);
     return found[0];
+  }
+
+  /** The address of a new invoice: the customer's only active address. With more than one, the address of the
+   *  customer's latest transaction, when it is still active (the address decides the tax). */
+  private async address(api: Api, customer: Record<string, any>): Promise<Record<string, any>> {
+    const who = customer.name || customer.email;
+    const addresses: Record<string, any>[] = (await this.call(api, "GET", `/customers/${customer.id}/addresses`, { params: { status: "active" } })).data ?? [];
+    if (!addresses.length) throw new IntegrationError(`${who} has no address in Paddle, which invoices need`);
+    if (addresses.length === 1) return addresses[0];
+    const latest = ((await this.call(api, "GET", "/transactions", { params: { customer_id: customer.id, order_by: "created_at[DESC]", per_page: 1 } })).data ?? [])[0];
+    const used = latest ? addresses.find((a) => a.id === latest.address_id) : undefined;
+    if (!used) {
+      throw new IntegrationError(`${who} has ${addresses.length} active addresses in Paddle, and no earlier transaction names one of them: ` +
+        "archive the addresses that this customer does not use");
+    }
+    return used;
   }
 
   private async items(api: Api, lines: Record<string, any>[], currency: string): Promise<Record<string, any>[]> {
@@ -493,11 +513,13 @@ export class Paddle extends Provider {
       const description = String(line.description ?? "").trim();
       let qty: number, amount: number | null;
       try {
-        qty = !isBlank(line.quantity) ? Math.trunc(toNumber(line.quantity, { strict: true })) : 1;
-        amount = isBlank(line.amount) ? null : toNumber(line.amount, { strict: true });
+        qty = !isBlank(line.quantity) ? remoteNumber(line.quantity) : 1;
+        amount = isBlank(line.amount) ? null : remoteNumber(line.amount);
       } catch {
         throw new IntegrationError(`“${line.quantity}” or “${line.amount}” isn't a number`);
       }
+      // Paddle counts whole units: "2.5" would become 2 without a word.
+      if (!Number.isInteger(qty)) throw new IntegrationError(`Quantity: “${line.quantity}” isn't a whole number`);
       if (qty < 1) continue;
       if (price) {
         if (!price.startsWith("pri_")) {
@@ -528,11 +550,10 @@ export class Paddle extends Provider {
     const customer = await this.customer(api, values.customer);
     const currency = String(values.currency || "USD").trim().toUpperCase();
     if (!MANUAL_CURRENCIES.includes(currency)) throw new IntegrationError(`Paddle invoices are in ${MANUAL_CURRENCIES.join(", ")}, not ${currency}`);
-    const addresses = (await this.call(api, "GET", `/customers/${customer.id}/addresses`, { params: { status: "active" } })).data ?? [];
-    if (!addresses.length) throw new IntegrationError(`${customer.name || customer.email} has no address in Paddle, which invoices need`);
+    const address = await this.address(api, customer);
     let days: number;
     try {
-      days = !isBlank(values.payment_terms) ? Math.trunc(toNumber(values.payment_terms, { strict: true })) : 30;
+      days = !isBlank(values.payment_terms) ? Math.trunc(remoteNumber(values.payment_terms)) : 30;
     } catch {
       throw new IntegrationError(`Days to pay: “${values.payment_terms}” isn't a number`);
     }
@@ -541,7 +562,7 @@ export class Paddle extends Provider {
     const details: Record<string, any> = { enable_checkout: true, payment_terms: { interval: "day", frequency: Math.max(1, days) } };
     if (!isBlank(values.po_number)) details.purchase_order_number = String(values.po_number).slice(0, 100);
     if (!isBlank(values.note)) details.additional_information = String(values.note).slice(0, 1500);
-    const body = { customer_id: customer.id, address_id: addresses[0].id, currency_code: currency, collection_mode: "manual", billing_details: details, items };
+    const body = { customer_id: customer.id, address_id: address.id, currency_code: currency, collection_mode: "manual", billing_details: details, items };
     const res = await this.call(api, "POST", "/transactions", { json: body });
     return this.record("Transaction", res.data ?? {}, new Map([[customer.id, customer.name || customer.email]]));
   }

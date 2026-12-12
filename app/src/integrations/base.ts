@@ -14,7 +14,7 @@
 import type { ActionContext } from "../automations/actions";
 import type { Ctx } from "../ctx";
 import { type AppTokenRequest, edition } from "../edition";
-import { DateTime, toDate } from "../formula/values";
+import { DateTime, toDate, toNumber } from "../formula/values";
 import type { Env } from "../env";
 import type { IntegrationConnection } from "../models";
 import type { PublicApp } from "../services/entitlements";
@@ -755,6 +755,12 @@ export class Provider {
     throw new IntegrationError(`${this.label} records of this kind can't be changed`);
   }
 
+  /** Today's date (ISO) for the statuses of the connection's records (`status`): the day in the connection's time zone
+   *  when the provider keeps one. Default: the UTC date. */
+  today(_conn: Pick<IntegrationConnection, "settings">, now: Date = new Date()): string {
+    return now.toISOString().slice(0, 10);
+  }
+
   /** The record's status label (one of the spec's `statuses`), from its normalized fields; recomputed daily, so it may
    *  depend on the date (`today`: an ISO date). */
   status(_entity: string, _fields: Record<string, any>, _today: string): string | null {
@@ -998,6 +1004,48 @@ export function isoDay(value: unknown): string {
   if (d === null) throw new RangeError("not a date");
   if (d instanceof DateTime) return new Date(d.ms + d.offsetMin * 60_000).toISOString().slice(0, 10);
   return `${String(d.y).padStart(4, "0")}-${String(d.m).padStart(2, "0")}-${String(d.d).padStart(2, "0")}`;
+}
+
+/** A number in a value of a remote step (a rendered template), as `toNumber` reads it (strict), with one more rule: a
+ *  comma must group three digits before the decimal point ("1,250.00"). Text such as "12,50" (a decimal comma) or "1,2"
+ *  is refused: `toNumber` drops every comma, and 1250 would go to the service. The result must be finite. Throws
+ *  RangeError for text that is not such a number. */
+export function remoteNumber(value: unknown): number {
+  if (typeof value === "string") {
+    const t = value.trim().replace(/[$€£%]/g, "").trim();
+    if (t.includes(",") && !/^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(t)) throw new RangeError(`'${value}' is not a number`);
+  }
+  const n = toNumber(value, { strict: true });
+  if (!Number.isFinite(n)) throw new RangeError(`'${value}' is not a number`);
+  return n;
+}
+
+/** The error of a write that the service answered with a server error (5xx): the service can have made the change
+ *  before it failed, as after a timeout. `detail`: the service's message. */
+export function unsureWrite(label: string, detail: string): IntegrationError {
+  return new IntegrationError(`${label} answered with an error (${detail}), so the change may or may not have been made: check ${label} before running it again`);
+}
+
+/** Today's date (ISO) in the IANA time zone `zone`, or in UTC when `zone` is empty or unknown. */
+export function todayInZone(zone: unknown, now: Date = new Date()): string {
+  if (typeof zone === "string" && zone && zone !== "UTC") {
+    try {
+      return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+    } catch {
+      // An unknown zone: UTC.
+    }
+  }
+  return now.toISOString().slice(0, 10);
+}
+
+/** Whether `zone` is an IANA time zone that this runtime knows. */
+export function knownZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-CA", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Python's `round(x, digits)`, near enough for money and quantities. */

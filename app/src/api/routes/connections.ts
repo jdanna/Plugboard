@@ -150,6 +150,7 @@ router.get("/connections/:connection_id/choices/:kind", async (c) => {
   const act = actorOf(c);
   const conn = getConn(ctx, uuidParam(c, "connection_id"));
   connections.checkUsable(ctx, conn, act); // a member of its workspace who may use it
+  connections.requirePlan(ctx, conn.provider); // a connection that the plan paused reads nothing from the service
   const provider = getProvider(conn.provider);
   const kind = c.req.param("kind");
   if (!(kind in provider.choices)) throw new NotFound("No such list");

@@ -69,11 +69,13 @@ export function linkedFile(ctx: Ctx, act: Actor, rowId: string, fieldId: string)
   return { col, row, externalId: String(externalId), name: String(ref.name || rec.display || "file"), contentType: String(ref.content_type ?? "") };
 }
 
-/** A record column a member may upload a file into: its kind takes uploads, they may use the connection, and the
+/** A record column a member may upload a file into: its kind takes uploads, the plan includes the integration (a
+ *  paused connection takes no upload; its files can still be downloaded), they may use the connection, and the
  *  connection may write there (not read-only, credentials allowed to). */
 export function uploadTarget(ctx: Ctx, act: Actor, board: Board, fieldId: string): FileColumn {
   const col = column(ctx, board, fieldId);
   if (!col.spec.uploads) throw new Invalid(`${col.provider.label} ${col.spec.label.toLowerCase()}s can't be uploaded from Plugboard`);
+  connections.requirePlan(ctx, col.conn.provider);
   connections.checkUsable(ctx, col.conn, act);
   connections.checkWritable(col.conn, `“${col.field.name}”`, col.spec.key);
   return col;

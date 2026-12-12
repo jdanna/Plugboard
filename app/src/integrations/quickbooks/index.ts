@@ -5,10 +5,13 @@
  *  Each workspace registers its own Intuit app (client id and secret), or uses the Worker's (`QUICKBOOKS_CLIENT_ID`,
  *  `QUICKBOOKS_CLIENT_SECRET`). Records are normalized through `TABLES`: a field's path in Intuit's JSON, the entity a
  *  reference names, and how values convert both ways. */
-import { isBlank, toBool, toNumber } from "../../formula/values";
+import type { Ctx } from "../../ctx";
+import { ids } from "../../db/sql";
+import { isBlank, toBool } from "../../formula/values";
 import type { IntegrationConnection } from "../../models";
+import { Invalid } from "../../services/errors";
 import { type ChangeSet, EntitySpec, IntegrationError, Provider, type RecordData, type RemoteChange, type RemoteField, type Snapshot, importSpec,
-  isoDay, isoSeconds, parseWhen, recordData, remoteField, roundTo } from "../base";
+  isoDay, isoSeconds, knownZone, parseWhen, recordData, remoteField, remoteNumber, roundTo, todayInZone, unsureWrite } from "../base";
 import { base64, hmacSha256, sameText } from "../crypto";
 import type { Api, ApiResponse } from "../http";
 import { register } from "../registry";
@@ -37,6 +40,8 @@ interface Col {
   field: RemoteField;
   path: string[];
   ref?: string;
+  /** The decimal places of a number or money value that Intuit gets (money: 2). Not in /meta. */
+  decimals?: number;
 }
 
 interface Table {
@@ -54,6 +59,10 @@ type Opts = Partial<RemoteField>;
 const f = (key: string, label: string, kind = "text", opts: Opts = {}) => remoteField(key, label, kind, opts);
 const w = (key: string, label: string, kind = "text", opts: Opts = {}) => remoteField(key, label, kind, { writable: true, ...opts });
 const col = (field: RemoteField, path: string[], ref?: string): Col => ({ field, path, ref });
+/** A unit price is not an amount: a price per piece often has more than 2 decimals (0.085). Intuit's own app keeps up
+ *  to 5 decimal places of a rate. The line amount stays at 2 places. */
+const UNIT_PRICE_DECIMALS = 5;
+const unitPrice = (field: RemoteField, path: string[]): Col => ({ field, path, decimals: UNIT_PRICE_DECIMALS });
 const fieldsOf = (cols: Col[]) => cols.map((c) => c.field);
 
 const PARTY = [col(w("name", "Display name", "text", { required: true }), ["DisplayName"]), col(w("company", "Company"), ["CompanyName"]),
@@ -62,7 +71,7 @@ const PARTY = [col(w("name", "Display name", "text", { required: true }), ["Disp
   col(f("balance", "Open balance", "money"), ["Balance"]), col(f("active", "Active", "bool"), ["Active"])];
 const LINES = [col(w("item", "Product/service", "text", { hint: "Name or id" }), ["SalesItemLineDetail", "ItemRef", "name"], "Item"),
   col(w("description", "Description"), ["Description"]), col(w("quantity", "Qty", "number"), ["SalesItemLineDetail", "Qty"]),
-  col(w("rate", "Rate", "money"), ["SalesItemLineDetail", "UnitPrice"]), col(w("amount", "Amount", "money", { hint: "Qty × rate when empty" }), ["Amount"])];
+  unitPrice(w("rate", "Rate", "money"), ["SalesItemLineDetail", "UnitPrice"]), col(w("amount", "Amount", "money", { hint: "Qty × rate when empty" }), ["Amount"])];
 const SALES = [col(f("number", "Number"), ["DocNumber"]),
   col(w("customer", "Customer", "text", { required: true, hint: "Name or id" }), ["CustomerRef", "name"], "Customer"),
   col(w("date", "Date", "date"), ["TxnDate"]), col(f("total", "Total", "money"), ["TotalAmt"]),
@@ -70,11 +79,11 @@ const SALES = [col(f("number", "Number"), ["DocNumber"]),
   col(w("note", "Internal note"), ["PrivateNote"]), col(f("currency", "Currency"), ["CurrencyRef", "value"])];
 const BILL_LINES = [col(w("item", "Product/service"), ["ItemBasedExpenseLineDetail", "ItemRef", "name"], "Item"),
   col(w("description", "Description"), ["Description"]), col(w("quantity", "Qty", "number"), ["ItemBasedExpenseLineDetail", "Qty"]),
-  col(w("rate", "Rate", "money"), ["ItemBasedExpenseLineDetail", "UnitPrice"]), col(w("amount", "Amount", "money"), ["Amount"])];
+  unitPrice(w("rate", "Rate", "money"), ["ItemBasedExpenseLineDetail", "UnitPrice"]), col(w("amount", "Amount", "money"), ["Amount"])];
 const SALES_LINE = "SalesItemLineDetail";
 
 const EMPLOYEE = [col(f("name", "Name"), ["DisplayName"]), col(f("email", "Email", "email"), ["PrimaryEmailAddr", "Address"]), col(f("active", "Active", "bool"), ["Active"])];
-const ITEM = [col(f("name", "Name"), ["Name"]), col(f("type", "Type"), ["Type"]), col(w("price", "Price", "money"), ["UnitPrice"]),
+const ITEM = [col(f("name", "Name"), ["Name"]), col(f("type", "Type"), ["Type"]), unitPrice(w("price", "Price", "money"), ["UnitPrice"]),
   col(w("description", "Description"), ["Description"]), col(f("quantity", "Quantity on hand", "number"), ["QtyOnHand"]), col(f("active", "Active", "bool"), ["Active"])];
 const INVOICE = [...SALES, col(w("due_date", "Due date", "date"), ["DueDate"]), col(f("balance", "Balance due", "money"), ["Balance"]),
   col(f("email_status", "Email status"), ["EmailStatus"])];
@@ -179,11 +188,12 @@ function read(value: unknown, kind: string): unknown {
   return String(value);
 }
 
-/** A rendered template (text) as Intuit takes it; null leaves the field alone. */
-export function write(value: unknown, field: RemoteField): unknown {
+/** A rendered template (text) as Intuit takes it; null leaves the field alone. `decimals`: the places a number keeps
+ *  (default: money 2, number 6). */
+export function write(value: unknown, field: RemoteField, decimals?: number): unknown {
   if (isBlank(value)) return null;
   try {
-    if (field.kind === "number" || field.kind === "money") return roundTo(toNumber(value, { strict: true }), field.kind === "money" ? 2 : 6);
+    if (field.kind === "number" || field.kind === "money") return roundTo(remoteNumber(value), decimals ?? (field.kind === "money" ? 2 : 6));
     if (field.kind === "date") return isoDay(value);
   } catch {
     throw new IntegrationError(`${field.label}: “${value}” isn't a ${field.kind !== "date" ? "number" : "date"}`);
@@ -198,6 +208,10 @@ const q = (value: unknown): string => "'" + String(value).replaceAll("\\", "\\\\
 const like = (text: string): string => q("%" + text.replaceAll("%", "") + "%");
 const env = (settings: Record<string, any>): string => (settings.environment === "production" ? "production" : "sandbox");
 const digits = (s: string): boolean => /^\d+$/.test(s);
+/** A reference written as an id: "#1042". Text of digits alone is a name (a job number can be a customer's name). */
+const ID_FORM = /^#(\d+)$/;
+/** Kinds whose records can sit under a parent ("Parent:Child", `FullyQualifiedName`): a sub-customer, a sub-item. */
+const NESTED = ["Customer", "Item", "Account"];
 
 function fault(r: ApiResponse): string {
   const body = r.jsonOr(undefined);
@@ -211,6 +225,27 @@ function fault(r: ApiResponse): string {
 }
 
 type Refs = (api: Api, entity: string, value: unknown) => Promise<Record<string, string>>;
+
+/** Whether Intuit's invoice is voided: a total of 0 and "voided" in its internal note. */
+const isVoided = (raw: Record<string, any>): boolean => raw.TotalAmt === 0 && String(raw.PrivateNote ?? "").toLowerCase().includes("voided");
+
+/** A copy of an Intuit value without the ids of its parts (`Id`, `LineNum`): a new record gets its own. */
+function withoutIds(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutIds);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([k]) => k !== "Id" && k !== "LineNum")
+    .map(([k, v]) => [k, withoutIds(v)]));
+}
+
+/** An estimate's lines as an invoice takes them: every line (items, discounts, bundles with their own lines, text
+ *  lines), without ids. A subtotal line is left out: Intuit computes it. */
+function estimateLines(lines: Record<string, any>[]): Record<string, any>[] {
+  return lines.filter((l) => l.DetailType !== "SubTotalLineDetail").map((l) => withoutIds(l) as Record<string, any>);
+}
+
+/** The header values of an estimate that its invoice keeps, besides the customer and the lines. */
+const ESTIMATE_HEADER = ["BillEmail", "CustomerMemo", "CurrencyRef", "ApplyTaxAfterDiscount", "ShipAddr", "BillAddr", "SalesTermRef", "ClassRef",
+  "DepartmentRef"];
 
 export class QuickBooks extends Provider {
   key = "quickbooks";
@@ -243,6 +278,45 @@ export class QuickBooks extends Provider {
   maxConcurrency = 5;
   /** A slice of a refresh is one query. */
   refreshGap = 10;
+  /** Intuit's due dates are days in the company's time zone: an invoice falls overdue when its due day ends there. */
+  connectionFields = [{ key: "timezone", type: "text", label: "Time zone", placeholder: "America/New_York",
+    help: "The company's time zone (an IANA name). An invoice or a bill becomes overdue when its due day ends in this time zone. Empty: UTC" }];
+
+  connectionSettings(_ctx: Ctx, _conn: Pick<IntegrationConnection, "id" | "workspace_id">, values: Record<string, any>, current: Record<string, any>,
+    _creating: boolean): Record<string, any> {
+    if (!("timezone" in values)) return current;
+    const zone = String(values.timezone ?? "").trim();
+    const { timezone: _old, ...rest } = current;
+    if (!zone) return rest;
+    if (!knownZone(zone)) throw new Invalid("Unknown time zone", { details: { fields: { timezone: "Unknown time zone" } } });
+    return { ...rest, timezone: zone };
+  }
+
+  today(conn: Pick<IntegrationConnection, "settings">, now: Date = new Date()): string {
+    return todayInZone((conn.settings ?? {}).timezone, now);
+  }
+
+  /** `record` with today's date in the connection's time zone. */
+  private rec(api: Api, entity: string, raw: Record<string, any>): RecordData {
+    return this.record(entity, raw, this.today({ settings: api.creds }));
+  }
+
+  /** Intuit marks a voided invoice only by a total of 0 and the word "Voided" in its internal note. A note changed
+   *  after the void loses the word, and the invoice would turn "Paid" (and fire "paid"). An invoice that the cache holds
+   *  as voided and that still has a total of 0 stays voided. */
+  settle(ctx: Ctx, connectionId: string, changes: RemoteChange[]): RemoteChange[] {
+    const zero = changes.filter((c) => c.entity === "Invoice" && !c.record.deleted && (c.record.fields ?? {}).voided === false
+      && Number((c.record.fields ?? {}).total) === 0);
+    if (!zero.length) return changes;
+    const voided = new Set(ctx.db.raw<{ external_id: string }>(
+      `SELECT external_id FROM external_record WHERE connection_id = ? AND entity = 'Invoice' AND external_id IN (SELECT value FROM json_each(?))
+         AND json_extract(fields, '$.voided') = 1`, connectionId, ids(zero.map((c) => c.record.id))).map((r) => r.external_id));
+    for (const c of zero) {
+      if (!voided.has(c.record.id)) continue;
+      c.record = { ...c.record, status: "Voided", fields: { ...c.record.fields, voided: true, status: "Voided" } };
+    }
+    return changes;
+  }
 
   // ── requests ──
   private url(api: Api, path: string): string {
@@ -263,6 +337,8 @@ export class QuickBooks extends Provider {
       if (r.status === 401 || (r.status === 403 && method.toUpperCase() === "GET")) {
         await api.refused(`QuickBooks refused the sign-in (${fault(r)}): reconnect in Settings → Integrations`);
       }
+      // A server error to a write: Intuit can have saved it before it failed (http.ts does not send it again).
+      if (r.status >= 500 && this.isWrite(method, path)) throw unsureWrite("QuickBooks", fault(r));
       throw new IntegrationError(`QuickBooks: ${fault(r)}`);
     }
     return r;
@@ -302,7 +378,7 @@ export class QuickBooks extends Provider {
     if (ref) fields[`${ref.slice(0, -3).toLowerCase()}_id`] = get(raw, [ref, "value"]);
     const txn = ["Invoice", "Estimate", "Bill"].includes(entity);
     if (txn) fields.txn_status = raw.TxnStatus ?? null;
-    if (entity === "Invoice") fields.voided = raw.TotalAmt === 0 && String(raw.PrivateNote ?? "").toLowerCase().includes("voided");
+    if (entity === "Invoice") fields.voided = isVoided(raw);
     const status = this.status(entity, fields, today ?? new Date().toISOString().slice(0, 10));
     if (status !== null && table.spec.field("status")) fields.status = status;
     let display: string;
@@ -369,7 +445,7 @@ export class QuickBooks extends Provider {
         }
       }
     }
-    return raws.slice(0, limit).map((r) => this.record(entity, r));
+    return raws.slice(0, limit).map((r) => this.rec(api, entity, r));
   }
 
   async fetch(api: Api, entity: string, ids: string[]): Promise<RecordData[]> {
@@ -377,7 +453,10 @@ export class QuickBooks extends Provider {
     const clean = [...new Set(ids.map(String))].filter(digits);
     for (let n = 0; n < clean.length; n += FETCH_CHUNK) {
       const chunk = clean.slice(n, n + FETCH_CHUNK);
-      for (const r of await this.query(api, entity, `Id IN (${chunk.map(q).join(", ")})`, { limit: FETCH_CHUNK })) out.push(this.record(entity, r));
+      // Without the condition, Intuit leaves an inactive customer, vendor, item or employee out, and the sync would
+      // store a linked one as deleted.
+      const active = ACTIVE.includes(entity) ? " AND Active IN (true, false)" : "";
+      for (const r of await this.query(api, entity, `Id IN (${chunk.map(q).join(", ")})${active}`, { limit: FETCH_CHUNK })) out.push(this.rec(api, entity, r));
     }
     return out;
   }
@@ -404,7 +483,7 @@ export class QuickBooks extends Provider {
           const meta = raw.MetaData ?? {};
           const updated = parseWhen(meta.LastUpdatedTime);
           if (updated && updated > latest) latest = updated;
-          const rec = this.record(entity, raw);
+          const rec = this.rec(api, entity, raw);
           if (rec.deleted) {
             changes.push({ entity, record: rec, op: "deleted" });
             continue;
@@ -447,7 +526,7 @@ export class QuickBooks extends Provider {
   async listRecords(api: Api, entity: string, where: Record<string, any>, after: any = null): Promise<[RecordData[], any]> {
     const start = Math.trunc(Number(after || 1));
     const raws = await this.query(api, entity, this.conditions(entity, where), { order: "MetaData.CreateTime DESC", limit: IMPORT_PAGE, start });
-    let recs = raws.map((r) => this.record(entity, r));
+    let recs = raws.map((r) => this.rec(api, entity, r));
     if (where.statuses?.length) recs = recs.filter((r) => where.statuses.includes(r.status));
     return [recs, raws.length >= IMPORT_PAGE ? start + raws.length : null];
   }
@@ -473,15 +552,28 @@ export class QuickBooks extends Provider {
     return asked.then((r) => ({ ...r }));
   }
 
+  /** The rules: a name first. "Parent:Child" names a record under its parent (`FullyQualifiedName`). "#1042" is an id.
+   *  Text of digits alone is a name, never an id: a job number can name a customer, and Intuit's ids are small numbers
+   *  that another record has. Two records with the name (products under two categories) are refused. */
   private async findRef(api: Api, entity: string, value: unknown): Promise<Record<string, string>> {
     const text = String(value).trim();
-    const nameCol = entity === "Item" || entity === "Account" ? "Name" : "DisplayName";
-    if (digits(text)) {
-      const byId = await this.query(api, entity, `Id = ${q(text)}`, { limit: 1 });
-      if (byId.length) return { value: byId[0].Id };
+    const label = entity in TABLES ? TABLES[entity].spec.label.toLowerCase() : entity.toLowerCase();
+    const asId = ID_FORM.exec(text);
+    if (asId) {
+      const byId = await this.query(api, entity, `Id = ${q(asId[1])}`, { limit: 1 });
+      if (!byId.length) throw new Missing(`QuickBooks has no ${label} with the id ${asId[1]}`);
+      return { value: byId[0].Id };
     }
-    const found = await this.query(api, entity, `${nameCol} = ${q(text)}`, { limit: 1 });
-    if (!found.length) throw new Missing(`QuickBooks has no ${entity in TABLES ? TABLES[entity].spec.label.toLowerCase() : entity.toLowerCase()} named “${text}”`);
+    const nameCol = text.includes(":") && NESTED.includes(entity) ? "FullyQualifiedName"
+      : entity === "Item" || entity === "Account" ? "Name" : "DisplayName";
+    const found = await this.query(api, entity, `${nameCol} = ${q(text)}`, { limit: 2 });
+    if (found.length > 1) {
+      const full = entity === "Item" ? " (Category:Name)" : NESTED.includes(entity) ? " (Parent:Name)" : "";
+      throw new IntegrationError(`QuickBooks has more than one ${label} named “${text}”: use the full name${full} or the id (#${found[0].Id})`);
+    }
+    if (!found.length) {
+      throw new Missing(`QuickBooks has no ${label} named “${text}”` + (digits(text) ? ` (for the record with that id, write #${text})` : ""));
+    }
     return { value: found[0].Id };
   }
 
@@ -497,7 +589,8 @@ export class QuickBooks extends Provider {
         try {
           return await this.ref(api, entity, value);
         } catch (e) {
-          if (!(e instanceof Missing)) throw e;
+          // An id ("#5") that QuickBooks lacks makes no service of that name.
+          if (!(e instanceof Missing) || ID_FORM.test(name)) throw e;
         }
         if ((await this.query(api, "Item", `Name = ${q(name)} AND Active = false`, { limit: 1 })).length) {
           throw new IntegrationError(`QuickBooks' product/service “${name}” is inactive: make it active again`);
@@ -539,7 +632,7 @@ export class QuickBooks extends Provider {
     const body: Record<string, any> = {};
     for (const c of cols) {
       if (!c.field.writable) continue;
-      const v = write(values[c.field.key], c.field);
+      const v = write(values[c.field.key], c.field, c.decimals);
       if (v === null) {
         if (creating && c.field.required) throw new IntegrationError(`${c.field.label} is required`);
         continue;
@@ -577,7 +670,7 @@ export class QuickBooks extends Provider {
       if (!body.Line.length) throw new IntegrationError(`A QuickBooks ${table.spec.label.toLowerCase()} needs at least one line with an amount`);
     }
     const res = await this.call(api, "POST", entity.toLowerCase(), { json: body });
-    return this.record(entity, res[entity] ?? {});
+    return this.rec(api, entity, res[entity] ?? {});
   }
 
   async update(api: Api, entity: string, externalId: string, values: Record<string, any>): Promise<RecordData> {
@@ -587,7 +680,11 @@ export class QuickBooks extends Provider {
     if (!Object.keys(changes).length) throw new IntegrationError("Nothing to change: every value was empty");
     for (let attempt = 0; attempt < 2; attempt++) {
       const current = await this.read(api, entity, externalId);
-      const body = { ...changes, Id: externalId, SyncToken: current.SyncToken ?? null, sparse: true };
+      const body: Record<string, any> = { ...changes, Id: externalId, SyncToken: current.SyncToken ?? null, sparse: true };
+      // A voided invoice is known only by its total of 0 and "Voided" in its internal note: a new note keeps the word.
+      if (entity === "Invoice" && typeof body.PrivateNote === "string" && isVoided(current) && !/voided/i.test(body.PrivateNote)) {
+        body.PrivateNote = `Voided - ${body.PrivateNote}`;
+      }
       let res: Record<string, any>;
       try {
         res = await this.call(api, "POST", entity.toLowerCase(), { json: body });
@@ -596,7 +693,7 @@ export class QuickBooks extends Provider {
         if (attempt === 0 && e instanceof IntegrationError && e.message.toLowerCase().includes("stale")) continue;
         throw e;
       }
-      return this.record(entity, res[entity] ?? {});
+      return this.rec(api, entity, res[entity] ?? {});
     }
     throw new IntegrationError("QuickBooks kept changing the record; try again");
   }
@@ -604,13 +701,23 @@ export class QuickBooks extends Provider {
   async send(api: Api, entity: string, externalId: string, to: string | null): Promise<RecordData> {
     const res = await this.call(api, "POST", `${entity.toLowerCase()}/${externalId}/send`, { params: to ? { sendTo: to } : null,
       contentType: "application/octet-stream", content: "" });
-    return this.record(entity, res[entity] ?? {});
+    return this.rec(api, entity, res[entity] ?? {});
   }
 
   async void(api: Api, entity: string, externalId: string): Promise<RecordData> {
-    const current = await this.read(api, entity, externalId);
-    const res = await this.call(api, "POST", entity.toLowerCase(), { params: { operation: "void" }, json: { Id: externalId, SyncToken: current.SyncToken ?? null } });
-    return this.record(entity, res[entity] ?? { ...current, TotalAmt: 0, PrivateNote: "Voided" });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = await this.read(api, entity, externalId);
+      let res: Record<string, any>;
+      try {
+        res = await this.call(api, "POST", entity.toLowerCase(), { params: { operation: "void" }, json: { Id: externalId, SyncToken: current.SyncToken ?? null } });
+      } catch (e) {
+        // Someone saved it meanwhile: retry on the new SyncToken, as `update` does.
+        if (attempt === 0 && e instanceof IntegrationError && e.message.toLowerCase().includes("stale")) continue;
+        throw e;
+      }
+      return this.rec(api, entity, res[entity] ?? { ...current, TotalAmt: 0, PrivateNote: "Voided" });
+    }
+    throw new IntegrationError("QuickBooks kept changing the record; try again");
   }
 
   async pdf(api: Api, entity: string, externalId: string): Promise<Uint8Array> {
@@ -627,17 +734,29 @@ export class QuickBooks extends Provider {
       Line: [{ Amount: roundTo(Math.min(pay, due), 2), LinkedTxn: [{ TxnId: invoiceId, TxnType: "Invoice" }] }] };
     if (reference) body.PaymentRefNum = reference.slice(0, 21);
     const res = await this.call(api, "POST", "payment", { json: body });
-    return this.record("Payment", res.Payment ?? {});
+    return this.rec(api, "Payment", res.Payment ?? {});
   }
 
-  async convertEstimate(api: Api, estimateId: string): Promise<RecordData> {
+  /** The invoice of an estimate. An estimate that Intuit links to an invoice already (`LinkedTxn`, after a first
+   *  conversion) gives that invoice (`already`): a second one would be a second open invoice for one estimate.
+   *  `difference`: the invoice's total less the estimate's, when they differ (for the run log). */
+  async convertEstimate(api: Api, estimateId: string): Promise<{ invoice: RecordData; already: boolean; difference: number | null }> {
     const est = await this.read(api, "Estimate", estimateId);
-    const lines = ((est.Line ?? []) as Record<string, any>[]).filter((l) => l.DetailType === "SalesItemLineDetail")
-      .map((l) => Object.fromEntries(Object.entries(l).filter(([k]) => k !== "Id" && k !== "LineNum")));
-    const body: Record<string, any> = { CustomerRef: est.CustomerRef ?? null, Line: lines, LinkedTxn: [{ TxnId: estimateId, TxnType: "Estimate" }] };
-    for (const k of ["BillEmail", "CustomerMemo", "CurrencyRef"]) if (est[k]) body[k] = est[k];
+    const linked = ((est.LinkedTxn ?? []) as Record<string, any>[]).find((t) => t.TxnType === "Invoice" && t.TxnId);
+    if (linked) {
+      const invoice = await this.read(api, "Invoice", String(linked.TxnId));
+      if (invoice.Id && invoice.status !== "Deleted") return { invoice: this.rec(api, "Invoice", invoice), already: true, difference: null };
+    }
+    const body: Record<string, any> = { CustomerRef: est.CustomerRef ?? null, Line: estimateLines(est.Line ?? []),
+      LinkedTxn: [{ TxnId: estimateId, TxnType: "Estimate" }] };
+    for (const k of ESTIMATE_HEADER) if (est[k] !== undefined && est[k] !== null) body[k] = withoutIds(est[k]);
+    const taxCode = get(est, ["TxnTaxDetail", "TxnTaxCodeRef"]);
+    if (taxCode) body.TxnTaxDetail = { TxnTaxCodeRef: taxCode };
     const res = await this.call(api, "POST", "invoice", { json: body });
-    return this.record("Invoice", res.Invoice ?? {});
+    const raw = res.Invoice ?? {};
+    const total = Number(raw.TotalAmt), wanted = Number(est.TotalAmt);
+    const difference = Number.isFinite(total) && Number.isFinite(wanted) && roundTo(total - wanted, 2) !== 0 ? roundTo(total - wanted, 2) : null;
+    return { invoice: this.rec(api, "Invoice", raw), already: false, difference };
   }
 
   async logTime(api: Api, values: Record<string, any>): Promise<string> {
@@ -651,16 +770,31 @@ export class QuickBooks extends Provider {
       if (!(e instanceof Missing)) throw e;
       body = { NameOf: "Vendor", VendorRef: await this.ref(api, "Vendor", who) };
     }
-    const hours = !isBlank(values.hours) ? toNumber(values.hours) : 0;
+    let hours: number;
+    try {
+      hours = !isBlank(values.hours) ? remoteNumber(values.hours) : 0;
+    } catch {
+      hours = 0;
+    }
     if (!hours || hours <= 0) throw new IntegrationError("Hours must be a number above 0");
-    const whole = Math.trunc(hours);
-    Object.assign(body, { Hours: whole, Minutes: Math.round((hours - whole) * 60),
+    // Whole minutes first: 1.995 hours is 2 hours 0 minutes, never 1 hour 60 minutes.
+    const minutes = Math.round(hours * 60);
+    if (minutes < 1) throw new IntegrationError("Hours: the time must be at least 1 minute");
+    Object.assign(body, { Hours: Math.floor(minutes / 60), Minutes: minutes % 60,
       TxnDate: write(values.date, w("d", "Date", "date")) || new Date().toISOString().slice(0, 10) });
     if (!isBlank(values.customer)) body.CustomerRef = await this.ref(api, "Customer", values.customer);
     if (!isBlank(values.item)) body.ItemRef = await this.ref(api, "Item", values.item);
     if (!isBlank(values.description)) body.Description = String(values.description).slice(0, 4000);
     body.BillableStatus = toBool(values.billable) && "CustomerRef" in body ? "Billable" : "NotBillable";
-    if (body.BillableStatus === "Billable" && !isBlank(values.rate)) body.HourlyRate = roundTo(toNumber(values.rate), 2);
+    if (body.BillableStatus === "Billable" && !isBlank(values.rate)) {
+      let rate: number;
+      try {
+        rate = remoteNumber(values.rate);
+      } catch {
+        throw new IntegrationError(`Hourly rate: “${values.rate}” isn't a number`);
+      }
+      body.HourlyRate = roundTo(rate, UNIT_PRICE_DECIMALS);
+    }
     const res = await this.call(api, "POST", "timeactivity", { json: body });
     return String((res.TimeActivity ?? {}).Id ?? "");
   }

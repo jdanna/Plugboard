@@ -36,7 +36,7 @@ import { type DomainEvent, RECORD_CHANGED, RECORD_NAMED } from "../services/even
 import { boardFields } from "../services/fields";
 import { DataGraph } from "../services/graph";
 import { GROUP_COLORS } from "../services/monday/mapping";
-import { RowService } from "../services/rows";
+import { RowService, getRow } from "../services/rows";
 import { type EntitySpec, IntegrationError, NAME_KINDS, Provider, type RecordData } from "./base";
 import * as connections from "./connections";
 import type { Api } from "./http";
@@ -266,8 +266,48 @@ export class RemoteAction extends Action {
     sync.written(a.ctx, conn, entity, rec, a.actor);
   }
 
-  link(a: ActionContext, f: Field, rec: RecordData): void {
-    new RowService(a.ctx, a.actor).update(this.target(a, f), { [f.id]: rec.id });
+  /** The row of `f` as the database holds it now. The run read its copy before the step's awaits, and another request
+   *  can have changed the row meanwhile. The copy is updated in place. null: the row is gone, in the trash, or on
+   *  another board than `f`. Synchronous: call it in the step's last `a.ctx.db.tx`, after the last await. */
+  freshTarget(a: ActionContext, f: Field): Row | null {
+    const row = this.target(a, f);
+    const now = getRow(a.ctx, row.id);
+    if (!now || now.deleted_at || now.board_id !== f.board_id) return null;
+    Object.assign(row, now);
+    return row;
+  }
+
+  /** The stop of a step whose row is gone, in the trash or moved after the service made `rec`. The run log keeps the
+   *  record's name and id, because no cell links the record. */
+  notLinked(a: ActionContext, f: Field, rec: RecordData): StopAutomation {
+    const what = f.board_id === a.row.board_id ? "item" : "subitem";
+    return new StopAutomation(`The ${what} was deleted or moved during the step, so “${f.name}” does not link ${rec.display}`,
+      { created: rec.display, id: rec.id });
+  }
+
+  /** Links `rec` in `f` on the row as stored now. null: the row is gone, in the trash or moved (see `notLinked`). Else
+   *  `replaced` names the other record that the cell linked before, for the run log (no cell links it now). */
+  link(a: ActionContext, f: Field, rec: RecordData): { replaced?: { record: string; id: string } } | null {
+    const row = this.freshTarget(a, f);
+    if (!row) return null;
+    const before = (row.data ?? {})[f.id];
+    new RowService(a.ctx, a.actor).update(row, { [f.id]: rec.id });
+    if (!before || String(before) === String(rec.id)) return {};
+    const cfg = f.config ?? {};
+    const old = records.getMany(a.ctx, String(cfg.connection_id ?? ""), String(cfg.entity ?? ""), [String(before)]).get(String(before));
+    return { replaced: { record: old?.display || `#${before}`, id: String(before) } };
+  }
+
+  /** Adds the file `fileId` to the Files column `files` of the row as stored now, so a file that a person added during
+   *  the step's awaits stays. false: the row is gone, in the trash or moved. */
+  addFile(a: ActionContext, files: Field, fileId: string): boolean {
+    const row = this.freshTarget(a, files);
+    if (!row) return false;
+    const g = new DataGraph(a.ctx);
+    g.load([row]);
+    const current = ((g.value(row, files) as { id: string }[] | null) ?? []).map((x) => x.id);
+    new RowService(a.ctx, a.actor).update(row, { [files.id]: [...current, fileId] });
+    return true;
   }
 
   values(a: ActionContext, spec: EntitySpec, creating: boolean): Record<string, any> {
@@ -397,10 +437,13 @@ export class CreateRecord extends RemoteAction {
     const api = await connections.api(a.ctx, conn);
     const people = await this.peopleValues(a, api, provider, spec, values);
     const rec = await provider.create(api, spec.key, values, lines, options);
-    a.ctx.db.tx(() => {
+    const linked = a.ctx.db.tx(() => {
       this.remember(a, conn, spec.key, rec);
-      this.link(a, f, rec);
+      return this.link(a, f, rec);
     });
+    // The result stays as it was (the baseline of remoteActionRuns.test.ts pins it). The item's history keeps the id
+    // of a record that the new one replaced.
+    if (!linked) throw this.notLinked(a, f, rec);
     return { created: rec.display, id: rec.id, ...people };
   }
 }
@@ -452,11 +495,14 @@ export class RecordItem extends RemoteAction {
     const data = records.asData(rec);
     await fetchRelated(a.ctx, a.board.id, conn, provider, spec.key, this.config, data.fields);
     return a.ctx.db.tx(() => {
+      // Compare with the item as stored now: a person can have changed it during `fetchRelated`.
+      const row = this.freshTarget(a, f);
+      if (!row) throw new StopAutomation("The item was deleted or moved during the step");
       const [values, groupId] = itemFor(a.ctx, a.actor, a.board, conn, provider, spec, this.config, data);
-      const changed = Object.fromEntries(Object.entries(values).filter(([k, v]) => (a.row.data ?? {})[k] !== v));
-      const moved = groupId !== null && groupId !== a.row.group_id ? groupId : null;
+      const changed = Object.fromEntries(Object.entries(values).filter(([k, v]) => (row.data ?? {})[k] !== v));
+      const moved = groupId !== null && groupId !== row.group_id ? groupId : null;
       const n = Object.keys(changed).length;
-      if (n || moved) new RowService(a.ctx, a.actor).update(a.row, changed, { groupId: moved });
+      if (n || moved) new RowService(a.ctx, a.actor).update(row, changed, { groupId: moved });
       return { item: rec.display, changed: n + (moved ? 1 : 0) };
     });
   }

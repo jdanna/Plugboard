@@ -1,13 +1,12 @@
 /** QuickBooks' own automation steps (integrations/quickbooks/actions.py; integrations/index.ts registers `STEPS` after the
  *  provider's generic steps). Each asks the service first, then writes in one synchronous stretch. */
-import { type ActionClass, type ActionContext, type Setting } from "../../automations/actions";
+import { type ActionClass, type ActionContext, type Setting, StopAutomation } from "../../automations/actions";
 import { fieldType } from "../../fields/base";
-import { isBlank, toNumber } from "../../formula/values";
+import { isBlank } from "../../formula/values";
 import { Invalid } from "../../services/errors";
 import { storeUpload } from "../../services/files";
-import { RowService } from "../../services/rows";
 import { REPLACE, RemoteAction, checkLinked } from "../automations";
-import { IntegrationError } from "../base";
+import { IntegrationError, remoteNumber } from "../base";
 import * as connections from "../connections";
 import type { QuickBooks } from "./index";
 
@@ -56,7 +55,7 @@ export class ReceivePayment extends RemoteAction {
     const raw = a.tokens.render(this.config.amount || "");
     let amount: number | null;
     try {
-      amount = isBlank(raw) ? null : toNumber(raw, { strict: true });
+      amount = isBlank(raw) ? null : remoteNumber(raw);
     } catch {
       throw new Invalid(`Amount: “${raw}” isn't a number`);
     }
@@ -76,7 +75,8 @@ export class ConvertEstimate extends RemoteAction {
   static key = "quickbooks.convert_estimate";
   static label = "QuickBooks: turn the estimate into an invoice";
   static description = "Creates an invoice with the estimate's lines and links it in the invoice column (in place of one linked there " +
-    "already, or, with Replace off, the step is skipped).";
+    "already, or, with Replace off, the step is skipped). An estimate that was turned into an invoice before gives that invoice: " +
+    "the step links it and makes no second one.";
   static settings = [column(["Estimate"]), column(["Invoice"], { key: "invoice_field_id", label: "Link the invoice in" }),
     { ...REPLACE, label: "Replace the invoice the item links already" }];
 
@@ -85,12 +85,15 @@ export class ConvertEstimate extends RemoteAction {
     const [target, targetConn] = this.recordColumn(a, "invoice_field_id");
     if (targetConn.id !== conn.id) throw new Invalid("Both columns must use the same QuickBooks connection");
     checkLinked(this, a, target);
-    const invoice = await (provider as QuickBooks).convertEstimate(await connections.api(a.ctx, conn), this.linkedId(a, f));
-    a.ctx.db.tx(() => {
+    const { invoice, already, difference } = await (provider as QuickBooks).convertEstimate(await connections.api(a.ctx, conn), this.linkedId(a, f));
+    const linked = a.ctx.db.tx(() => {
       this.remember(a, conn, "Invoice", invoice);
-      this.link(a, target, invoice);
+      return this.link(a, target, invoice);
     });
-    return { invoice: invoice.display };
+    if (!linked) throw this.notLinked(a, target, invoice);
+    // The run log names the invoice that no cell links now, and a total that differs from the estimate's.
+    return { invoice: invoice.display, ...(already ? { converted_before: true } : {}), ...linked,
+      ...(difference !== null ? { total_difference: difference } : {}) };
   }
 }
 
@@ -109,10 +112,8 @@ export class AttachPdf extends RemoteAction {
     const rec = a.graph.record(conn.id, spec.key, externalId);
     const name = `${spec.label} ${(rec?.fields ?? {}).number || externalId}.pdf`;
     const stored = await storeUpload(a.ctx, a.actor, a.board.workspace_id, { name, type: "application/pdf", size: data.byteLength, body: data }, { field: files });
-    a.ctx.db.tx(() => {
-      const current = ((a.graph.value(a.row, files) as { id: string }[] | null) ?? []).map((x) => x.id);
-      new RowService(a.ctx, a.actor).update(a.row, { [files.id]: [...current, stored.id] });
-    });
+    // The file list of the item as stored now: a file that a person added during the download stays.
+    if (!a.ctx.db.tx(() => this.addFile(a, files, stored.id))) throw new StopAutomation("The item was deleted or moved during the step", { file: name });
     return { file: name };
   }
 }

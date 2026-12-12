@@ -193,8 +193,13 @@ export class CopyPeople extends RemoteAction {
         if (!found.includes(user.id)) found.push(user.id);
       } else missing.push(login);
     }
-    const value = this.config.mode === "add" ? [...new Set([...peopleIn(a, target), ...found])] : found;
-    a.ctx.db.tx(() => new RowService(a.ctx, a.actor).update(a.row, { [target.id]: value.length ? value : null }));
+    a.ctx.db.tx(() => {
+      // The item as stored now: a person can have changed the People column during the awaits.
+      const row = this.freshTarget(a, target);
+      if (!row) throw new StopAutomation("The item was deleted or moved during the step");
+      const value = this.config.mode === "add" ? [...new Set([...peopleIn(a, target), ...found])] : found;
+      new RowService(a.ctx, a.actor).update(row, { [target.id]: value.length ? value : null });
+    });
     return {
       record: fields.number ? `#${fields.number}` : id, copied: found.map((u) => a.graph.userName(u)),
       ...(missing.length ? { skipped_people: missing, skipped_reason: "No linked Plugboard person in this workspace" } : {}),
