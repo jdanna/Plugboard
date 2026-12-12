@@ -351,6 +351,9 @@ computes the answer. Both editions have it.
 
 ### Live feed
 
+One person has at most 20 live sockets in an object (`MAX_SOCKETS_PER_USER`; the next gets 429). A socket changes its
+subscription at most 10 times a minute (`MAX_SUBSCRIBE_PER_MINUTE`), and the same list again writes nothing.
+
 Call `publish` to push a message to `ctx.live`. The `TenantDO` broadcasts after the request. The frontend's
 `web/src/lib/realtime.ts` depends on the event registry from `/meta`.
 
