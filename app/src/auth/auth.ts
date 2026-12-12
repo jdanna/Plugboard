@@ -141,6 +141,8 @@ export function makeAuth({ db, env, origin, secret }: AuthDeps) {
       ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
       // Cookies stay on the address they were set for (never a parent domain).
       crossSubDomainCookies: { enabled: false },
+      // The hosted service is HTTPS only: its cookies are always `Secure` (and `__Secure-`), whatever the request.
+      ...(env.MODE === "saas" ? { useSecureCookies: true } : {}),
     },
     telemetry: { enabled: false },
   });
