@@ -154,12 +154,81 @@ function rowContext(ctx: Ctx, row: Row): { board: Board; title: string; boardNam
   return { board, title: g.title(row), boardName: name, url: rowUrl(ctx, row), assignees };
 }
 
+// ── the hourly limits of notification emails ──
+/** The most notification emails to one person in a UTC clock hour. Above it the email is held back, and the next
+ *  email that goes out to the person names how many were held back (a digest line). */
+export const MAIL_PER_RECIPIENT_HOUR = 30;
+/** The most notification emails of the whole customer (this database) in a UTC clock hour. */
+export const MAIL_PER_CUSTOMER_HOUR = 1000;
+/** The `_meta` key of the counts: `MailCounts`. */
+export const MAIL_COUNTS_META = "notify_mail";
+/** The most people whose held-back count is kept. A count over it is lost (the in-app items stay). */
+const MAIL_HELD_MAX = 1000;
+
+interface MailCounts {
+  /** The UTC hour of the counts, `YYYY-MM-DDTHH`. */
+  hour: string;
+  total: number;
+  /** Person → emails sent in the hour. */
+  sent: Record<string, number>;
+  /** Person → emails held back since their last email (kept across hours). */
+  held: Record<string, number>;
+  /** The customer limit was logged in this hour. */
+  warned?: boolean;
+}
+
+/** Whether one notification email to `userId` may go out now. On yes it counts the email and gives the number of emails
+ *  that were held back before (for the digest line), and clears that number. On no it counts one more held-back email.
+ *  One `_meta` write for each call. */
+export function takeMail(ctx: Ctx, userId: string, now = Date.now()): { ok: boolean; held: number } {
+  const hour = new Date(now).toISOString().slice(0, 13);
+  const kept = ctx.db.meta<MailCounts>(MAIL_COUNTS_META);
+  const c: MailCounts = kept && kept.hour === hour
+    ? { ...kept, sent: { ...kept.sent }, held: { ...(kept.held ?? {}) } }
+    : { hour, total: 0, sent: {}, held: { ...(kept?.held ?? {}) } };
+  let ok = true;
+  if ((c.sent[userId] ?? 0) >= MAIL_PER_RECIPIENT_HOUR) ok = false;
+  else if (c.total >= MAIL_PER_CUSTOMER_HOUR) {
+    ok = false;
+    if (!c.warned) {
+      console.warn(`notification emails: the customer limit of ${MAIL_PER_CUSTOMER_HOUR} an hour is reached; later emails of this hour are held back`);
+      c.warned = true;
+    }
+  }
+  let held = 0;
+  if (ok) {
+    c.sent[userId] = (c.sent[userId] ?? 0) + 1;
+    c.total += 1;
+    held = c.held[userId] ?? 0;
+    delete c.held[userId];
+  } else if (userId in c.held || Object.keys(c.held).length < MAIL_HELD_MAX) {
+    c.held[userId] = (c.held[userId] ?? 0) + 1;
+  }
+  ctx.db.setMeta(MAIL_COUNTS_META, c);
+  return { ok, held };
+}
+
+/** The digest line for `n` held-back emails. */
+export function heldLine(n: number): string {
+  return `You also have ${n} more notification${n === 1 ? "" : "s"} that we did not email, because of the hourly email limit. See them in Plugboard.`;
+}
+
+/** Queue one notification email to `user` within the hourly limits. A digest line goes after `message.lines`. */
+function queueLimited(ctx: Ctx, user: Pick<User, "id" | "email">, subject: string, message: mail.Message, rendered: [string, string]): boolean {
+  if (!mail.configured(ctx) || !user.email) return false;
+  const { ok, held } = takeMail(ctx, user.id);
+  if (!ok) return false;
+  const [text, page] = held ? mail.render(ctx, { ...message, lines: [...message.lines, heldLine(held)] }) : rendered;
+  return mail.queue(ctx, user.email, subject, text, page);
+}
+
 function send(ctx: Ctx, to: User[], subject: string, heading: string, lines: string[], url: string,
   opts: { quote?: string | null; eyebrow?: string | null; button?: string } = {}): number {
   if (!to.length) return 0;
-  const [text, page] = mail.render(ctx, { heading, lines, button: [opts.button ?? "Open item", url], quote: opts.quote, footer: footer(ctx), eyebrow: opts.eyebrow });
+  const message: mail.Message = { heading, lines, button: [opts.button ?? "Open item", url], quote: opts.quote, footer: footer(ctx), eyebrow: opts.eyebrow };
+  const rendered = mail.render(ctx, message);
   let n = 0;
-  for (const u of to) n += mail.queue(ctx, u.email, subject, text, page) ? 1 : 0;
+  for (const u of to) n += queueLimited(ctx, u, subject, message, rendered) ? 1 : 0;
   return n;
 }
 
@@ -256,9 +325,15 @@ export function mergeChanges(first: Record<string, any>[], later: Record<string,
   for (const c of later) {
     const at = c.field_id ? out.findIndex((o) => o.field_id === c.field_id) : -1;
     if (at < 0) out.push({ ...c });
-    else out[at] = { ...c, ...("old_value" in out[at] ? { old_value: out[at].old_value } : {}), ...("old_text" in out[at] ? { old_text: out[at].old_text } : {}) };
+    else out[at] = { ...c, ...("old" in out[at] ? { old: out[at].old } : {}), ...("old_text" in out[at] ? { old_text: out[at].old_text } : {}) };
   }
   return out;
+}
+
+/** Whether a change (merged or not) ends where it started: a column set to B and back to A in the wait. Such a change
+ *  is no news, so the "was updated" email leaves it out. */
+export function undoneChange(ch: Record<string, any>): boolean {
+  return (ch.old_text ?? "") === (ch.new_text ?? "") && JSON.stringify(ch.old ?? null) === JSON.stringify(ch.new ?? null);
 }
 
 hooks.queueNotify = (ctx, event, payload) => {
@@ -387,9 +462,11 @@ export function notifyEvent(ctx: Ctx, event: DomainEvent): number {
     // Someone a long text mentions, who gets no email of that, still hears of the change they follow.
     const heard = new Set([...kinds].filter(([, k]) => !(k.size === 1 && k.has("mention"))).map(([u]) => u));
     const watchers = audience.filter([...assignees].filter((u) => !told.has(u) && !heard.has(u) && u !== actorId));
-    const lines = [`${who} changed:`, ...((event.data.changes ?? []) as Record<string, any>[]).filter((ch) => ch.field_name)
-      .map((ch) => `${ch.field_name}: ${ch.old_text || "—"} → ${ch.new_text || "—"}`).slice(0, 12)];
-    sent += send(ctx, optedIn(ctx, watchers, "assigned_update"), `“${title}” was updated`, `“${title}” was updated`, lines, url, { eyebrow: boardName });
+    const changed = ((event.data.changes ?? []) as Record<string, any>[]).filter((ch) => ch.field_name && !undoneChange(ch));
+    if (changed.length) {
+      const lines = [`${who} changed:`, ...changed.map((ch) => `${ch.field_name}: ${ch.old_text || "—"} → ${ch.new_text || "—"}`).slice(0, 12)];
+      sent += send(ctx, optedIn(ctx, watchers, "assigned_update"), `“${title}” was updated`, `“${title}” was updated`, lines, url, { eyebrow: boardName });
+    }
   }
   return sent;
 }
@@ -444,9 +521,9 @@ export function notifyAddedToWorkspace(ctx: Ctx, userId: string, ws: Pick<Worksp
   if (!to.length) return;
   const url = ctx.tenant.origin.replace(/\/+$/, "") + "/";
   const heading = `You now have access to “${ws.name}”`;
-  const [text, page] = mail.render(ctx, { heading, lines: [`${by || "Someone"} added you to the workspace.`], button: ["Open Plugboard", url],
-    footer: footer(ctx), eyebrow: "Workspace access" });
-  mail.queue(ctx, to[0].email, heading, text, page);
+  const message: mail.Message = { heading, lines: [`${by || "Someone"} added you to the workspace.`], button: ["Open Plugboard", url],
+    footer: footer(ctx), eyebrow: "Workspace access" };
+  queueLimited(ctx, to[0], heading, message, mail.render(ctx, message));
 }
 
 for (const kind of ["notify", UPDATE_JOB]) {
