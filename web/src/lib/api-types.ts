@@ -442,6 +442,8 @@ export interface paths {
         /**
          * List Rows
          * @description `total` in the response counts every match; page through them with `limit` and `offset`.
+         *
+         *     A whole-board list has no fixed order: no `q`, `filters`, `sort`, `group_id` or `parent_row_id`, `offset` 0, and the default `limit` and `format`. On a big board, rows that changed since the board's cached copy come last, and the order can change from call to call. To show such a list in board order, sort it yourself: rows without a group last, then by the `position` of the row's group (`groups` of `GET /api/v1/boards/{board_id}`), then by the row's `position`, then by `number`. Any other list comes in board order, or in the order of `sort`.
          */
         get: operations["list_rows_api_v1_boards__board_id__rows_get"];
         put?: never;
@@ -486,6 +488,8 @@ export interface paths {
         /**
          * Query
          * @description Filter/sort/search rows (same as GET /rows but with a JSON body).
+         *
+         *     A whole-board list has no fixed order: no `q`, `filters`, `sort`, `group_id` or `parent_row_id`, `offset` 0, and the default `limit` and `format`. On a big board, rows that changed since the board's cached copy come last, and the order can change from call to call. To show such a list in board order, sort it yourself: rows without a group last, then by the `position` of the row's group (`groups` of `GET /api/v1/boards/{board_id}`), then by the row's `position`, then by `number`. Any other list comes in board order, or in the order of `sort`.
          */
         post: operations["query_api_v1_boards__board_id__rows_query_post"];
         delete?: never;

@@ -402,7 +402,13 @@ const ListQuery = z.object({
   format: z.string().default("values"),
 });
 
-/** `total` in the response counts every match; page through them with `limit` and `offset`. */
+/** `total` in the response counts every match; page through them with `limit` and `offset`.
+ *
+ *  A whole-board list has no fixed order: no `q`, `filters`, `sort`, `group_id` or `parent_row_id`, `offset` 0, and the
+ *  default `limit` and `format`. On a big board, rows that changed since the board's cached copy come last, and the order
+ *  can change from call to call. To show such a list in board order, sort it yourself: rows without a group last, then by
+ *  the `position` of the row's group (`groups` of `GET /api/v1/boards/{board_id}`), then by the row's `position`, then by
+ *  `number`. Any other list comes in board order, or in the order of `sort`. */
 router.get("/boards/:board_id/rows", (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);
@@ -421,7 +427,13 @@ router.get("/boards/:board_id/rows", (c) => {
   return key ? c.json(payload, 200, { [CACHE_HEADER]: key }) : c.json(payload);
 });
 
-/** Filter/sort/search rows (same as GET /rows but with a JSON body). */
+/** Filter/sort/search rows (same as GET /rows but with a JSON body).
+ *
+ *  A whole-board list has no fixed order: no `q`, `filters`, `sort`, `group_id` or `parent_row_id`, `offset` 0, and the
+ *  default `limit` and `format`. On a big board, rows that changed since the board's cached copy come last, and the order
+ *  can change from call to call. To show such a list in board order, sort it yourself: rows without a group last, then by
+ *  the `position` of the row's group (`groups` of `GET /api/v1/boards/{board_id}`), then by the row's `position`, then by
+ *  `number`. Any other list comes in board order, or in the order of `sort`. */
 router.post("/boards/:board_id/rows/query", async (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);

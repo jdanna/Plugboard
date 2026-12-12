@@ -306,6 +306,9 @@ only the rows that changed since a copy (`app/src/boardCache/`).
   `x-tsaas-no-board-cache`. Both headers are in `TENANT_HEADERS`, so a client cannot send them.
 - The Worker reads a `rows/query` body into memory only with a `Content-Length` of at most 1 MB (`mergeMode`,
   `MERGE_BODY_BYTES`). Any other body goes on as a stream with `x-tsaas-no-board-cache`, and the answer comes in full.
+- A merged answer is not in board order: the changed rows come after the copy's lines. Every client gets the merge, so
+  the contract (`shared-cases/openapi.json`, `GET /boards/{id}/rows` and `rows/query`) says that a whole-board list has
+  no fixed order and how a client sorts it. The web app orders the rows itself (`isWholeList`).
 - No copy: a board under `limits.minRows` (1,000) live rows, a subitems board, a board with a volatile column, kept
   values that are not current, a new `computed_version` or other columns than the copy's, or more than
   `limits.maxChanges` changed rows. These boards get the answer in full, and a big one queues a build.
