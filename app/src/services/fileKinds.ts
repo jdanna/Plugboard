@@ -69,3 +69,18 @@ const MIME: Record<string, string> = {
 export function guessType(name: string): string | null {
   return MIME[extension(name)] ?? null;
 }
+
+/** A content type that a client sent, as it is stored: `type/subtype` in lower case, and a `charset` parameter when it
+ *  has one. Every other parameter goes. Null for text that is no content type (the caller then uses `guessType`). */
+export function cleanType(raw: string | null | undefined): string | null {
+  const text = (raw ?? "").trim().toLowerCase();
+  const base = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*/.exec(text)?.[0];
+  if (!base || !/^\s*(;|$)/.test(text.slice(base.length))) return null;
+  const charset = /;\s*charset="?([a-z0-9._-]{1,40})"?\s*(;|$)/.exec(text)?.[1];
+  return charset ? `${base}; charset=${charset}` : base;
+}
+
+/** The media type of a content type, without parameters, in lower case (`image/svg+xml; x=1` → `image/svg+xml`). */
+export function baseType(contentType: string): string {
+  return contentType.split(";")[0].trim().toLowerCase();
+}

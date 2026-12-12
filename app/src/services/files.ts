@@ -10,7 +10,7 @@ import { type Actor, trusted } from "./actor";
 import { canSeeNotebook, requireRow } from "./access";
 import { Invalid, NotFound } from "./errors";
 import { enqueue } from "./events";
-import { guessType } from "./fileKinds";
+import { baseType, cleanType, guessType } from "./fileKinds";
 import { r2Key } from "../storage";
 import { getMembership } from "./memberships";
 
@@ -268,7 +268,7 @@ export async function putFile(ctx: Ctx, actor: Actor, workspaceId: string, file:
   checkUploadSize(ctx, up.size);
   const id = uuid();
   const name = safeName(up.name);
-  const ctype = up.type || guessType(name) || "application/octet-stream";
+  const ctype = cleanType(up.type) || guessType(name) || "application/octet-stream";
   const key = `${workspaceId}/${id}/${name}`;
   await ctx.env.FILES.put(objectKey(ctx, key), up.body as ArrayBuffer, { httpMetadata: { contentType: ctype } });
   return fileRecord(actor, workspaceId, id, key, name, ctype, up.size);
@@ -316,7 +316,7 @@ export async function storeStream(ctx: Ctx, actor: Actor, workspaceId: string, u
   if (up.size > 0 && !up.body) throw new Invalid("The file did not arrive whole. Send it again.");
   const id = uuid();
   const name = safeName(up.name);
-  const ctype = up.type || guessType(name) || "application/octet-stream";
+  const ctype = cleanType(up.type) || guessType(name) || "application/octet-stream";
   const key = `${workspaceId}/${id}/${name}`;
   const drop = () => ctx.waitUntil(ctx.env.FILES.delete(objectKey(ctx, key)).catch(() => undefined));
   const seen = { bytes: 0 };
@@ -415,7 +415,9 @@ function quote(s: string): string {
 /** How a file's bytes go out, stored or from a connected service alike: inline only when it's a type browsers display
  *  safely (never SVG), and sandboxed, so nothing in it ever runs script, even if opened directly. */
 export function fileHeaders(filename: string, contentType: string, opts: { download: boolean; cache?: string }): Record<string, string> {
-  const inline = !opts.download && INLINE_TYPES.some((t) => contentType.startsWith(t)) && contentType !== "image/svg+xml";
+  // The media type alone, in lower case: a parameter (`image/svg+xml; charset=utf-8`) does not make SVG inline.
+  const type = baseType(contentType);
+  const inline = !opts.download && INLINE_TYPES.some((t) => type.startsWith(t)) && type !== "image/svg+xml";
   return {
     "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${quote(filename)}`,
     "Cache-Control": opts.cache ?? "private, max-age=3600",

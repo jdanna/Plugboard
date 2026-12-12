@@ -18,7 +18,7 @@ import { PROVIDERS } from "../integrations/registry";
 import type { Field, IntegrationConnection, StoredFile } from "../models";
 import type { Actor } from "./actor";
 import { Invalid, NotFound, ServiceError } from "./errors";
-import { guessType } from "./fileKinds";
+import { cleanType, guessType } from "./fileKinds";
 import * as files from "./files";
 import * as retention from "./retention";
 
@@ -124,7 +124,7 @@ export function target(ctx: Ctx, workspaceId: string, field: Field | null | unde
 export async function put(ctx: Ctx, t: Target, actor: Actor, workspaceId: string, upload: files.Upload): Promise<StoredFile> {
   const id = uuid();
   const name = files.safeName(upload.name);
-  const ctype = upload.type || guessType(name) || "application/octet-stream";
+  const ctype = cleanType(upload.type) || guessType(name) || "application/octet-stream";
   const provider = PROVIDERS.get(t.conn.provider)!;
   const blob = upload.body instanceof Blob ? upload.body : new Blob([upload.body as ArrayBuffer]);
   const rec = await provider.upload(await connections.api(ctx, t.conn), t.entity, blob, name, ctype, upload.size, t.folder);
