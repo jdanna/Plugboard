@@ -10,7 +10,7 @@
 import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
 import type { Actor } from "./actor";
-import { likePattern } from "./validation";
+import { asciiLower, containsSql } from "./validation";
 
 export interface AuditEvent {
   id: number;
@@ -95,11 +95,13 @@ export function list(ctx: Pick<Ctx, "db">, o: AuditQuery = {}): { items: (AuditE
   const args: (string | number)[] = [];
   if (o.workspace_id) { where.push("e.workspace_id = ?"); args.push(o.workspace_id); }
   if (o.actor_id) { where.push("e.actor_id = ?"); args.push(o.actor_id); }
-  if (o.action) { where.push("(e.action = ? OR e.action LIKE ? ESCAPE '\\')"); args.push(o.action, `${likePattern(o.action).slice(1, -1)}.%`); }
+  // No LIKE with the person's text: a Durable Object refuses a LIKE pattern over 50 bytes. `instr(...) = 1`: starts with.
+  if (o.action) { where.push("(e.action = ? OR instr(lower(e.action), ?) = 1)"); args.push(o.action, asciiLower(`${o.action}.`)); }
   if (o.q?.trim()) {
-    const like = likePattern(o.q.trim());
-    where.push("(e.actor_label LIKE ? ESCAPE '\\' OR e.target_label LIKE ? ESCAPE '\\' OR e.action LIKE ? ESCAPE '\\')");
-    args.push(like, like, like);
+    const q = o.q.trim();
+    const conds = ["e.actor_label", "e.target_label", "e.action"].map((col) => containsSql(col, q));
+    where.push(`(${conds.map(([sql]) => sql).join(" OR ")})`);
+    args.push(...conds.map(([, param]) => param));
   }
   if (o.before) { where.push("e.id < ?"); args.push(o.before); }
   const limit = Math.min(Math.max(1, o.limit ?? AUDIT_PAGE), 1000);

@@ -9,7 +9,7 @@ import { query, uuidParam } from "../validate";
 
 export const router = new Hono<HonoEnv>();
 
-const TrashQuery = z.object({ q: z.string().default(""), cursor: z.string().nullable().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) });
+const TrashQuery = z.object({ q: z.string().max(500).default(""), cursor: z.string().nullable().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) });
 
 /** Deleted rows, boards, notebooks and panes the caller could restore (members and admins), newest first. Pass `next`
  *  back as `cursor` for the following page; a page can be short (rows hidden from the caller are left out), and `next` is

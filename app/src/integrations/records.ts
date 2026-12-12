@@ -4,7 +4,7 @@
 import type { Ctx } from "../ctx";
 import { ids, nowIso } from "../db/sql";
 import type { ExternalRecord } from "../models";
-import { likePattern } from "../services/validation";
+import { containsSql } from "../services/validation";
 import type { RecordData, Snapshot } from "./base";
 
 /** What a change compares: `Provider.transitions` gets two of these. */
@@ -106,8 +106,9 @@ export function clearRenamed(ctx: Ctx, connectionId: string, marked: Map<string,
 /** The picker's fallback when the provider can't be asked: cached records whose name contains `q`. */
 export function searchCached(ctx: Ctx, connectionId: string, entity: string, q: string, limit: number): ExternalRecord[] {
   const text = q.trim();
+  const [holds, param] = containsSql("display", text);
   return ctx.db.all<ExternalRecord>("external_record",
     `SELECT * FROM external_record WHERE connection_id = ? AND entity = ? AND deleted = 0
-       ${text ? "AND display LIKE ? ESCAPE '\\'" : ""} ORDER BY display LIMIT ?`,
-    ...(text ? [connectionId, entity, likePattern(text), limit] : [connectionId, entity, limit]));
+       ${text ? `AND ${holds}` : ""} ORDER BY display LIMIT ?`,
+    ...(text ? [connectionId, entity, param, limit] : [connectionId, entity, limit]));
 }

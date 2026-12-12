@@ -10,7 +10,7 @@ import { type Board, ROW_COLUMNS, type Row } from "../models";
 import { type RowGate, rowGate } from "./access";
 import type { Actor } from "./actor";
 import type { DataGraph } from "./graph";
-import { likePattern } from "./validation";
+import { containsSql } from "./validation";
 
 /** Pages of SQL matches read while gates turn them down, at most. */
 export const PAGES = 10;
@@ -20,7 +20,10 @@ export function titleMatcher(q: string): { sql: string | null; params: string[];
   const needle = q.toLowerCase();
   const test = (title: string | null | undefined) => typeof title === "string" && title.toLowerCase().includes(needle);
   // eslint-disable-next-line no-control-regex
-  if (/^[\x00-\x7f]*$/.test(q)) return { sql: "title LIKE ? ESCAPE '\\'", params: [likePattern(q)], test };
+  if (/^[\x00-\x7f]*$/.test(q)) {
+    const [sql, param] = containsSql("title", q);
+    return { sql, params: [param], test };
+  }
   return { sql: null, params: [], test };
 }
 

@@ -3,9 +3,45 @@
 import { DatabaseSync } from "node:sqlite";
 import { Db } from "../src/db/sql";
 
-/** Enough of `SqlStorage` for `Db`: exec with params, multi-statement scripts, cursors with rowsWritten. */
+/** A Durable Object's SQLite refuses a LIKE or GLOB pattern longer than this many bytes (SQLITE_LIMIT_LIKE_PATTERN_LENGTH).
+ *  node:sqlite allows 50,000. */
+export const LIKE_PATTERN_LIMIT = 50;
+
+const likeCache = new Map<string, RegExp>();
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+const bytes = new TextEncoder();
+
+/** SQLite's LIKE (letters A to Z in any case, `%`, `_`, an ESCAPE character), with the Durable Object's pattern limit. */
+function like(pattern: unknown, value: unknown, escape?: unknown): number | null {
+  if (pattern === null || value === null || escape === null) return null;
+  const p = String(pattern);
+  if (bytes.encode(p).length > LIKE_PATTERN_LIMIT) throw new Error("LIKE or GLOB pattern too complex");
+  const esc = escape === undefined ? null : String(escape);
+  const key = `${esc ?? ""}\u0000${p}`;
+  let re = likeCache.get(key);
+  if (!re) {
+    let src = "";
+    const chars = [...asciiLower(p)];
+    for (let i = 0; i < chars.length; i++) {
+      const c = chars[i];
+      if (esc !== null && c === esc && i + 1 < chars.length) src += chars[++i].replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+      else if (c === "%") src += ".*";
+      else if (c === "_") src += ".";
+      else src += c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    }
+    re = new RegExp(`^${src}$`, "su");
+    if (likeCache.size > 1000) likeCache.clear();
+    likeCache.set(key, re);
+  }
+  return re.test(asciiLower(String(value))) ? 1 : 0;
+}
+
+/** Enough of `SqlStorage` for `Db`: exec with params, multi-statement scripts, cursors with rowsWritten. LIKE refuses a
+ *  pattern over LIKE_PATTERN_LIMIT bytes, as in a Durable Object. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function sqlStorage(d: any): SqlStorage {
+  d.function("like", { deterministic: true }, (p: unknown, v: unknown) => like(p, v));
+  d.function("like", { deterministic: true }, (p: unknown, v: unknown, e: unknown) => like(p, v, e));
   const total = () => Number((d.prepare("SELECT total_changes() AS n").get() as { n: number }).n);
   return {
     exec(query: string, ...params: unknown[]) {

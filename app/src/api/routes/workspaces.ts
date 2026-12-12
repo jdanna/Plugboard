@@ -25,7 +25,7 @@ import * as notifications from "../../services/notifications";
 import * as ratelimit from "../../services/ratelimit";
 import { searchTitles } from "../../services/search";
 import * as startPages from "../../services/startPages";
-import { likePattern } from "../../services/validation";
+import { containsSql } from "../../services/validation";
 import { addMember, createWorkspace, ensureMembership } from "../../services/workspaces";
 import type { HonoEnv } from "../app";
 import { accountUser, actorOf, currentUser, largeBodyTurn, parseCookies, sessionFromCookie } from "../deps";
@@ -420,7 +420,7 @@ router.get("/workspaces/:workspace_id/member-suggestions", (c) => {
   const ctx = c.get("ctx");
   const wsId = uuidParam(c, "workspace_id");
   const { user: me, actor: act } = currentUser(c);
-  const { q } = query(c, z.object({ q: z.string().default("") }));
+  const { q } = query(c, z.object({ q: z.string().max(500).default("") }));
   requireWorkspace(ctx, wsId, act, "admin");
   if (act.workspace_scope) return c.json([]);
   const conds = ["u.id NOT IN (SELECT user_id FROM workspace_member WHERE workspace_id = ?)"];
@@ -430,8 +430,9 @@ router.get("/workspaces/:workspace_id/member-suggestions", (c) => {
     params.push(me.id);
   }
   if (q.trim()) {
-    conds.push("(u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')");
-    params.push(likePattern(q.trim()), likePattern(q.trim()));
+    const [byName, text] = containsSql("u.name", q.trim());
+    conds.push(`(${byName} OR ${containsSql("u.email", q.trim())[0]})`);
+    params.push(text, text);
   }
   const users = ctx.db.all<User>("user", `SELECT u.* FROM "user" u WHERE ${conds.join(" AND ")} ORDER BY lower(u.name) LIMIT 8`, ...params);
   return c.json(users.map((u) => userDict(u)));

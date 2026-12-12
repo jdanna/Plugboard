@@ -25,7 +25,13 @@ export function tokenHex(bytes = 32): string {
   return [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** `%q%` for LIKE with ESCAPE '\', so `%`, `_` and `\` in q match literally. */
-export function likePattern(q: string): string {
-  return "%" + q.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_") + "%";
+/** The letters A to Z in lower case, the rest as it is: what SQLite's `lower()` and LIKE do without ICU. */
+export function asciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+/** A SQL condition "`column` holds `q`", in any case of the letters A to Z, and its parameter. It matches as
+ *  `column LIKE '%q%'` does, but has no length limit: a Durable Object refuses a LIKE pattern over 50 bytes. */
+export function containsSql(column: string, q: string): [string, string] {
+  return [`instr(lower(${column}), ?) > 0`, asciiLower(q)];
 }
