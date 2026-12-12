@@ -10,7 +10,14 @@
  *
  *  The estimate: a pattern with `k` repetitions that can share text needs about n^k / k! steps on a text of n
  *  characters. A repetition is `pinned` when the text gives it only one possible end (see `pin`). Pinned repetitions add
- *  one factor of n together. A pattern without `^` at its start adds one more factor of n. */
+ *  one factor of n together. A pattern without `^` at its start adds one more factor of n.
+ *
+ *  Back references (`\1`, `\k<name>`) are refused: each try compares up to the whole captured text, so the estimate does
+ *  not hold for them (`(.*)\1b` takes seconds on 10,000 characters). REGEXMATCH only tests, so a pattern needs them
+ *  rarely.
+ *
+ *  One evaluation of a formula has a budget for all its REGEXMATCH calls together (`RegexMeter`, MAX_REGEX_WORK): one
+ *  call at its text limit costs about one unit. */
 import { FormulaError } from "./values";
 
 export const MAX_PATTERN = 200;
@@ -25,6 +32,16 @@ const OPEN_SPAN = 8;
 /** Step budgets. V8 does about 10^8 steps of a simple loop in one second, so these give about 0.1 s in the worst case. */
 const STEPS_SIMPLE = 5e7; // k <= 2: V8 runs these loops fast
 const STEPS = 5e6;
+/** Above this many ways, a pattern with k <= 2 costs more than the estimate: each way above it counts once more. */
+const WAYS_SIMPLE = 64;
+/** The budget of one evaluation for all its REGEXMATCH calls, in units of one call at its text limit (about 0.1 s in
+ *  the worst case). */
+export const MAX_REGEX_WORK = 3;
+
+/** The regex work of one evaluation (formula/evaluator.ts). */
+export interface RegexMeter {
+  regexWork: number;
+}
 
 interface Shape {
   /** Ways the optional and counted parts can match. */
@@ -172,14 +189,8 @@ class Reader {
       else if (e === "u") this.i += 4;
       else if (e === "x") this.i += 2;
       else if (e === "c") this.i++;
-      else if (e === "k") {
-        this.i = p.indexOf(">", this.i) + 1;
-        kind = "other";
-      } else if (e === "b" || e === "B") kind = "other";
-      else if (e >= "1" && e <= "9") {
-        while (p[this.i] >= "0" && p[this.i] <= "9") this.i++;
-        kind = "other";
-      }
+      else if (e === "k" || (e >= "1" && e <= "9")) throw new FormulaError("Back references like \\1 or \\k<name> are not allowed in a pattern");
+      else if (e === "b" || e === "B") kind = "other";
     } else if (c === "^") kind = "start";
     else if (c === "$") kind = "end";
     else if (c >= "\ud800" && c <= "\udbff") this.i++; // one character outside the BMP is two units
@@ -227,6 +238,8 @@ export interface SafePattern {
   re: RegExp;
   /** The longest text the pattern tests. */
   limit: number;
+  /** The work of a test of a text of n characters, in units of MAX_REGEX_WORK. */
+  cost: (n: number) => number;
 }
 
 const cache = new Map<string, SafePattern | FormulaError>();
@@ -263,16 +276,25 @@ function check(pattern: string): SafePattern {
   if (s.ways > MAX_WAYS) throw new FormulaError("The pattern has too many optional parts");
   if (s.open > MAX_OPEN) throw new FormulaError("The pattern has too many repetitions (+ or *) in sequence");
   const k = s.open + (s.pinned ? 1 : 0) + (s.anchored ? 0 : 1);
+  const budget = k <= 2 ? STEPS_SIMPLE : STEPS;
+  // Measured: with k = 2, 256 ways take about four times the estimate at the limit; 64 ways or fewer take it.
+  const weight = k <= 2 ? s.ways * Math.max(1, s.ways / WAYS_SIMPLE) : s.ways;
   let limit = MAX_SUBJECT;
-  if (k >= 2) limit = Math.min(MAX_SUBJECT, Math.floor((((k === 2 ? STEPS_SIMPLE : STEPS) / s.ways) * factorial(k)) ** (1 / k)));
-  return { re, limit };
+  if (k >= 2) limit = Math.min(MAX_SUBJECT, Math.floor(((budget / weight) * factorial(k)) ** (1 / k)));
+  const power = Math.max(1, k);
+  const cost = (n: number) => (weight * Math.max(1, n) ** power) / factorial(power) / budget;
+  return { re, limit, cost };
 }
 
 /** Test `text` against `pattern`. A text longer than MAX_SUBJECT is cut, as before. A text longer than a lower limit
  *  of the pattern is refused: a cut text would give a wrong answer without a sign. */
-export function regexTest(text: string, pattern: string): boolean {
-  const { re, limit } = safeRegExp(pattern);
+export function regexTest(text: string, pattern: string, meter?: RegexMeter): boolean {
+  const { re, limit, cost } = safeRegExp(pattern);
   if (text.length > MAX_SUBJECT) text = text.slice(0, MAX_SUBJECT);
   if (text.length > limit) throw new FormulaError(`The text is too long for this pattern (up to ${limit.toLocaleString("en-US")} characters)`);
+  if (meter) {
+    meter.regexWork += cost(text.length);
+    if (meter.regexWork > MAX_REGEX_WORK) throw new FormulaError("Formula does too much pattern matching (REGEXMATCH)");
+  }
   return re.test(text);
 }

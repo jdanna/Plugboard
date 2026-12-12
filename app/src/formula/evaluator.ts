@@ -2,6 +2,7 @@
  *  `seed`, random functions give the same results on every evaluation; without one, new ones. */
 import { FUNCTIONS, LAZY, SEEDED, addDays, seededRng, type Rng } from "./functions";
 import { type Node, parse } from "./parser";
+import { MAX_REGEX_WORK, type RegexMeter, regexTest } from "./regex";
 import { DateTime, Day, FormulaError, asDateTime, isBlank, isDateLike, parseFloatStrict, toBool, toDate, toNumber, toText } from "./values";
 
 export type Resolver = (token: string) => unknown;
@@ -16,12 +17,14 @@ export const MAX_TOTAL_ITEMS = 200_000;
 /** The deepest tree that is evaluated. `eval` calls itself for each level. */
 export const MAX_DEPTH = 500;
 
-export class Evaluator {
+export class Evaluator implements RegexMeter {
   steps = 0;
   draws = 0;
   /** Characters and list items charged to the budget. */
   chars = 0;
   items = 0;
+  /** The estimated work of the REGEXMATCH calls (formula/regex.ts, MAX_REGEX_WORK). */
+  regexWork = 0;
   private depth = 0;
   constructor(readonly resolve: Resolver, readonly seed: string | null = null) {}
 
@@ -184,7 +187,7 @@ export class Evaluator {
               if (!(e instanceof FormulaError)) throw e;
               this.depth = depth;
               // The budget and the step limit are not errors of the value: IFERROR does not hide them.
-              if (this.steps > MAX_STEPS || this.chars > MAX_TOTAL_TEXT || this.items > MAX_TOTAL_ITEMS) throw e;
+              if (this.steps > MAX_STEPS || this.chars > MAX_TOTAL_TEXT || this.items > MAX_TOTAL_ITEMS || this.regexWork > MAX_REGEX_WORK) throw e;
               return this.eval(args[1]);
             }
           }
@@ -194,6 +197,8 @@ export class Evaluator {
     if (!f) throw new FormulaError(`Unknown function ${name}()`);
     // Each argument is charged when it is made, so the arguments together stay inside the budget.
     const values = args.map((a) => this.eval(a));
+    // REGEXMATCH charges its work to this evaluation's budget (FUNCTIONS.REGEXMATCH gives the arity error).
+    if (name === "REGEXMATCH" && values.length === 2) return regexTest(toText(values[0]), toText(values[1]), this);
     // A lazy function (above) gives the result of one argument, which is already charged.
     return this.charge(SEEDED.has(name) ? f(values, this.rng()) : f(values));
   }

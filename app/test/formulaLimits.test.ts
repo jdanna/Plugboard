@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { Evaluator, MAX_TOTAL_TEXT, evaluate } from "../src/formula/evaluator";
 import { MAX_FORMULA_LENGTH, MAX_NESTING, parse } from "../src/formula/parser";
-import { MAX_OPEN, safeRegExp } from "../src/formula/regex";
+import { MAX_OPEN, MAX_REGEX_WORK, safeRegExp } from "../src/formula/regex";
 import { FormulaError } from "../src/formula/values";
 
 const run = (src: string, tokens: Record<string, unknown> = {}) => evaluate(src, (t) => tokens[t] ?? null);
@@ -115,7 +115,9 @@ describe("REGEXMATCH guard", () => {
       ["a-b_c", "^[\\w-]+$", true],
       ["SKU 12 / 7", "(\\d+)\\s*/\\s*(\\d+)", true],
       ["naïve café", "^\\p{L}+ \\p{L}+$", true],
-      ["aa", "^(a)\\1$", true],
+      ["aa", "^(a)a$", true],
+      ["a1", "^[\\w]\\d$", true],
+      ["\u0000", "^\\0$", true],
     ];
     for (const [text, pattern, want] of cases) expect(match(text, pattern), pattern).toBe(want);
   });
@@ -126,6 +128,37 @@ describe("REGEXMATCH guard", () => {
     expect(match("word ".repeat(1900), "^[\\w ]+$")).toBe(true);
     expect(safeRegExp("^\\s*\\w+\\s*,\\s*\\w+\\s*$").limit).toBe(10_000);
     expect(safeRegExp("[\\w.+-]+@[\\w-]+\\.[\\w.-]+").limit).toBe(10_000);
+  });
+
+  it("refuses back references with a clear message (GAPC-1)", () => {
+    for (const p of ["(.*)\\1b", "(a*)\\1\\1b", "(.*?)\\1{2}b", "^(a)\\1$", "(?<n>a+)\\k<n>", "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10"]) {
+      expect(() => safeRegExp(p), p).toThrow("Back references like \\1 or \\k<name> are not allowed in a pattern");
+    }
+    const t0 = performance.now();
+    expect(run('IFERROR(REGEXMATCH(REPEAT("aaaaaaaaaa", 1000), "(.*)\\\\1b"), "no")')).toBe("no");
+    expect(performance.now() - t0).toBeLessThan(200);
+  });
+
+  it("gives many optional parts with one repetition a lower limit, so the test stays fast (GAPC-1)", () => {
+    const { limit } = safeRegExp("(?:a?){8}(?:a*)b");
+    expect(limit).toBeLessThan(625);
+    for (const ch of ["a", "b", ","]) {
+      const t0 = performance.now();
+      match(ch.repeat(limit - 1) + "!", "(?:a?){8}(?:a*)b");
+      expect(performance.now() - t0).toBeLessThan(200);
+    }
+    // 64 ways or fewer keep the limit they had.
+    expect(safeRegExp("(?:a?){6}(?:a*)b").limit).toBe(1250);
+  });
+
+  it("limits the pattern work of one evaluation, and IFERROR does not hide it (GAPC-1)", () => {
+    const call = 'REGEXMATCH(REPEAT("a", 300), "a*a*b")';
+    expect(safeRegExp("a*a*b").cost(300)).toBeGreaterThan(MAX_REGEX_WORK / 4);
+    expect(run(Array(3).fill(call).join(" & "))).toBe("falsefalsefalse");
+    expect(() => run(Array(4).fill(call).join(" & "))).toThrow("Formula does too much pattern matching");
+    expect(() => run(`IFERROR(${Array(4).fill(call).join(" & ")}, "x")`)).toThrow("Formula does too much pattern matching");
+    // Simple patterns cost almost nothing: many calls on long texts pass.
+    expect(run(Array(200).fill('REGEXMATCH(REPEAT("ab", 4000), "^[ab]+$")').join(" & "))).toHaveLength(800);
   });
 
   it("gives a pattern with repetitions that share text a lower text limit, and stays fast at that limit", () => {
