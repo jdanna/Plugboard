@@ -36,17 +36,45 @@ export class BodyTooLarge extends ServiceError {
   }
 }
 
+/** The longest time that the read of a JSON body may take. A slow body would hold the request open. */
+export const BODY_TIME_LIMIT_MS = 30_000;
+
+export class BodyTimeout extends ServiceError {
+  status = 408;
+  constructor() {
+    super("The request body took too long to arrive");
+  }
+}
+
+/** The next chunk of a body, or BodyTimeout when the deadline passes first (the read is then cancelled). */
+async function readBefore(reader: ReadableStreamDefaultReader<Uint8Array>, deadline: number): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new BodyTimeout()), Math.max(0, deadline - Date.now()));
+  });
+  try {
+    return await Promise.race([reader.read(), late]);
+  } catch (e) {
+    if (e instanceof BodyTimeout) await reader.cancel().catch(() => undefined);
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The request body as text, at most `maxBytes` bytes: a larger body is a 413. The `Content-Length` header refuses it
- *  before a byte is read. The header can be absent or wrong, so the bytes are also counted while they are read. */
-export async function limitedText(req: Request, maxBytes: number): Promise<string> {
+ *  before a byte is read. The header can be absent or wrong, so the bytes are also counted while they are read. A body
+ *  that takes longer than `timeMs` to arrive is a 408. */
+export async function limitedText(req: Request, maxBytes: number, timeMs = BODY_TIME_LIMIT_MS): Promise<string> {
   const declared = Number(req.headers.get("content-length") ?? "");
   if (Number.isFinite(declared) && declared > maxBytes) throw new BodyTooLarge(maxBytes);
   if (!req.body) return "";
   const reader = req.body.getReader();
+  const deadline = Date.now() + timeMs;
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await readBefore(reader, deadline);
     if (done) break;
     size += value.byteLength;
     if (size > maxBytes) {
@@ -74,7 +102,7 @@ export async function body<T extends z.ZodType>(c: Context<HonoEnv>, schema: T, 
     // A body that something read before is in Hono's cache: `text()` gives it again.
     text = c.req.raw.bodyUsed ? await c.req.text() : await limitedText(c.req.raw, maxBytes);
   } catch (e) {
-    if (e instanceof BodyTooLarge) throw e;
+    if (e instanceof BodyTooLarge || e instanceof BodyTimeout) throw e;
     throw new RequestInvalid([{ type: "json_invalid", loc: ["body"], msg: "JSON decode error" }]);
   }
   if (text.length > maxBytes) throw new BodyTooLarge(maxBytes);

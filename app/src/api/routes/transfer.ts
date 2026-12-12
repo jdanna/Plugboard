@@ -23,7 +23,7 @@ import { listBoards, startImport } from "../../services/monday/importer";
 import { allRuns, getRun, runOut } from "../../services/monday/runs";
 import { check as rateLimit } from "../../services/ratelimit";
 import type { HonoEnv } from "../app";
-import { actorOf, noteItemsRead } from "../deps";
+import { actorOf, largeBodyTurn, noteItemsRead } from "../deps";
 import { body, uuidParam } from "../validate";
 import { uploadForm } from "./files";
 import { MAX_ROWS_PAGE, queryRows, tzField, uuidStr } from "./rows";
@@ -109,6 +109,8 @@ router.post("/workspaces/:workspace_id/import", async (c) => {
   const ctx = c.get("ctx");
   const act = actorOf(c);
   const workspaceId = uuidParam(c, "workspace_id");
+  // Up to 32 MB of JSON in memory: one such body at a time.
+  await largeBodyTurn(c);
   const b = await body(c, ImportIn);
   return c.json(ctx.db.tx(() => {
     requireWorkspace(ctx, workspaceId, act, "member");

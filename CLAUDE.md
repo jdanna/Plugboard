@@ -188,6 +188,8 @@ A feature never reads, writes or combines data of two workspaces.
   each workspace's data apart. It gives no access, and this server ignores it. `/me` can name workspaces with a live
   socket of their own in `feeds`; this server names none.
 - Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
+  One large body is in memory at a time (`LargeBodyGate`): a route that reads one takes the turn after it checked who
+  asks (`largeBodyTurn` in `api/deps.ts`). A JSON body must arrive within 30 seconds (`limitedText`, else 408).
 - Do not put secrets in the repository. `.env` is git-ignored.
 
 ### GitHub

@@ -202,7 +202,7 @@ export function hasLargeBody(request: Pick<Request, "method" | "headers" | "body
   return Number(raw) > LARGE_BODY_BYTES;
 }
 
-/** One request with a large body at a time (TenantDO.fetch). The others wait in the order they came; a waiting request
+/** One request with a large body at a time (api/deps.ts `largeBodyTurn`). The others wait in the order they came; a waiting request
  *  holds no body in memory (the API has not read it yet). `enter` gives the function that ends the turn, or null when
  *  the wait was too long or too many requests wait: the caller then answers 429 with Retry-After. */
 export class LargeBodyGate {

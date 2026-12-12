@@ -28,7 +28,7 @@ import * as startPages from "../../services/startPages";
 import { likePattern } from "../../services/validation";
 import { addMember, createWorkspace, ensureMembership } from "../../services/workspaces";
 import type { HonoEnv } from "../app";
-import { accountUser, actorOf, currentUser, parseCookies, sessionFromCookie } from "../deps";
+import { accountUser, actorOf, currentUser, largeBodyTurn, parseCookies, sessionFromCookie } from "../deps";
 import { boardSummary, members, userDict, workspaceOut } from "../serializers";
 import { body, query, uuidParam } from "../validate";
 import { sendInvite } from "./invites";
@@ -86,6 +86,8 @@ const AVATAR_NAME = /^[0-9a-f]{32}\.(png|jpg|webp|gif)$/;
 
 /** The multipart field `file` of the request (FastAPI's `UploadFile = File(...)`): a 422 without one. */
 async function uploaded(c: C): Promise<File> {
+  // One large body in memory at a time. The route checked who asks before it called this.
+  await largeBodyTurn(c);
   let form: Record<string, unknown> = {};
   try {
     form = await c.req.parseBody();

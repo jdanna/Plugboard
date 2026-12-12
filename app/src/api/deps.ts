@@ -10,6 +10,7 @@ import { edition } from "../edition";
 import type { User } from "../models";
 import { type Actor, actor as makeActor } from "../services/actor";
 import { Forbidden, HttpError } from "../services/errors";
+import { hasLargeBody } from "../services/files";
 import type { HonoEnv } from "./app";
 import { trustedOrigin } from "../lan";
 
@@ -222,4 +223,27 @@ export function accountUser(c: Context<HonoEnv>): Auth {
   const a = currentUser(c);
   if (a.actor.workspace_scope) throw new Forbidden("This API key is limited to one workspace");
   return a;
+}
+
+/** The `ctx.info` key of a request's turn for a large body (`largeBodyTurn`). The request middleware (api/app.ts) ends
+ *  the turn when the request ends. */
+export const LARGE_BODY_TURN = "largeBodyTurn";
+
+/** Wait for the object's one turn to hold a large body in memory (services/files.ts `LargeBodyGate`). Only a route that
+ *  reads a large body into memory calls it, after it checked who asks: a request without a session or a key never
+ *  holds the turn. A body of known length up to LARGE_BODY_BYTES needs no turn. Throws 429 `upload_busy` when the wait
+ *  is too long or too many requests wait. */
+export async function largeBodyTurn(c: Context<HonoEnv>): Promise<void> {
+  const ctx = c.get("ctx");
+  if (ctx.info.has(LARGE_BODY_TURN) || !hasLargeBody(c.req.raw)) return;
+  const gate = c.env.tenant?.largeBodies;
+  if (!gate) return;
+  const release = await gate.enter();
+  if (release === null) {
+    const busy = new HttpError(429, "Another large upload is in progress. Try again in a moment.");
+    busy.answerCode = "upload_busy";
+    busy.headers = { "Retry-After": "10", "Cache-Control": "no-store" };
+    throw busy;
+  }
+  ctx.info.set(LARGE_BODY_TURN, release);
 }

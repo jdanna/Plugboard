@@ -16,7 +16,7 @@ import { isUuid } from "../../services/refs";
 import type { Ctx } from "../../ctx";
 import { DIRECT_TILE_MAX, saveBrowserPreview } from "../../previews"; // also registers the job that draws preview pictures
 import type { HonoEnv } from "../app";
-import { actorOf } from "../deps";
+import { actorOf, largeBodyTurn } from "../deps";
 import { RequestInvalid, query, uuidParam } from "../validate";
 
 export const router = new Hono<HonoEnv>();
@@ -42,6 +42,8 @@ export async function uploadForm(c: Context<HonoEnv>, name = "file"): Promise<{ 
   if (length === null) throw new HttpError(411, "Send the Content-Length of the upload");
   // The form's other parts and its boundaries are small; a megabyte covers them.
   if (length > maxUploadBytes(ctx) + FORM_OVERHEAD_BYTES) checkUploadSize(ctx, length);
+  // One large form in memory at a time. The route checked who asks before it called this.
+  await largeBodyTurn(c);
   let form: FormData;
   try {
     form = await c.req.raw.formData();

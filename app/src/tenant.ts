@@ -15,7 +15,7 @@ import { hasDueJob, nextWake, runDue } from "./jobs";
 import { Hub } from "./realtime";
 import { bindEnv } from "./services/mail";
 import { settle } from "./services/computed";
-import { hasLargeBody, LargeBodyGate } from "./services/files";
+import { LargeBodyGate } from "./services/files";
 // Modules that register job handlers and periodic passes (src/jobs.ts), loaded for that.
 import "./automations";
 import "./integrations/index";
@@ -62,7 +62,8 @@ export class TenantDO extends DurableObject<Env> {
   /** Requests that the API handles now, and background work that has not ended (`background`). */
   private inFlight = 0;
   /** Lets one request with a large body in at a time (services/files.ts): the API reads an upload into memory. */
-  private largeBodies = new LargeBodyGate();
+  /** One large body in memory at a time (api/deps.ts `largeBodyTurn`). */
+  readonly largeBodies = new LargeBodyGate();
 
   /** Work is in flight that can still write (a row, a file in the bucket): an alarm that runs jobs, a request between
    *  awaits, or background work. deleteAllData waits for it to end. */
@@ -290,34 +291,23 @@ export class TenantDO extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const gone = () => Response.json({ detail: "This workspace's data was deleted" }, { status: 410, headers: { "Cache-Control": "no-store" } });
     if (this.wiped) return gone();
-    // One large upload in memory at a time: the next one waits here, with its body still at the client.
-    // A streamed upload (PUT /api/v1/files/raw) does not wait: its bytes go to R2 chunk by chunk, not into memory.
-    const release = hasLargeBody(request) ? await this.largeBodies.enter() : undefined;
-    if (release === null) {
-      return Response.json({ detail: "Another large upload is in progress. Try again in a moment.", code: "upload_busy" },
-        { status: 429, headers: { "Retry-After": "10", "Cache-Control": "no-store" } });
+    // One large upload in memory at a time: the route that reads one waits for its turn after it checked who asks
+    // (api/deps.ts `largeBodyTurn`), with the body still at the client. Other requests do not wait.
+    const stop = this.gate(request);
+    if (stop) return stop;
+    this.ensureSchema();
+    // The data has a newer schema than this code (a rollback): reads go on, writes wait for the newer code.
+    if (this.db.schemaAhead !== null && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+      return Response.json({ detail: "This workspace was updated by a newer version. Try again in a moment." },
+        { status: 503, headers: { "Retry-After": "30", "Cache-Control": "no-store" } });
     }
+    // Before anything is written: what each live-feed client can see now (src/realtime.ts).
+    this.hub.warm();
+    this.inFlight++;
     try {
-      // After the wait: the state of the object can be another one now.
-      if (this.wiped) return gone();
-      const stop = this.gate(request);
-      if (stop) return stop;
-      this.ensureSchema();
-      // The data has a newer schema than this code (a rollback): reads go on, writes wait for the newer code.
-      if (this.db.schemaAhead !== null && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-        return Response.json({ detail: "This workspace was updated by a newer version. Try again in a moment." },
-          { status: 503, headers: { "Retry-After": "30", "Cache-Control": "no-store" } });
-      }
-      // Before anything is written: what each live-feed client can see now (src/realtime.ts).
-      this.hub.warm();
-      this.inFlight++;
-      try {
-        return await handle(request, this);
-      } finally {
-        this.inFlight--;
-      }
+      return await handle(request, this);
     } finally {
-      release?.();
+      this.inFlight--;
     }
   }
 

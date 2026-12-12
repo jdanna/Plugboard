@@ -1,4 +1,4 @@
-/** Limits on uploads: one large request body at a time (src/services/files.ts `LargeBodyGate`, used by TenantDO.fetch),
+/** Limits on uploads: one large request body at a time (src/services/files.ts `LargeBodyGate`, used by api/deps.ts `largeBodyTurn`),
  *  the declared length of an upload (src/api/routes/files.ts), and the plan's storage, checked again after the write. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { declaredLength } from "../src/api/routes/files";

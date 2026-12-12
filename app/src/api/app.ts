@@ -4,7 +4,7 @@
 import { Hono } from "hono";
 import { type Ctx, clientId } from "../ctx";
 import { edition } from "../edition";
-import { API_KEY_HASH, type Auth, SESSION_COOKIE_NAMES, parseCookies, userFromCookie, verifiedToken } from "./deps";
+import { API_KEY_HASH, type Auth, LARGE_BODY_TURN, SESSION_COOKIE_NAMES, parseCookies, userFromCookie, verifiedToken } from "./deps";
 import { PASSWORD_REQUIRED, PASSWORD_REQUIRED_TOTP_TEXT, hasPassword } from "../auth/auth";
 import * as notices from "../auth/notices";
 import { passkeyGate } from "../auth/passkeyGrant";
@@ -241,7 +241,12 @@ function build(): Hono<HonoEnv> {
     ctx.client = clientId(c.req.header("x-client-id") ?? (c.req.path === "/api/ws" ? c.req.query("client") : undefined));
     const authz = c.req.header("authorization") ?? "";
     if (authz.toLowerCase().startsWith("bearer ")) ctx.info.set(API_KEY_HASH, await sha256Hex(authz.slice(7).trim()));
-    await next();
+    try {
+      await next();
+    } finally {
+      // A route that read a large body into memory (`largeBodyTurn`) gives the turn to the next request.
+      (ctx.info.get(LARGE_BODY_TURN) as (() => void) | undefined)?.();
+    }
     // Live messages and queued jobs go out only for a request that succeeded (its transaction committed).
     if (!c.error) c.env.tenant.afterRequest(ctx);
     else c.env.tenant.afterFailedRequest(ctx);
