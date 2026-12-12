@@ -11,16 +11,15 @@
 import type { Ctx } from "../ctx";
 import { ids } from "../db/sql";
 import { type FieldType, fieldType } from "../fields";
-import { FieldType as BaseFieldType } from "../fields/base";
+import { FieldType as BaseFieldType, MAX_CHAIN, SUB_TOKEN } from "../fields/base";
 import { DateTime, FormulaError, flatten, toJson, toText } from "../formula/values";
 import type { Board, ExternalRecord, Field, IntegrationConnection, Row, User } from "../models";
 import { ROW_COLUMNS } from "../models";
 
 const COMPUTING = Symbol("computing");
-/** `{Column[sub]}`: a column of what the column links to; a column literally named so wins. */
-export const SUB_TOKEN = /^(.*?)\s*\[\s*([^[\]]+?)\s*\]$/s;
+export { SUB_TOKEN };
 const COLUMN_ID = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
-export const MAX_DEPTH = 4;
+export const MAX_DEPTH = MAX_CHAIN;
 
 export class DataGraph {
   readonly boards = new Map<string, Board>();

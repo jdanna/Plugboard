@@ -132,6 +132,8 @@ A feature never reads, writes or combines data of two workspaces.
   JavaScript. Both paths must give the same rows in the same order (`app/test/rowQueries.test.ts`, `rowQueryFilters.*.test.ts`).
 - Rows keep computed values and search text (`services/computed.ts`). A new value that can change without a row, link
   or column write (the clock, names outside the row) must make its type `volatile`.
+- A column that reads through more than 4 boards in a row (`MAX_CHAIN` in `fields/base.ts`, `FieldType.hops`) is
+  volatile: a graph loads and a write marks only 4 boards far. A new type that reads another board must give `hops`.
 - A new table name must not start with `_`. A new foreign key to the same table or to a later table must be nullable.
 
 ### Schema changes

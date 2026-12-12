@@ -9,7 +9,7 @@ import type { DataGraph } from "../services/graph";
 import { isUuid } from "../services/refs";
 import { freeName } from "../services/validation";
 import {
-  type Change, type ConfigContext, FieldConfigError, FieldType, FieldValueError, type Lookup, type Prefetch, type WriteContext,
+  type Change, type ConfigContext, FieldConfigError, FieldType, FieldValueError, type Lookup, MAX_CHAIN, type Prefetch, type WriteContext,
   change, register,
 } from "./base";
 
@@ -36,7 +36,16 @@ export class ConnectionField extends FieldType {
   override volatile(graph: DataGraph, seen: ReadonlySet<string> = new Set()): boolean {
     if (seen.has(this.fid) || !this.config.target_board_id) return false;
     const prim = graph.primaryField(this.targetBoardId);
-    return prim !== null && graph.ftype(prim).volatile(graph, new Set([...seen, this.fid]));
+    if (prim !== null && graph.ftype(prim).volatile(graph, new Set([...seen, this.fid]))) return true;
+    // Titles that read through more boards than a graph loads (fields/base.ts MAX_CHAIN): rows keep none.
+    return seen.size === 0 && this.hops(graph) > MAX_CHAIN;
+  }
+
+  /** The linked rows' titles: one board on, and as many more as their primary column reads through. */
+  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set()): number {
+    if (seen.has(this.fid) || !this.config.target_board_id) return 0;
+    const prim = graph.primaryField(this.targetBoardId);
+    return 1 + (prim ? graph.ftype(prim).hops(graph, new Set([...seen, this.fid])) : 0);
   }
 
   // ── config lifecycle ──

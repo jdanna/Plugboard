@@ -11,8 +11,8 @@ import type { DataGraph } from "../services/graph";
 import { isUuid } from "../services/refs";
 import { dayOf } from "./basic";
 import {
-  type ConfigContext, FieldConfigError, FieldType, FieldValueError, type Lookup, type Prefetch, SUMMARY_COUNTS, SUMMARY_NUMERIC,
-  fieldType, register,
+  type ConfigContext, FieldConfigError, FieldType, FieldValueError, type Lookup, MAX_CHAIN, type Prefetch, SUB_TOKEN,
+  SUMMARY_COUNTS, SUMMARY_NUMERIC, fieldType, register,
 } from "./base";
 
 export const AGGREGATES = ["list", "unique", "first", "count", "sum", "avg", "min", "max", "join"];
@@ -31,6 +31,24 @@ const VOLATILE_TOKENS = new Set(["$row.updated_at", "$board.name", "$row.url"]);
 function volatileField(graph: DataGraph, fid: unknown, seen: ReadonlySet<string>): boolean {
   const f = graph.field(fid);
   return f !== null && graph.ftype(f).volatile(graph, seen);
+}
+
+/** The hops of a column (FieldType.hops), 0 for a missing one. */
+function hopsOf(graph: DataGraph, f: Field | null, seen: ReadonlySet<string>): number {
+  return f ? graph.ftype(f).hops(graph, seen) : 0;
+}
+
+/** A column of `boardId` by id, with the board's columns loaded first (the graph may not have loaded that board yet). */
+function fieldOn(graph: DataGraph, boardId: string | null | undefined, fid: unknown): Field | null {
+  if (boardId) graph.boardFields(boardId);
+  return graph.field(fid);
+}
+
+/** True for a column whose value reads through more boards than a graph loads and a write marks (MAX_CHAIN): its value
+ *  would depend on which boards a request loaded, so rows keep none. Asked only at the top (`seen` empty): the hops of
+ *  a column hold those of the columns it reads. */
+function tooDeep(t: FieldType, graph: DataGraph, seen: ReadonlySet<string>): boolean {
+  return seen.size === 0 && t.hops(graph) > MAX_CHAIN;
 }
 
 export class ReferenceField extends Derived {
@@ -67,7 +85,16 @@ export class ReferenceField extends Derived {
   override volatile(graph: DataGraph, seen: ReadonlySet<string> = new Set()): boolean {
     if (seen.has(this.fid)) return false;
     const next = new Set([...seen, this.fid]);
-    return volatileField(graph, this.config.connection_field_id, next) || volatileField(graph, this.config.target_field_id, next);
+    return volatileField(graph, this.config.connection_field_id, next) || volatileField(graph, this.config.target_field_id, next)
+      || tooDeep(this, graph, seen);
+  }
+
+  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set()): number {
+    if (seen.has(this.fid)) return 0;
+    const next = new Set([...seen, this.fid]);
+    const conn = graph.field(this.config.connection_field_id);
+    const target = fieldOn(graph, conn ? String((conn.config ?? {}).target_board_id ?? "") : null, this.config.target_field_id);
+    return Math.max(hopsOf(graph, conn, next), target ? 1 + hopsOf(graph, target, next) : 0);
   }
 
   override summaryDefault(numeric: boolean): string {
@@ -260,7 +287,13 @@ export class SubitemMathField extends Derived {
   }
 
   override volatile(graph: DataGraph, seen: ReadonlySet<string> = new Set()): boolean {
-    return !seen.has(this.fid) && volatileField(graph, this.config.target_field_id, new Set([...seen, this.fid]));
+    return !seen.has(this.fid) && (volatileField(graph, this.config.target_field_id, new Set([...seen, this.fid])) || tooDeep(this, graph, seen));
+  }
+
+  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set()): number {
+    if (seen.has(this.fid)) return 0;
+    const target = fieldOn(graph, graph.subitemsBoardId(this.field.board_id), this.config.target_field_id);
+    return target ? 1 + hopsOf(graph, target, new Set([...seen, this.fid])) : 0;
   }
 
   /** The target column of the rows' subitems. */
@@ -476,7 +509,40 @@ export class FormulaField extends Derived {
         if (f && graph.ftype(f).volatile(graph, next)) return true;
       }
     }
-    return false;
+    return tooDeep(this, graph, seen);
+  }
+
+  override hops(graph: DataGraph, seen: ReadonlySet<string> = new Set()): number {
+    const expr = String(this.config.expression || "");
+    if (seen.has(this.fid) || !expr.trim()) return 0;
+    const next = new Set([...seen, this.fid]);
+    let tokens: Set<string>;
+    try {
+      tokens = referencedTokens(parse(expr));
+    } catch {
+      return 0;
+    }
+    let most = 0;
+    for (const tok of tokens) {
+      const t = tok.toLowerCase();
+      if (t === "$row.title") most = Math.max(most, hopsOf(graph, graph.primaryField(this.field.board_id), next));
+      else if (t.startsWith("$")) continue;
+      else {
+        const f = graph.tokenField(this.field.board_id, tok);
+        if (f) {
+          most = Math.max(most, hopsOf(graph, f, next));
+          continue;
+        }
+        // `{Column[sub]}`: a column of the rows that a connection links.
+        const m = SUB_TOKEN.exec(tok);
+        const conn = m ? graph.tokenField(this.field.board_id, m[1]) : null;
+        const target = conn && conn.type === "connection" ? String((conn.config ?? {}).target_board_id ?? "") : "";
+        if (!m || !conn || !target) continue;
+        graph.boardFields(target);
+        most = Math.max(most, hopsOf(graph, conn, next), 1 + hopsOf(graph, graph.tokenField(target, m[2]), next));
+      }
+    }
+    return most;
   }
 
   override compute(row: Row, graph: DataGraph): unknown {

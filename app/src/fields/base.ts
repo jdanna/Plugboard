@@ -13,6 +13,12 @@ import type { DataGraph } from "../services/graph";
 import { asDateTime, isBlank, isDateLike, pyEqual, toBool, toDate, toNumber, toText } from "../formula/values";
 
 export class FieldValueError extends Error {}
+/** The most boards that a column's value may read through, one after the other (a Reference of a Reference …). A graph
+ *  loads the columns of boards this far from its own (services/graph.ts MAX_DEPTH), and a write marks the rows that
+ *  show it this far (services/computed.ts `propagate`). A column that reads further is volatile: rows keep no value of it. */
+export const MAX_CHAIN = 4;
+/** `{Column[sub]}`: a column of what the column links to; a column literally named so wins. */
+export const SUB_TOKEN = /^(.*?)\s*\[\s*([^[\]]+?)\s*\]$/s;
 export class FieldConfigError extends Error {}
 
 /** What a field type may need while validating its configuration. */
@@ -290,6 +296,13 @@ export class FieldType {
    *  and search on their board, run in JS. `seen`: columns already being asked about (cycles). */
   volatile(_graph: DataGraph, _seen: ReadonlySet<string> = new Set()): boolean {
     return false;
+  }
+
+  /** How many boards the value reads through, one after the other: 0 for a value of the row itself, 1 for a value of
+   *  linked rows, and more when those are values of other boards in turn. It loads the columns of the boards it walks.
+   *  `seen`: columns already being asked about (cycles). */
+  hops(_graph: DataGraph, _seen: ReadonlySet<string> = new Set()): number {
+    return 0;
   }
 
   /** The `row` column the value is (system columns), or null. */

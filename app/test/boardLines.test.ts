@@ -4,6 +4,7 @@ import { rowQuery, rowsPayload } from "../src/api/routes/rows";
 import { boardLines, someBoardRows, wholeBoardRows } from "../src/boardCache/lines";
 import type { Board } from "../src/models";
 import { backfill, settle } from "../src/services/computed";
+import { DataGraph } from "../src/services/graph";
 import { T0, addRow, board, ctx, db, field, seed, uid } from "./rowQueryWorld";
 
 function reference(b: Board): Record<string, unknown>[] {
@@ -75,6 +76,44 @@ describe("whole-board fast path", () => {
     const name = db.value<string>('SELECT name FROM "user" WHERE id = ?', w.users[1])!;
     expect(mine.values[who]).toBe(name.toUpperCase());
     expect(editor).toBeTruthy();
+  });
+
+  it("keeps no value of a Reference that reads through more than 4 boards, and gives it the same in every read (DATA-7)", () => {
+    const w = seed(5);
+    // Order → Job → Site → Client → Region → Manager: each board's Reference reads the next board's Reference.
+    const boards = ["Order", "Job", "Site", "Client2", "Region", "Manager"].map((n) => board(w.ws, n));
+    const names = boards.map((b) => field(b, "Name", "text", {}, true));
+    const rows = boards.map((b, i) => addRow(b, { [names[i]]: `${b.name} 1` }));
+    const refs: string[] = [];
+    for (let i = boards.length - 2; i >= 0; i--) {
+      const conn = field(boards[i], "Next", "connection", { target_board_id: boards[i + 1].id, inverse_field_id: null, two_way: false, multiple: true });
+      db.insert("row_link", { id: uid(), field_id: conn, source_row_id: rows[i], target_row_id: rows[i + 1], position: 0, created_at: T0 });
+      refs[i] = field(boards[i], "Manager", "reference", { connection_field_id: conn, target_field_id: i === boards.length - 2 ? names[i + 1] : refs[i + 1], aggregate: "first" });
+    }
+    settle(ctx);
+    backfill(ctx, 10_000);
+    const g = new DataGraph(ctx);
+    const hops = (i: number) => g.ftype(g.field(refs[i]) ?? (g.loadBoards([boards[i].id]), g.field(refs[i]))!).hops(g);
+    expect([0, 1, 2, 3, 4].map(hops)).toEqual([5, 4, 3, 2, 1]);
+    // The Order's column reads through 5 boards: volatile, so no kept value and no fast path.
+    expect(g.ftype(g.field(refs[0])!).volatile(g)).toBe(true);
+    expect(g.ftype(g.field(refs[1])!).volatile(g)).toBe(false);
+    expect(wholeBoardRows(ctx, fresh(boards[0]))).toBeNull();
+    expect(wholeBoardRows(ctx, fresh(boards[1]))).not.toBeNull();
+    // Every read gives the same value: the board page, and a recompute of the Order alone.
+    const value = () => (reference(fresh(boards[0]))[0] as { values: Record<string, unknown> }).values[refs[0]];
+    expect(value()).toEqual("Manager 1");
+    db.update("row", { data: { [names[5]]: "Manager 2" } }, "id = ?", rows[5]);
+    settle(ctx);
+    expect(value()).toEqual("Manager 2");
+    expect((reference(fresh(boards[1]))[0] as { values: Record<string, unknown> }).values[refs[1]]).toEqual("Manager 2");
+    // A filter on the column: the read in SQL (kept values) and the read in JavaScript agree.
+    for (const want of ["Manager 2", "Manager 1"]) {
+      const q = { filters: [{ field_id: refs[0], op: "eq", value: want }] };
+      const js = rowQuery(ctx, fresh(boards[0]), q, null, { idsOnly: true, useSql: false })[1];
+      expect(rowQuery(ctx, fresh(boards[0]), q, null, { idsOnly: true })[1], want).toEqual(js);
+      expect(js).toEqual(want === "Manager 2" ? [rows[0]] : []);
+    }
   });
 
   it("refuses a board whose kept values are not current, and serves it again after the backfill", () => {
