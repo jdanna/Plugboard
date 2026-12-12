@@ -32,6 +32,10 @@ export const MAX_SUBSCRIPTIONS = 1000;
 /** An attachment holds 16,384 bytes at most; a subscription to more boards than this is kept in `_meta` instead. */
 const ATTACHED_SUBSCRIPTIONS = 300;
 const SUB_KEY = "live:sub:";
+/** The open sockets of one person in one object. A browser tab has one or two; more is a script. */
+export const MAX_SOCKETS_PER_USER = 20;
+/** Subscription messages that a socket may send in a minute. The others are ignored. */
+export const MAX_SUBSCRIBE_PER_MINUTE = 10;
 
 interface Attachment {
   id: string;
@@ -56,6 +60,9 @@ interface Client {
   checked: number;
   /** The client id of the browser tab, or null if it sent none. */
   origin: string | null;
+  /** Subscription messages taken in the current minute (`subsSince` starts it). */
+  subs?: number;
+  subsSince?: number;
 }
 
 /** What `Hub.authorize` gives and `Hub.accept` takes. */
@@ -126,6 +133,14 @@ function canonicalUuid(x: unknown): string | null {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+/** Whether two subscriptions name the same boards (null: every visible board). */
+export function sameSubscription(a: Set<string> | null, b: Set<string> | null): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
 /** Board ids from `{"subscribe": [ids]}`; null (every visible board) for `null` or too many; false if not one. */
 export function subscription(msg: string): Set<string> | null | false {
   let data: unknown;
@@ -172,6 +187,11 @@ export class Hub {
       return null;
     }
     return { userId: user.id, cookies: kept, boards: round.boards(user.id), client: ctx.client };
+  }
+
+  /** True when the person has MAX_SOCKETS_PER_USER open sockets here: a new one is refused. */
+  full(userId: string): boolean {
+    return this.state.getWebSockets(userId.slice(0, 256)).length >= MAX_SOCKETS_PER_USER;
   }
 
   /** Take a new socket for an authorized session; returns the client's end. */
@@ -283,6 +303,16 @@ export class Hub {
 
   /** Narrow row events to these boards. Only filters: visibility still decides what the client hears. */
   private subscribe(ctx: Ctx, ws: WebSocket, client: Client, boardIds: Set<string> | null): void {
+    // The same list as now: nothing to write.
+    if (sameSubscription(client.subscribed, boardIds)) return;
+    // A few changes a minute for each socket: a page shows other boards when a person moves. More is ignored.
+    const now = Date.now();
+    if (!client.subsSince || now - client.subsSince >= 60_000) {
+      client.subsSince = now;
+      client.subs = 0;
+    }
+    if ((client.subs ?? 0) >= MAX_SUBSCRIBE_PER_MINUTE) return;
+    client.subs = (client.subs ?? 0) + 1;
     client.subscribed = boardIds;
     const a = ws.deserializeAttachment() as Attachment;
     const list = boardIds ? [...boardIds] : null;

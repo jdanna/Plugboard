@@ -253,6 +253,10 @@ export class TenantDO extends DurableObject<Env> {
   acceptLive(ctx: Ctx, cookies: Record<string, string>): Response {
     const auth = Hub.authorize(ctx, cookies);
     if (!auth) return new Response(null, { status: 403 });
+    if (this.hub.full(auth.userId)) {
+      return Response.json({ detail: "Too many live connections. Close some tabs and try again." },
+        { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
+    }
     return new Response(null, { status: 101, webSocket: this.hub.accept(auth) });
   }
 
