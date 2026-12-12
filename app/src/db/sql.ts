@@ -64,13 +64,22 @@ function quote(name: string): string {
 export class Db {
   constructor(readonly sql: SqlStorage, readonly storage?: DurableObjectStorage) {}
 
-  /** Rows written through `run` (and the helpers on it) since this object started: a request that moved it may have
-   *  changed when background work is due (TenantDO.afterRequest). */
+  /** Rows written since this object started, by every statement that goes through this class (`run`, `raw`, `one`,
+   *  `value` and the helpers on them, and Better Auth through `exec`). A request that moved it may have changed when
+   *  background work is due (TenantDO.afterRequest), and kept answers (formula tiles) are valid only while it stays. */
   writes = 0;
+
+  /** Run a statement, read all its rows, and count the rows it wrote. */
+  exec(query: string, ...params: Param[]): { rows: Record<string, SqlValue>[]; rowsWritten: number } {
+    const cur = this.sql.exec(query, ...params.map(bind));
+    const rows = cur.toArray() as Record<string, SqlValue>[];
+    this.writes += cur.rowsWritten;
+    return { rows, rowsWritten: cur.rowsWritten };
+  }
 
   /** Raw rows. */
   raw<T = Record<string, SqlValue>>(query: string, ...params: Param[]): T[] {
-    return this.sql.exec(query, ...params.map(bind)).toArray() as T[];
+    return this.exec(query, ...params).rows as T[];
   }
 
   /** Rows of `table`, decoded. */
@@ -81,23 +90,31 @@ export class Db {
   /** The first row of `table`, decoded, or undefined. */
   one<T>(table: string, query: string, ...params: Param[]): T | undefined {
     const cur = this.sql.exec(query, ...params.map(bind));
-    for (const r of cur) return decode<T>(table, r as Record<string, SqlValue>);
-    return undefined;
+    let first: Record<string, SqlValue> | undefined;
+    for (const r of cur) {
+      first = r as Record<string, SqlValue>;
+      break;
+    }
+    // A write with RETURNING does all its writes before the first row comes.
+    this.writes += cur.rowsWritten;
+    return first === undefined ? undefined : decode<T>(table, first);
   }
 
   /** One scalar value (first column of the first row). */
   value<T = SqlValue>(query: string, ...params: Param[]): T | undefined {
     const cur = this.sql.exec(query, ...params.map(bind));
-    for (const r of cur.raw()) return r[0] as T;
-    return undefined;
+    let first: T | undefined;
+    for (const r of cur.raw()) {
+      first = r[0] as T;
+      break;
+    }
+    this.writes += cur.rowsWritten;
+    return first;
   }
 
   /** Run a statement; returns the number of rows written. */
   run(query: string, ...params: Param[]): number {
-    const cur = this.sql.exec(query, ...params.map(bind));
-    cur.toArray();
-    this.writes += cur.rowsWritten;
-    return cur.rowsWritten;
+    return this.exec(query, ...params).rowsWritten;
   }
 
   /** Insert one row; JSON and boolean columns are encoded by `bind`. Returns the values inserted. */

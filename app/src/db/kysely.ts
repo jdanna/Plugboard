@@ -12,15 +12,15 @@ import {
   SqliteQueryCompiler,
   type Kysely,
 } from "kysely";
-import { bind } from "./sql";
+import type { Db } from "./sql";
 
 class DOConnection implements DatabaseConnection {
-  constructor(private sql: SqlStorage) {}
+  constructor(private db: Db) {}
 
+  /** Through `Db.exec`, so Better Auth's writes count in `Db.writes`. */
   async executeQuery<R>(q: CompiledQuery): Promise<QueryResult<R>> {
-    const cur = this.sql.exec(q.sql, ...(q.parameters as unknown[]).map((p) => bind(p as never)));
-    const rows = cur.toArray() as R[];
-    return { rows, numAffectedRows: BigInt(cur.rowsWritten) };
+    const { rows, rowsWritten } = this.db.exec(q.sql, ...(q.parameters as never[]));
+    return { rows: rows as R[], numAffectedRows: BigInt(rowsWritten) };
   }
 
   // eslint-disable-next-line require-yield
@@ -31,8 +31,8 @@ class DOConnection implements DatabaseConnection {
 
 class DODriver implements Driver {
   private conn: DOConnection;
-  constructor(sql: SqlStorage) {
-    this.conn = new DOConnection(sql);
+  constructor(db: Db) {
+    this.conn = new DOConnection(db);
   }
   async init() {}
   async acquireConnection() {
@@ -46,12 +46,12 @@ class DODriver implements Driver {
 }
 
 export class DOSqliteDialect implements Dialect {
-  constructor(private sql: SqlStorage) {}
+  constructor(private db: Db) {}
   createAdapter() {
     return new SqliteAdapter();
   }
   createDriver() {
-    return new DODriver(this.sql);
+    return new DODriver(this.db);
   }
   createQueryCompiler() {
     return new SqliteQueryCompiler();

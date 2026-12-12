@@ -77,7 +77,7 @@ export function makeAuth({ db, env, origin, secret }: AuthDeps) {
     basePath: "/api/auth",
     // Besides its own: local-network origins in development, TRUSTED_ORIGINS on a self-hosted server (src/lan.ts).
     trustedOrigins: env.MODE === "saas" ? [origin] : (req?: Request) => [origin, trustedOrigin(env, req?.headers.get("origin"))].filter((o): o is string => !!o),
-    database: { dialect: new DOSqliteDialect(db.sql), type: "sqlite", transaction: false },
+    database: { dialect: new DOSqliteDialect(db), type: "sqlite", transaction: false },
     // No sign-ups: accounts come from an administrator (invites, Settings → Users), the platform, or the owner setup.
     emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 8 },
     socialProviders,
