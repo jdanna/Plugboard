@@ -75,15 +75,25 @@ function manages(ctx: Ctx, board: Board, act: Actor): boolean {
 
 export const MASK = "••••";
 
+/** A webhook URL with only its scheme and host. Many services keep the secret in the path (Slack, Discord, n8n) or in
+ *  the query, and a URL can hold `user:password@`. A URL that does not start with a scheme (a token) becomes MASK. */
+export function maskUrl(url: string): string {
+  const m = /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/?#]*@)?([^/?#]*)([\s\S]*)$/.exec(url.trim());
+  if (!m) return url ? MASK : url;
+  const [, scheme, user, host, rest] = m;
+  return `${scheme}${user ? `${MASK}@` : ""}${host}${rest && rest !== "/" ? "/…" : rest}`;
+}
+
 /** Steps for a reader who may not change them (a viewer, a member with restricted access). A "Send webhook" step can
- *  hold secrets: its header values (an `Authorization` header) are replaced by MASK, and the query string of its URL
- *  (a token) by `?…`. The header names and the rest of the URL stay. */
+ *  hold secrets: its header values (an `Authorization` header) and a custom body are replaced by MASK, and its URL keeps
+ *  only the scheme and the host (`maskUrl`). The header names stay. */
 export function maskSecrets<T>(steps: T): T {
   if (Array.isArray(steps)) return steps.map(maskSecrets) as unknown as T;
   if (!steps || typeof steps !== "object") return steps;
   const step = Object.fromEntries(Object.entries(steps as Record<string, unknown>).map(([k, v]) => [k, maskSecrets(v)])) as Record<string, any>;
   if (step.type === "send_webhook") {
-    if (typeof step.url === "string") step.url = step.url.replace(/\?[\s\S]*$/, "?…");
+    if (typeof step.url === "string") step.url = maskUrl(step.url);
+    if (step.body_mode === "custom" && typeof step.body === "string" && step.body) step.body = MASK;
     const h = step.headers;
     if (Array.isArray(h)) step.headers = h.map((x) => (Array.isArray(x) ? [x[0], MASK] : x && typeof x === "object" ? { ...x, value: MASK } : MASK));
     else if (h && typeof h === "object") step.headers = Object.fromEntries(Object.keys(h).map((k) => [k, MASK]));

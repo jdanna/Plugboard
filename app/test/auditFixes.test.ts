@@ -208,12 +208,28 @@ describe("a member with restricted access and automations (A2, B3)", () => {
       { type: "set_field", field_id: "f", value: "https://a.example/?q=kept" },
     ];
     const masked = maskSecrets(steps) as Record<string, any>[];
-    expect(masked[0]).toEqual({ type: "send_webhook", url: "https://hooks.example/in/{Name}?…", method: "POST", headers: { Authorization: MASK, "X-Team": MASK }, body: "{}" });
-    expect(masked[1].paths[0].steps[0]).toEqual({ type: "send_webhook", url: "https://plain.example/hook", headers: [["X-Key", MASK]] });
+    expect(masked[0]).toEqual({ type: "send_webhook", url: "https://hooks.example/…", method: "POST", headers: { Authorization: MASK, "X-Team": MASK }, body: "{}" });
+    expect(masked[1].paths[0].steps[0]).toEqual({ type: "send_webhook", url: "https://plain.example/…", headers: [["X-Key", MASK]] });
     expect(masked[2]).toEqual(steps[2]);
     expect(JSON.stringify(masked)).not.toContain("s3cret");
     expect(JSON.stringify(masked)).not.toContain("token=abc");
     expect((steps[0].headers as Record<string, string>).Authorization).toBe("Bearer s3cret"); // the stored steps do not change
+  });
+
+  it("masks a secret in the path, in the user part and in a custom body", () => {
+    const steps = [
+      { type: "send_webhook", url: "https://hooks.slack.com/services/T000/B000/XXXXSECRET", body_mode: "row" },
+      { type: "send_webhook", url: "https://user:pa55@host.example/x", body_mode: "custom", body: "{\"token\": \"t0ken\"}" },
+      { type: "send_webhook", url: "https://host.example/", body_mode: "custom", body: "" },
+      { type: "send_webhook", url: "{Hook address}" },
+    ];
+    const masked = maskSecrets(steps) as Record<string, any>[];
+    expect(masked[0].url).toBe("https://hooks.slack.com/…");
+    expect(masked[1].url).toBe(`https://${MASK}@host.example/…`);
+    expect(masked[1].body).toBe(MASK);
+    expect(masked[2]).toEqual(steps[2]);
+    expect(masked[3].url).toBe(MASK);
+    for (const secret of ["XXXXSECRET", "pa55", "t0ken", "user:"]) expect(JSON.stringify(masked)).not.toContain(secret);
   });
 });
 
