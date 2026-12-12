@@ -164,6 +164,18 @@ export function userFromApiKey(ctx: Ctx, keyHash: string): { user: User; key: { 
   return { user, key };
 }
 
+const API_KEY_FOUND = "apiKeyFound";
+
+/** The account of the request's API key (`userFromApiKey`), or undefined for an unknown, revoked or deactivated key.
+ *  The lookup runs once per request: the hosted gate reads it before its rate limits, and `authenticate` reads it
+ *  again. */
+export function apiKeyOf(ctx: Ctx): ReturnType<typeof userFromApiKey> {
+  const hash = ctx.info.get(API_KEY_HASH) as string | undefined;
+  if (!hash) return undefined;
+  if (!ctx.info.has(API_KEY_FOUND)) ctx.info.set(API_KEY_FOUND, userFromApiKey(ctx, hash) ?? null);
+  return (ctx.info.get(API_KEY_FOUND) as ReturnType<typeof userFromApiKey> | null) ?? undefined;
+}
+
 /** Authenticate the request with its Ctx; throws 401/403. */
 export function authenticate(ctx: Ctx, req: Request): Auth {
   // Another object of the customer checked the request already (src/edition.ts `identity`).
@@ -172,8 +184,7 @@ export function authenticate(ctx: Ctx, req: Request): Auth {
   const header = req.headers.get("authorization") ?? "";
   const method = req.method.toUpperCase();
   if (header.toLowerCase().startsWith("bearer ")) {
-    const hash = ctx.info.get(API_KEY_HASH) as string | undefined;
-    const found = hash ? userFromApiKey(ctx, hash) : undefined;
+    const found = apiKeyOf(ctx);
     if (!found) throw new HttpError(401, "Invalid API key");
     const { user, key } = found;
     if (key.read_only && !SAFE_METHODS.has(method) && !READ_POSTS.test(new URL(req.url).pathname)) throw new Forbidden("This API key is read-only");
