@@ -102,7 +102,8 @@ describe("the XLSX reader", () => {
     const rows: string[] = [];
     for (let i = 1; i <= Math.ceil(MAX_CELLS / width) + 2; i++) rows.push(row(i));
     await expect(readSheets("wide.xlsx", await zip(workbook(sheetXml(rows.join("")))))).rejects.toThrow("more than 2,000,000 cells");
-  });
+    // It builds and reads 2 million cells: under the release gate's parallel checks it can take longer than 5 seconds.
+  }, 30_000);
 });
 
 describe("CSV", () => {
