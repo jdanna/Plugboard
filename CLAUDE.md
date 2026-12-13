@@ -153,6 +153,9 @@ A feature never reads, writes or combines data of two workspaces.
 - Timestamps are ISO strings with `Z` (`nowIso()`). Ids are `uuid()`.
 - JSON columns and boolean columns decode only if the table lists them in `JSON_COLUMNS` and `BOOL_COLUMNS`.
 - A board holds at most 10,000 rows (`MAX_BOARD_ROWS`).
+- An item's values take at most 1 MB as JSON (`MAX_ITEM_BYTES`, `checkItemSize` in `saveRow`: 413 `item_too_large`).
+  A Durable Object stores at most 2 MB in one row, and the row also holds a search copy of the text. A new path that
+  writes `row.data` calls `checkItemSize`.
 - Row queries (`rowQuery`) work in SQL when SQL can read every value they ask about, else in a `DataGraph` in
   JavaScript. Both paths must give the same rows in the same order (`app/test/rowQueries.test.ts`, `rowQueryFilters.*.test.ts`).
 - Rows keep computed values and search text (`services/computed.ts`). A new value that can change without a row, link

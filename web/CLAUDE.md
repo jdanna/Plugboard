@@ -220,6 +220,12 @@ logic that has to agree with the backend or that a screenshot can't show.
   closes it. A prompt for a password uses `prompt({ secret: true, minLength })` (`MIN_PASSWORD`). A danger confirmation
   focuses Cancel. Error toasts stay 10 seconds and have a close button (`ERROR_TOAST_MS`).
 - A button that creates or saves is disabled while its request runs, so a second click sends nothing.
+- A Durable Object stores at most 2 MB in one row, and the local runtime does not enforce it. `lib/valueSize.ts` warns
+  before a save and sends nothing: an item's values take at most 1 MB (the row also holds a search copy of their text),
+  a notebook at most 500,000 characters. `useUpdateRow`, `useCreateRow` and the bulk edit check it through
+  `checkItemSize`, the notebook save through `notebookTooLarge`, and the long text and HTML editors stay open with a
+  warning (`TooLargeBanner`). A new path that writes item values or a notebook body checks it too. The server refuses
+  the same sizes (`MAX_ITEM_BYTES`, 413 `item_too_large`; `MAX_BODY`, 422): change both together.
 - Every drag has a keyboard way: the item menu's Move up and Move down (`board/rowMoves.ts`), the column menu's Move left
   and Move right, a Kanban column's menu (`stepColumn`), the sidebar menus' Move up and Move down (`stepPosition`), the
   widget menu's Move and Height (`stepLayout`, `layoutEntries`; no left or right in one column). In a Gantt chart: the

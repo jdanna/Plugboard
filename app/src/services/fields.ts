@@ -14,6 +14,7 @@ import { FIELD_CREATED, FIELD_DELETED, FIELD_UPDATED, publishBoardEvent } from "
 import { DataGraph } from "./graph";
 import { hooks } from "./hooks";
 import { nextPosition } from "./positions";
+import { checkItemSize } from "./limits";
 
 const TYPE_CHANGE_BATCH = 1000;
 
@@ -221,6 +222,7 @@ export class FieldService {
       const data = { ...(r.data ?? {}) };
       if (isBlank(v)) delete data[f.id];
       else data[f.id] = v;
+      checkItemSize(JSON.stringify(data));
       const patch: Record<string, unknown> = { data };
       if (f.is_primary) patch.title = storedTitle && typeof v === "string" ? v : null;
       this.ctx.db.update("row", patch, "id = ?", r.id);

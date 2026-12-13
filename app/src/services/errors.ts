@@ -34,6 +34,10 @@ export class RateLimited extends ServiceError {
     this.headers = { "Retry-After": String(Math.max(1, Math.ceil(retryAfter))) };
   }
 }
+/** A write the database could not store (413): an item's values past `MAX_ITEM_BYTES`. */
+export class TooLarge extends ServiceError {
+  status = 413;
+}
 /** An HTTP error with a status (FastAPI's HTTPException). */
 export class HttpError extends ServiceError {
   constructor(status: number, message: string) {

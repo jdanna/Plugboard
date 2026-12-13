@@ -471,17 +471,18 @@ async function main() {
   });
 
   // ── limits of the runtime ──
-  await step("a 2.5 MB value is refused with a clear answer", async () => {
-    // A Durable Object stores at most 2 MB in one value or row. The local runtime does not enforce that limit, so a 200
-    // here only says that the app has no check of its own: production then gives the database's error.
-    const big = "x".repeat(2_500_000);
-    const r = await raw("PATCH", `/api/v1/rows/${rows()[2]}`, { cookie, body: { values: { long_text: big } } });
-    if (r.status < 300) {
-      await raw("PATCH", `/api/v1/rows/${rows()[2]}`, { cookie, body: { values: { long_text: "" } } });
-      throw new Warn("stored: the app does not refuse a value over 2 MB, and this runtime does not either");
-    }
-    check(r.status >= 400 && r.status < 500, `answered ${r.status} ${r.text.slice(0, 200)}`);
-    return `${r.status}`;
+  await step("an item past 1 MB is refused with 413 item_too_large, and nothing is stored", async () => {
+    // A Durable Object stores at most 2 MB in one row, and this runtime does not enforce that: the app's own check
+    // (MAX_ITEM_BYTES) answers here as in production. A refused new item must leave no row: its transaction rolls back.
+    const big = "x".repeat(1_100_000);
+    const edit = await raw("PATCH", `/api/v1/rows/${rows()[2]}`, { cookie, body: { values: { long_text: big } } });
+    check(edit.status === 413 && /"code":"item_too_large"/.test(edit.text), `edit answered ${edit.status} ${edit.text.slice(0, 200)}`);
+    const before = (await post(`/boards/${board()}/rows/order`, {})).total;
+    const made = await raw("POST", `/api/v1/boards/${board()}/rows`, { cookie, body: { values: { Name: "Too large", long_text: big } } });
+    check(made.status === 413, `create answered ${made.status} ${made.text.slice(0, 200)}`);
+    const after = (await post(`/boards/${board()}/rows/order`, {})).total;
+    check(after === before, `a refused item left a row: ${before} → ${after}`);
+    return `${edit.status}, ${made.status}`;
   });
 
   await step("more than 100 bound parameters: bulk writes and reads of 150 rows", async () => {

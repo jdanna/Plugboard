@@ -8,6 +8,7 @@ import { textareaTabKeys } from "../lib/indent";
 import { cx, isEnter } from "../lib/util";
 import { htmlDocument, LIGHT_FRAME, type FrameTheme } from "./htmlText";
 import { MdiIcon } from "./icons";
+import { TooLargeBanner } from "../components/TooLargeBanner";
 
 /** `allow-same-origin` without `allow-scripts`: the frame still runs nothing, and this page can read the content's height. */
 const SANDBOX = "allow-same-origin allow-popups allow-popups-to-escape-sandbox";
@@ -80,15 +81,17 @@ export function HtmlTextBox({ value, onOpen, canEdit }: { value: string; onOpen:
 const stop = (e: SyntheticEvent) => e.stopPropagation();
 const same = (a: string, b: string) => a.trimEnd() === b.trimEnd();
 
-export function HtmlTextDialog({ open, onOpenChange, title, subtitle, value, canEdit, onSave }: {
+export function HtmlTextDialog({ open, onOpenChange, title, subtitle, value, canEdit, onSave, tooLarge }: {
   open: boolean; onOpenChange: (open: boolean) => void; title: string; subtitle?: string | null; value: string; canEdit: boolean;
   onSave: (value: string | null) => void;
+  /** The warning when the edited text would be too large to save (`lib/valueSize.ts`), or null: the dialog stays open. */
+  tooLarge?: (text: string) => string | null;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="overlay" onContextMenu={stop} />
-        {open && <Body title={title} subtitle={subtitle} value={value} canEdit={canEdit} onSave={onSave} onClose={() => onOpenChange(false)} />}
+        {open && <Body title={title} subtitle={subtitle} value={value} canEdit={canEdit} onSave={onSave} tooLarge={tooLarge} onClose={() => onOpenChange(false)} />}
       </Dialog.Portal>
     </Dialog.Root>
   );
@@ -96,18 +99,28 @@ export function HtmlTextDialog({ open, onOpenChange, title, subtitle, value, can
 
 /** "HTML" shows the content rendered. "Text" shows the HTML itself, and an editor changes it there. An empty cell opens
  *  on the text for an editor. The text is saved when the dialog closes (Done, Escape, outside, ⌘/Ctrl+Enter). */
-function Body({ title, subtitle, value, canEdit, onSave, onClose }: {
-  title: string; subtitle?: string | null; value: string; canEdit: boolean; onSave: (value: string | null) => void; onClose: () => void;
+function Body({ title, subtitle, value, canEdit, onSave, tooLarge, onClose }: {
+  title: string; subtitle?: string | null; value: string; canEdit: boolean; onSave: (value: string | null) => void;
+  tooLarge?: (text: string) => string | null; onClose: () => void;
 }) {
   const [mode, setMode] = useState<"html" | "text">(() => (canEdit && !value.trim() ? "text" : "html"));
   const [source, setSource] = useState(value);
   const done = useRef(false);
-  const close = useCallback(() => {
+  const [tooBig, setTooBig] = useState<string | null>(null);
+  const finish = useCallback((save: boolean) => {
     if (done.current) return;
     done.current = true;
-    if (canEdit && !same(source, value)) onSave(source.trim() ? source.trimEnd() : null);
+    if (save) onSave(source.trim() ? source.trimEnd() : null);
     onClose();
-  }, [source, canEdit, value, onSave, onClose]);
+  }, [source, onSave, onClose]);
+  const close = useCallback(() => {
+    if (done.current) return;
+    const edited = canEdit && !same(source, value);
+    // Too large to save: keep the dialog and the text open, and say why.
+    const big = edited ? tooLarge?.(source) ?? null : null;
+    setTooBig(big);
+    if (!big) finish(edited);
+  }, [source, canEdit, value, tooLarge, finish]);
 
   return (
     <Dialog.Content className="dialog long-text-dialog" aria-describedby={undefined}
@@ -132,6 +145,7 @@ function Body({ title, subtitle, value, canEdit, onSave, onClose }: {
         </div>
         <button className="btn primary sm" onClick={close}>{canEdit ? "Done" : "Close"}</button>
       </div>
+      {tooBig && <TooLargeBanner text={tooBig} onDiscard={() => finish(false)} />}
       <div className={cx("long-text-scroll", mode === "html" && "html-text-scroll")}>
         {mode === "html" ? (
           source.trim() ? <HtmlFrame html={source} title={title} /> : <div className="hint html-text-empty">Empty</div>

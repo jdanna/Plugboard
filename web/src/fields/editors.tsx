@@ -34,6 +34,7 @@ import { htmlPreview, isHtmlColumn } from "./htmlText";
 import { markdownPreview, memberNames } from "./markdownText";
 import { MdiIcon } from "./icons";
 import { lazyNamed, useOpenedOnce } from "../lib/lazy";
+import { itemTooLarge } from "../lib/valueSize";
 
 export interface EditorProps {
   field: Field;
@@ -493,13 +494,14 @@ function LongTextDialogMount({ open, onOpenChange, field, row, value, canEdit, o
   open: boolean; onOpenChange: (o: boolean) => void; field: Field; row: Row; value: string; canEdit: boolean; onSave: (v: string | null) => void;
 }) {
   const workspaceId = useBoardCtx().rootBoard.workspace_id;
+  const tooLarge = (text: string) => itemTooLarge({ ...row.values, [field.id]: text });
   if (!useOpenedOnce(open)) return null;
   return (
     <Suspense fallback={null}>
       {isHtmlColumn(field) ? (
-        <HtmlTextDialog open={open} onOpenChange={onOpenChange} title={field.name} subtitle={row.title} value={value} canEdit={canEdit} onSave={onSave} />
+        <HtmlTextDialog open={open} onOpenChange={onOpenChange} title={field.name} subtitle={row.title} value={value} canEdit={canEdit} onSave={onSave} tooLarge={tooLarge} />
       ) : <LongTextDialog open={open} onOpenChange={onOpenChange} title={field.name} subtitle={row.title} value={value} workspaceId={workspaceId}
-        canEdit={canEdit} onSave={onSave} />}
+        canEdit={canEdit} onSave={onSave} tooLarge={tooLarge} />}
     </Suspense>
   );
 }

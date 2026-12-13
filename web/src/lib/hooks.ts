@@ -8,6 +8,7 @@ import { registerEventTypes } from "./events";
 import { storedWorkspaceId } from "./storage";
 import { timeZone } from "./util";
 import { toStored, type Appearance } from "../theme/schemes";
+import { itemTooLarge } from "./valueSize";
 
 /** The current user's home layout in a workspace (widgets/types.ts describes them). */
 export const homeQuery = (workspaceId: string | undefined) =>
@@ -308,6 +309,24 @@ export function patchRowCaches(qc: QueryClient, ids: string | Iterable<string>, 
   for (const id of set) if (qc.getQueryData(["row", id])) qc.setQueryData<Row>(["row", id], (r) => (r ? fn(r) : r));
 }
 
+/** The cached copy of a row with the most values: the open item's, else a list's (lists may hold only some columns). */
+export function cachedRow(qc: QueryClient, rowId: string): Row | undefined {
+  let best = qc.getQueryData<Row>(["row", rowId]);
+  const cache = qc.getQueryCache();
+  for (const q of [...cache.findAll({ queryKey: ["rows"] }), ...cache.findAll({ queryKey: ["subitems"] })]) {
+    const r = (q.state.data as RowsPage | undefined)?.rows?.find((x) => x.id === rowId);
+    if (r && Object.keys(r.values ?? {}).length > Object.keys(best?.values ?? {}).length) best = r;
+  }
+  return best;
+}
+
+/** Throws the size warning (`lib/valueSize.ts`) when these values would make the item too large to save. */
+export function checkItemSize(qc: QueryClient, rowId: string | null, values: Record<string, unknown> | undefined) {
+  if (!values || !Object.keys(values).length) return;
+  const problem = itemTooLarge({ ...(rowId ? cachedRow(qc, rowId)?.values : undefined), ...values });
+  if (problem) throw new Error(problem);
+}
+
 /** A cached list holding the whole board in position order (no search, filters, sort or limit). Rows can go into and out
  *  of it without asking the server, since the views order rows themselves. Other lists refetch. */
 export function isWholeList(key: QueryKey): boolean {
@@ -512,6 +531,8 @@ export function useUpdateRow() {
     mutationKey: UPDATE_ROW,
     mutationFn: ({ rowId, values, group_id, position }: RowEdit) => api.patch<Row>(`/rows/${rowId}`, { values: values ?? {}, group_id, position }),
     onMutate: ({ rowId, values, group_id, position, optimistic }) => {
+      // Too large: nothing is sent, and onError says why.
+      checkItemSize(qc, rowId, values);
       patchRowCaches(qc, rowId, (r) => ({
         ...r,
         values: { ...r.values, ...(values ?? {}), ...(optimistic ?? {}) },
@@ -557,8 +578,10 @@ export function useCreateRow(boardId: string, parentRowId?: string) {
   const qc = useQueryClient();
   const toast = useToast();
   return useMutation({
-    mutationFn: (body: { values: Record<string, any>; group_id?: string | null; position?: number; preset_id?: string }) =>
-      parentRowId ? api.post<Row>(`/rows/${parentRowId}/subitems`, body) : api.post<Row>(`/boards/${boardId}/rows`, body),
+    mutationFn: async (body: { values: Record<string, any>; group_id?: string | null; position?: number; preset_id?: string }) => {
+      checkItemSize(qc, null, body.values);
+      return parentRowId ? api.post<Row>(`/rows/${parentRowId}/subitems`, body) : api.post<Row>(`/boards/${boardId}/rows`, body);
+    },
     onSuccess: (row) => {
       insertRow(qc, row);
       refetchOrderedLists(qc, row.board_id);

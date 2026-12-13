@@ -7,6 +7,7 @@ import { useMe, useMembers, useNotebookRefs } from "../lib/hooks";
 import type { Notebook, NotebookRefs } from "../lib/types";
 import { timeAgo } from "../lib/util";
 import { dropUnsaved, readUnsaved, writeUnsaved, type StashKey, type Unsaved } from "../lib/notebookStash";
+import { notebookTooLarge } from "../lib/valueSize";
 
 const SAVE_DELAY = 700;
 /** Waits before the automatic retries after a failed save: 5 s, 15 s, then every 60 s. */
@@ -77,6 +78,9 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
     if (mounted.current) setState("saving");
     let ok = false;
     try {
+      // Too large for the database: refused here, with no automatic retry (finalRefusal), and the text stays.
+      const tooLarge = notebookTooLarge(body);
+      if (tooLarge) throw new ApiError(413, tooLarge);
       const res = await api.patch<Notebook>(`/notebooks/${notebook.id}`, { body, version: base.current.version });
       ok = true;
       failures.current = 0;

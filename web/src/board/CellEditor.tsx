@@ -4,7 +4,8 @@ import { ReadOnly } from "../fields/editors";
 import { fieldUI } from "../fields/registry";
 import { acceptsUploads, isClickable } from "../fields/types";
 import { api } from "../lib/api";
-import { patchRowCaches, refetchBoardLists, useApiAction, useUpdateRow } from "../lib/hooks";
+import { checkItemSize, patchRowCaches, refetchBoardLists, useApiAction, useUpdateRow } from "../lib/hooks";
+import { useToast } from "../components/ui/toast";
 import type { Field, Row } from "../lib/types";
 import { useBoardCtx } from "./context";
 import { SelectionContext, useStableFn, type Selection } from "./gridShared";
@@ -60,9 +61,13 @@ function bulkTargets(selection: Selection | null, row: Row, field: Field): strin
 function useBulkSet() {
   const qc = useQueryClient();
   const run = useApiAction();
+  const toast = useToast();
   const { rootBoard } = useBoardCtx();
   return (rowIds: string[], field: Field, value: unknown, display?: unknown) => {
     const shown = display === undefined ? value : display;
+    for (const id of rowIds) {
+      try { checkItemSize(qc, id, { [field.id]: value }); } catch (e) { toast.error("Couldn't update the selected items", e); return Promise.resolve(undefined); }
+    }
     patchRowCaches(qc, rowIds, (r) => ({ ...r, values: { ...r.values, [field.id]: shown } }));
     return run(async () => {
       try {

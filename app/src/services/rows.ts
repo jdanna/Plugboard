@@ -21,7 +21,7 @@ import { GROUP_TOKEN } from "./filters";
 import { noteWritten } from "./computed";
 import { DataGraph } from "./graph";
 import { checkDbRoom } from "./entitlements";
-import { BOARD_FULL, MAX_BOARD_ROWS } from "./limits";
+import { BOARD_FULL, checkItemSize, MAX_BOARD_ROWS } from "./limits";
 import { nextPosition } from "./positions";
 
 export { GROUP_TOKEN, groupMatches } from "./filters";
@@ -102,7 +102,9 @@ export function saveRow(ctx: Ctx, row: Row): void {
   const patch: Record<string, unknown> = {};
   for (const k of SAVED_COLUMNS) {
     const v = next[k] === undefined ? null : next[k];
-    const same = k === "data" ? JSON.stringify(v) === stored[k] : k === "position" ? Number(v) === Number(stored[k]) : v === (stored[k] ?? null);
+    const json = k === "data" ? JSON.stringify(v) : "";
+    const same = k === "data" ? json === stored[k] : k === "position" ? Number(v) === Number(stored[k]) : v === (stored[k] ?? null);
+    if (!same && k === "data") checkItemSize(json);
     if (!same) patch[k] = v;
   }
   ctx.db.update("row", patch, "id = ?", row.id);

@@ -15,6 +15,7 @@ import type { NotebookRefs } from "../lib/types";
 import { cx, isEnter } from "../lib/util";
 import { NotebookEditor, PLACEHOLDER, type NotebookEditorHandle } from "./Editor";
 import { ConflictBanner } from "./Conflict";
+import { TooLargeBanner } from "../components/TooLargeBanner";
 
 const MODE_KEY = "plugboard:notebook-mode";
 const same = (a: string, b: string) => a.trimEnd() === b.trimEnd();
@@ -65,24 +66,26 @@ const stop = (e: SyntheticEvent) => e.stopPropagation();
 
 /** The long text editor, almost the whole screen (all of it on phones): the notebook toolbar, Editor/Markdown as on a
  *  notebook page, and the text saved when it closes (Done, Escape, outside, ⌘/Ctrl+Enter). */
-export function LongTextDialog({ open, onOpenChange, title, subtitle, value, workspaceId, canEdit, onSave }: {
+export function LongTextDialog({ open, onOpenChange, title, subtitle, value, workspaceId, canEdit, onSave, tooLarge }: {
   open: boolean; onOpenChange: (open: boolean) => void; title: string; subtitle?: string | null; value: string; workspaceId: string;
   canEdit: boolean; onSave: (value: string | null) => void;
+  /** The warning when the edited text would be too large to save (`lib/valueSize.ts`), or null: the dialog stays open. */
+  tooLarge?: (text: string) => string | null;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="overlay" onContextMenu={stop} />
         {open && <Body title={title} subtitle={subtitle} value={value} workspaceId={workspaceId} canEdit={canEdit} onSave={onSave}
-          onClose={() => onOpenChange(false)} />}
+          tooLarge={tooLarge} onClose={() => onOpenChange(false)} />}
       </Dialog.Portal>
     </Dialog.Root>
   );
 }
 
-function Body({ title, subtitle, value, workspaceId, canEdit, onSave, onClose }: {
+function Body({ title, subtitle, value, workspaceId, canEdit, onSave, tooLarge, onClose }: {
   title: string; subtitle?: string | null; value: string; workspaceId: string; canEdit: boolean; onSave: (value: string | null) => void;
-  onClose: () => void;
+  tooLarge?: (text: string) => string | null; onClose: () => void;
 }) {
   const { refs: serverRefs } = useTextRefs(workspaceId, value);
   const [learned, setLearned] = useState<Partial<NotebookRefs>>({});
@@ -114,6 +117,7 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, onClose }:
   // The cell's value when the editor opened. `value` follows the cell, so a change by someone else shows here.
   const opened = useRef(value);
   const [clash, setClash] = useState(false);
+  const [tooBig, setTooBig] = useState<string | null>(null);
   const finish = useCallback((save: boolean) => {
     if (done.current) return;
     done.current = true;
@@ -129,9 +133,13 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, onClose }:
     const edited = canEdit && !same(text, value) && !same(text, loaded.current);
     // Someone else changed the cell while this editor was open: saving would remove their change, so ask first.
     if (edited && !same(value, opened.current)) { setClash(true); return false; }
+    // Too large to save: keep the dialog and the text open, and say why.
+    const big = edited ? tooLarge?.(text) ?? null : null;
+    setTooBig(big);
+    if (big) return false;
     finish(edited);
     return true;
-  }, [uploads, mode, source, canEdit, value, finish]);
+  }, [uploads, mode, source, canEdit, value, finish, tooLarge]);
   const { openRow, openBoard } = useOpeners(close);
 
   return (
@@ -166,6 +174,7 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, onClose }:
         )}
         <button className="btn primary sm" onClick={() => close()} disabled={uploads > 0}>{uploads > 0 ? "Uploading…" : canEdit ? "Done" : "Close"}</button>
       </div>
+      {tooBig && <TooLargeBanner text={tooBig} onDiscard={() => finish(false)} />}
       {clash && <ConflictBanner who={undefined} theirs="Keep theirs" onTheirs={() => finish(false)} onMine={() => finish(true)} />}
       {canEdit && <div ref={setToolbarSlot} className="long-text-toolbar" hidden={mode === "markdown"} />}
       <div className="long-text-scroll">
