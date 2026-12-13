@@ -40,7 +40,7 @@ export function RetentionSection() {
   const capped = (kind: string) => max !== null && kind in (plan?.follows ?? {});
   return (
     <SettingsSection title="Retention"
-      description={"The worker prunes these every hour. Leave a box empty for no limit. Entries a pending job still needs are kept."
+      description={"The worker prunes these every hour. Leave a box empty for no limit (item history and notifications: their default, which is also their maximum). Entries a pending job still needs are kept."
         + (max !== null ? ` Your plan keeps the trash and unattached files for up to ${max} days: leave those boxes empty to follow your plan.` : "")}>
       <SettingsCard>
         {!r ? <Spinner /> : RETENTION.map(({ kind, label, unit, hint, countMax, countDefault }) => (

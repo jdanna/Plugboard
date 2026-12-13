@@ -130,11 +130,11 @@ function checkRetentionChanges(changes: unknown): Record<string, Record<string, 
     for (const [k, v] of Object.entries(limits as Record<string, unknown>)) {
       if (!(k in RETENTION_DEFAULTS[kind])) throw new Invalid(`'${kind}' has no '${k}' limit`);
       const max = maxOf(kind, k);
-      // A kind with a maximum of its own has no "no limit".
-      if (v === null && max !== RETENTION_MAX[k]) throw new Invalid(`Retention ${k} of '${kind}' must be a whole number from 1 to ${max.toLocaleString("en-US")}`);
-      if (v !== null && v !== "plan" && (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > max)) {
-        throw new Invalid(`Retention ${k} must be a whole number from 1 to ${max.toLocaleString("en-US")}, or empty for no limit`);
-      }
+      // A kind with a maximum of its own has no "no limit": empty goes back to the default.
+      const own = max !== RETENTION_MAX[k];
+      const refusal = `Retention ${k} of '${kind}' must be a whole number from 1 to ${max.toLocaleString("en-US")}${own ? "" : ", or empty for no limit"}`;
+      if (v === null && own) throw new Invalid(refusal);
+      if (v !== null && v !== "plan" && (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > max)) throw new Invalid(refusal);
     }
   }
   return (changes ?? {}) as Record<string, Record<string, number | null | "plan">>;
