@@ -32,7 +32,8 @@ describe("the second check of a dangerous action (BKUP-7)", () => {
     // At the limit, also the right password waits.
     await expect(confirmIdentity(w.ctx, id, "correct horse")).rejects.toBeInstanceOf(RateLimited);
     await expect(confirmIdentity(w.ctx, id, "wrong")).rejects.toBeInstanceOf(RateLimited);
-  });
+    // It hashes a password about 12 times: under the release gate's parallel checks it can take longer than 5 seconds.
+  }, 30_000);
 
   it("takes the try before the check awaits: of 20 wrong passwords at the same time, at most 10 reach the check", async () => {
     const w = authWorld();
