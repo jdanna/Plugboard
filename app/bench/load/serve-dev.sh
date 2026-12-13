@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the app for load tests: `wrangler dev` in MODE=dev, with its data in RAM (/dev/shm), observability off, on port
 # 8797. It runs in the foreground; Ctrl-C stops it. The data stays for the next start, until `serve-dev.sh clean`.
-#   app/bench/load/serve-dev.sh            start (PORT, default 8797)
+#   app/bench/load/serve-dev.sh            start (PORT, default 8797; INSPECTOR_PORT, default wrangler's 9229)
 #   app/bench/load/serve-dev.sh clean      remove the data and the config copy
 # It reads app/wrangler.jsonc and writes a copy with absolute paths and `observability.enabled = false` into the state
 # folder. It never changes app/wrangler.jsonc. Without that file (the self-hosted edition), it uses
@@ -74,4 +74,5 @@ export X_LOCAL_EXPLORER=false X_LOCAL_OBSERVABILITY=false CLOUDFLARE_CF_FETCH_EN
 echo "load-test server: http://localhost:$port (data in $state)" >&2
 cd "$state"
 exec "$root/node_modules/.bin/wrangler" dev -c "$state/wrangler.jsonc" --ip 127.0.0.1 --port "$port" --local-upstream localhost \
-  --persist-to "$state/data" "${vars[@]}" --log-level "${LOG_LEVEL:-warn}" --show-interactive-dev-session=false --live-reload=false
+  --persist-to "$state/data" "${vars[@]}" --log-level "${LOG_LEVEL:-warn}" --show-interactive-dev-session=false --live-reload=false \
+  ${INSPECTOR_PORT:+--inspector-port "$INSPECTOR_PORT"}
