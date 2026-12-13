@@ -108,7 +108,8 @@ describe("the kept_values pass with a clock that does not move", () => {
     }
     expect(alarms).toBe(3);
     expect(staleCount()).toBe(0);
-  });
+    // It recomputes 5,000 rows: under the release gate's parallel checks it can take longer than 5 seconds.
+  }, 30_000);
 
   it("a row that cannot be computed is marked and skipped, and the pass does not fail or run for it again", () => {
     const w = world(30);

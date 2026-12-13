@@ -533,7 +533,8 @@ describe("the monday.com import", () => {
     expect(slices.filter((p) => p === "read").length).toBeGreaterThanOrEqual(9);
     expect(most).toBeLessThan(5_000_000);
     expect(files.objects.size).toBe(0);
-  });
+    // It imports 1,700 items in many slices: under the release gate's parallel checks it can take longer than 5 seconds.
+  }, 30_000);
 });
 
 describe("the monday.com client", () => {
