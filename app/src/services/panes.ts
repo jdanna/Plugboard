@@ -14,6 +14,7 @@ import { type Widget, cleanWidgets, defaultWidgets, layoutDetail, mergeHidden, u
 import { getMembership } from "./memberships";
 import { nextNavPosition } from "./positions";
 import { forget } from "./publicLinks";
+import * as audit from "./audit";
 
 export function paneSummary(p: Pane): Record<string, any> {
   return {
@@ -81,7 +82,7 @@ export class PaneService {
   /** `changes`: only the keys the caller sent (PanePatch, unset ones left out). */
   update(p: Pane, changes: Record<string, any>): Pane {
     changes = { ...changes };
-    const oldScope = this.scope(p), oldFolder = p.folder_id;
+    const oldScope = this.scope(p), oldFolder = p.folder_id, oldVisibility = p.visibility;
     if ("folder_id" in changes) {
       const fid = (changes.folder_id ?? null) as string | null;
       delete changes.folder_id;
@@ -108,6 +109,7 @@ export class PaneService {
     }
     p.updated_by = this.actor.user_id;
     this.save(p);
+    audit.visibilityChanged(this.ctx, this.actor, "pane", p, oldVisibility);
     this.event(p, PANE_UPDATED, moved || p.folder_id !== oldFolder);
     return p;
   }

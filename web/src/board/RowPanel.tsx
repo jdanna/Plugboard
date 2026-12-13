@@ -1,6 +1,7 @@
 import { ChatBubbleIcon, CopyIcon, Cross2Icon, DotsHorizontalIcon, ResetIcon } from "@radix-ui/react-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog, Tabs } from "radix-ui";
+import { useConfirm } from "../components/ui/confirm";
 import { ActionMenu } from "../components/ui/menu";
 import { rowAdded, rowRemoved, useRowActions } from "./actions";
 import { useContext, useEffect, useRef, useState } from "react";
@@ -8,19 +9,22 @@ import { Link, useLocation, useSearchParams } from "react-router";
 import { Avatar, Skeleton, Spinner } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
 import { fieldUI } from "../fields/registry";
-import { api } from "../lib/api";
+import { api, errorMessage } from "../lib/api";
 import { useWorkspace } from "../layout/workspace";
-import { bumpCommentCount, useActivity, useBoard, useComments, useMe, useMembers, useRow, useSubitems } from "../lib/hooks";
+import { bumpCommentCount, useActivity, useHistoryLimit, useBoard, useComments, useMe, useMembers, useRow, useSubitems } from "../lib/hooks";
 import { canEditRole, type Activity, type Board, type Comment, type Row } from "../lib/types";
 import { encodeMentions, splitMentions, type Mentionable } from "../lib/mentions";
-import { copy, cx, timeAgo } from "../lib/util";
+import { copy, cx, isEnter, timeAgo } from "../lib/util";
 import { branchName, itemKey } from "../lib/itemKeys";
 import { BoardContext, useBoardCtx, type BoardCtx, type RowTab } from "./context";
 import { CellEditProvider } from "./CellEditor";
+import { commentDraft, keepCommentDraft } from "./commentDrafts";
 import { orderedFields } from "./gridShared";
 import { MentionTextarea } from "./MentionTextarea";
+import { propListTab } from "./cellTab";
 import { FieldProps, useTitleEdit } from "./PropList";
 import { SubitemTree } from "./SubitemTree";
+import { loadErrorKind } from "../components/LoadError";
 
 /** The item panel. Inside a board page it uses that board's context; elsewhere (a notebook) pass `openRow` so links to
  *  parent items and subitems open in the panel too. */
@@ -49,10 +53,17 @@ function RowPanelBody({ rowId, tab, onClose, openRow }: { rowId: string; tab?: R
   const parentBoard = useBoard(board.data?.kind === "subitems" ? board.data.parent_board_id ?? undefined : undefined);
   if (row.isLoading || board.isLoading) return <div style={{ padding: 28 }}><Dialog.Title className="sr-only">Loading</Dialog.Title><Skeleton header rows={9} /></div>;
   if (!row.data || !board.data) {
+    const error = row.error ?? board.error;
+    const failed = !!error && loadErrorKind(error) === "failed";
     return (
       <div style={{ padding: 28 }}>
-        <Dialog.Title className="dialog-title">Item not found</Dialog.Title>
-        <p className="muted">It may have been deleted or you don't have access.</p>
+        <Dialog.Title className="dialog-title">{failed ? "Couldn't load the item" : "Item not found"}</Dialog.Title>
+        {failed ? (
+          <>
+            <p className="muted">{errorMessage(error).replace(/\.$/, "")}. Check the connection, then try again.</p>
+            <button className="btn sm" onClick={() => void (row.error ? row.refetch() : board.refetch())}>Retry</button>
+          </>
+        ) : <p className="muted">It may have been deleted or you don't have access.</p>}
       </div>
     );
   }
@@ -151,7 +162,7 @@ function PanelContent({ row, board, rootBoard, tab, onClose }: { row: Row; board
         </Tabs.List>
         <div className="sheet-body">
           <Tabs.Content value="details">
-            <div className="prop-list">
+            <div className="prop-list" onKeyDownCapture={propListTab}>
               <CellEditProvider><FieldProps fields={fields.slice(1)} row={row} /></CellEditProvider>
             </div>
             <p className="hint" style={{ marginTop: 14 }}>
@@ -176,14 +187,23 @@ function Comments({ row, comments, loading }: { row: Row; comments: Comment[]; l
   const toast = useToast();
   const ctx = useBoardCtx();
   const me = useMe();
-  const [body, setBody] = useState("");
-  const [picked, setPicked] = useState<Mentionable[]>([]);
+  const confirm = useConfirm();
+  const [body, setBodyState] = useState(() => commentDraft(row.id).body);
+  const [picked, setPickedState] = useState<Mentionable[]>(() => commentDraft(row.id).picked);
+  // Every change goes to the drafts too, so closing the panel loses nothing (board/commentDrafts.ts).
+  const setBody = (next: string) => { setBodyState(next); keepCommentDraft(row.id, { body: next, picked }); };
+  const setPicked = (fn: (p: Mentionable[]) => Mentionable[]) => setPickedState((p) => {
+    const next = fn(p);
+    keepCommentDraft(row.id, { body, picked: next });
+    return next;
+  });
   const [replyTo, setReplyTo] = useState<Comment | null>(null);
   const post = useMutation({
     mutationFn: () => api.post<Comment>(`/rows/${row.id}/comments`, { body: encodeMentions(body, picked), parent_id: replyTo?.id }),
     onSuccess: () => {
-      setBody("");
-      setPicked([]);
+      setBodyState("");
+      setPickedState([]);
+      keepCommentDraft(row.id, { body: "", picked: [] });
       setReplyTo(null);
       qc.invalidateQueries({ queryKey: ["comments", row.id] });
       qc.invalidateQueries({ queryKey: ["activity", row.id] });
@@ -225,7 +245,8 @@ function Comments({ row, comments, loading }: { row: Row; comments: Comment[]; l
         {!c.deleted && (
           <div className="row" style={{ gap: 2, marginTop: 2 }}>
             {!c.parent_id && ctx.canEdit && <button className="btn ghost sm" onClick={() => setReplyTo(c)}>Reply</button>}
-            {c.author.id && c.author.id === me.data?.user.id && ctx.canEdit && <button className="btn ghost sm" onClick={() => del.mutate(c.id)}>Delete</button>}
+            {c.author.id && c.author.id === me.data?.user.id && ctx.canEdit && <button className="btn ghost sm" disabled={del.isPending}
+              onClick={async () => { if (await confirm({ title: "Delete this comment?", confirm: "Delete", danger: true })) del.mutate(c.id); }}>Delete</button>}
           </div>
         )}
       </div>
@@ -248,7 +269,7 @@ function Comments({ row, comments, loading }: { row: Row; comments: Comment[]; l
           )}
           <MentionTextarea className="textarea" placeholder="Write a comment… (@ to mention someone)" value={body} onChange={setBody} rows={3}
             members={ctx.members} onPick={(m) => setPicked((p) => [...p, m])}
-            onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && body.trim() && !post.isPending && post.mutate()} />
+            onKeyDown={(e) => isEnter(e) && (e.metaKey || e.ctrlKey) && body.trim() && !post.isPending && post.mutate()} />
           <div className="row">
             <span className="hint">⌘/Ctrl + Enter to send</span>
             <span className="spacer" />
@@ -276,13 +297,25 @@ const ACTION_LABEL: Record<string, string> = {
 
 function History({ rowId }: { rowId: string }) {
   const activity = useActivity(rowId);
+  const limit = useHistoryLimit(rowId).data;
   if (activity.isLoading) return <Spinner />;
   const items = activity.data ?? [];
-  if (!items.length) return <div className="empty">No history yet.</div>;
+  // What the history keeps, so nobody expects more: the last edits of the item, whole (services/retention.ts).
+  const kept = limit && limit.edits !== null && (
+    <p className="hint" style={{ margin: "0 0 12px" }}>
+      {limit.reduced
+        ? `The database is almost full, so each item keeps only its last ${limit.edits} edits for now. Older edits are deleted whole.`
+        : `Each item keeps its last ${limit.edits} edits. Saves of the same column within 5 minutes count as one edit.`}
+    </p>
+  );
+  if (!items.length) return <>{kept}<div className="empty">No history yet.</div></>;
   return (
-    <div className="timeline">
-      {items.map((a) => <HistoryItem key={a.id} a={a} />)}
-    </div>
+    <>
+      {kept}
+      <div className="timeline">
+        {items.map((a) => <HistoryItem key={a.id} a={a} />)}
+      </div>
+    </>
   );
 }
 

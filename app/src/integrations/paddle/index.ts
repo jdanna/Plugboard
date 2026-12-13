@@ -15,7 +15,7 @@
 import { isBlank } from "../../formula/values";
 import type { IntegrationConnection } from "../../models";
 import { type ChangeSet, EntitySpec, IntegrationError, Provider, type RecordData, type RemoteChange, type RemoteField, type Snapshot, importSpec,
-  isoSeconds, parseWhen, recordData, remoteField, remoteNumber, unsureWrite } from "../base";
+  isoSeconds, parseWhen, recordData, remoteField, remoteNumber, sinceAt, unsureWrite } from "../base";
 import { hex, hmacSha256, sameText } from "../crypto";
 import type { Api, ApiResponse } from "../http";
 import { register } from "../registry";
@@ -438,7 +438,8 @@ export class Paddle extends Provider {
         .map(([raw]) => raw).join(",");
     }
     if (where.active) params.status = "active";
-    if (where.since && entity === "Transaction") params["created_at[GTE]"] = `${where.since}T00:00:00Z`;
+    // The reader's local midnight when the web app sent it, else the UTC midnight of the day.
+    if (where.since && entity === "Transaction") params["created_at[GTE]"] = sinceAt(where) ?? `${where.since}T00:00:00Z`;
     if (where.parents?.length) params[String(where.parent_field || "customer_id")] = (where.parents as string[]).join(",");
     return params;
   }
@@ -446,8 +447,9 @@ export class Paddle extends Provider {
   async listRecords(api: Api, entity: string, where: Record<string, any>, after: any = null): Promise<[RecordData[], any]> {
     const [raws, page] = await this.list(api, entity, { ...this.where(entity, where), after });
     const since = String(where.since ?? "");
-    // Pages run newest first, so the first record created before `since` ends the list.
-    const old = since ? raws.findIndex((r) => String(r.created_at ?? "").slice(0, 10) < since) : -1;
+    const from = since ? Date.parse(sinceAt(where) ?? `${since}T00:00:00Z`) : NaN;
+    // Pages run newest first, so the first record created before `since` ends the list (one without a time too).
+    const old = since ? raws.findIndex((r) => !(Date.parse(String(r.created_at ?? "")) >= from)) : -1;
     const recs = (await this.records(api, entity, old < 0 ? raws : raws.slice(0, old)))
       .filter((r) => !where.statuses?.length || where.statuses.includes(r.status));
     return [recs, page.has_more && raws.length && old < 0 ? raws[raws.length - 1].id : null];

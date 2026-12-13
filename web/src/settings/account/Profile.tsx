@@ -7,6 +7,7 @@ import { api } from "../../lib/api";
 import { useApiAction, useMe } from "../../lib/hooks";
 import { SettingsCard, SettingsSection } from "../Section";
 import { LinkedAccounts } from "./LinkedAccounts";
+import { isEnter } from "../../lib/util";
 
 export function ProfileSection() {
   const me = useMe();
@@ -54,7 +55,7 @@ export function ProfileSection() {
         </div>
         <div className="settings-form-row">
           <Field label="Display name"><input className="input" value={name ?? user.name} onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && name?.trim() && saveName()} /></Field>
+            onKeyDown={(e) => isEnter(e) && name?.trim() && saveName()} /></Field>
           <button className="btn" disabled={!name?.trim() || name === user.name} onClick={saveName}>Save</button>
         </div>
       </SettingsCard>

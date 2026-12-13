@@ -10,7 +10,7 @@ import { TypeIcon } from "../fields/icons";
 import { filterFields, filterInput, hasValue } from "../fields/types";
 import { useDebounced, useMeta } from "../lib/hooks";
 import type { Board, Filter, ViewConfig } from "../lib/types";
-import { cx } from "../lib/util";
+import { cx, modShortcut } from "../lib/util";
 import { BOARD_FULL_HINT } from "./context";
 
 const NO_VALUE_OPS = ["empty", "not_empty"];
@@ -52,7 +52,7 @@ function BoardSearch({ value, onChange, inputRef }: { value: string; onChange: (
   useEffect(() => {
     if (settled !== reported.current) onChange((reported.current = settled));
   }, [settled]); // eslint-disable-line react-hooks/exhaustive-deps
-  return <SearchInput ref={inputRef} title="Search (⌘S)" value={text} onChange={setText} />;
+  return <SearchInput ref={inputRef} title={`Search (${modShortcut("S")})`} value={text} onChange={setText} />;
 }
 
 /** Whether filter list `b` differs from `a` only in values typed into text boxes (FilterEditor's plain input): row queries
@@ -193,20 +193,20 @@ export function FilterEditor({ board, filters, onChange, groupLabel = "Group", t
                   options={[{ value: "and", label: "and" }, { value: "or", label: "or" }]} className="filter-join" ariaLabel="Combine with previous filter" />
               )}
               <Select value={flt.field_id} onChange={(v) => set({ field_id: v, op: ops(v)[0]?.key ?? "eq", value: v === GROUP ? board.groups[0]?.id : "" })}
-                options={options(flt.field_id)} style={{ width: 160 }} />
-              <Select value={flt.op} onChange={(v) => set({ op: v })} options={ops(flt.field_id).map((o) => ({ value: o.key, label: o.label }))} style={{ width: 150 }} />
+                options={options(flt.field_id)} style={{ width: 160 }} ariaLabel="Column" />
+              <Select value={flt.op} onChange={(v) => set({ op: v })} options={ops(flt.field_id).map((o) => ({ value: o.key, label: o.label }))} style={{ width: 150 }} ariaLabel="Condition" />
               {!NO_VALUE_OPS.includes(flt.op) && (
                 flt.field_id === GROUP ? (
-                  <Select value={flt.value} onChange={(v) => set({ value: v })} options={board.groups.map((g) => ({ value: g.id, label: g.name }))} style={{ width: 150 }} />
+                  <Select value={flt.value} onChange={(v) => set({ value: v })} options={board.groups.map((g) => ({ value: g.id, label: g.name }))} style={{ width: 150 }} ariaLabel="Value" />
                 ) : field && filterInput(field.type) === "options" ? (
-                  <Select value={flt.value} onChange={(v) => set({ value: v })} options={(field.config.options ?? []).map((o: any) => ({ value: o.id, label: o.label }))} style={{ width: 150 }} />
+                  <Select value={flt.value} onChange={(v) => set({ value: v })} options={(field.config.options ?? []).map((o: any) => ({ value: o.id, label: o.label }))} style={{ width: 150 }} ariaLabel="Value" />
                 ) : field && filterInput(field.type) === "checkbox" ? (
-                  <Select value={String(flt.value ?? "true")} onChange={(v) => set({ value: v === "true" })} options={[{ value: "true", label: "Checked" }, { value: "false", label: "Unchecked" }]} style={{ width: 150 }} />
+                  <Select value={String(flt.value ?? "true")} onChange={(v) => set({ value: v === "true" })} options={[{ value: "true", label: "Checked" }, { value: "false", label: "Unchecked" }]} style={{ width: 150 }} ariaLabel="Value" />
                 ) : field && holdsDates(field) ? (
                   <DayInput value={flt.value} onChange={(v) => set({ value: v })} />
                 ) : (
                   <input className="input" style={{ width: 150, flex: 1 }} {...nativeContextMenu} value={flt.value ?? ""} onChange={(e) => set({ value: e.target.value })}
-                    placeholder="Value" />
+                    placeholder="Value" aria-label="Value" />
                 )
               )}
               <button className="btn ghost icon sm" onClick={() => onChange(filters.filter((_, j) => j !== i))} aria-label={`Remove ${noun}`}><Cross2Icon /></button>
@@ -283,9 +283,9 @@ export function SortEditor({ board, sort, onChange, hint = "Sorting overrides ma
       {sort.map((s, i) => (
         <div key={i} className="row">
           <Select value={s.field_id} onChange={(v) => onChange(sort.map((x, j) => (j === i ? { ...x, field_id: v } : x)))}
-            options={options(s.field_id)} style={{ flex: 1 }} />
+            options={options(s.field_id)} style={{ flex: 1 }} ariaLabel="Column" />
           <Select value={s.dir} onChange={(v) => onChange(sort.map((x, j) => (j === i ? { ...x, dir: v as "asc" | "desc" } : x)))}
-            options={[{ value: "asc", label: "Ascending" }, { value: "desc", label: "Descending" }]} style={{ width: 140 }} />
+            options={[{ value: "asc", label: "Ascending" }, { value: "desc", label: "Descending" }]} style={{ width: 140 }} ariaLabel="Direction" />
           <button className="btn ghost icon sm" onClick={() => onChange(sort.filter((_, j) => j !== i))} aria-label="Remove sort"><Cross2Icon /></button>
         </div>
       ))}

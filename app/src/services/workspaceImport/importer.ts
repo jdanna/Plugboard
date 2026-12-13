@@ -40,7 +40,7 @@ import { type Actor, actor as makeActor } from "../actor";
 import * as audit from "../audit";
 import { subitemsName } from "../boards";
 import { invalidateBoards } from "../computed";
-import { checkStorage } from "../entitlements";
+import { checkDbRoom, checkStorage } from "../entitlements";
 import { Conflict, Invalid, NotFound, ServiceError } from "../errors";
 import { BOARD_CREATED, BOARD_FOLDERS, NOTEBOOK_CREATED, PANE_CREATED, domainEvent, enqueue, publish, publishBoardEvent } from "../events";
 import { markForCheck, objectKey, previewKeys, safeName } from "../files";
@@ -55,6 +55,7 @@ import {
   type BoardStructure, type ItemsPage, type PageCopy, type SourceCaller, type SourceFolder, type SourcePages, type StageOpts, type StagedBoard,
   type StagedPage, requireActive, sourceFor, uuidsIn,
 } from "./source";
+import { takeOver } from "../handOver";
 
 type Rec = Record<string, any>;
 
@@ -128,6 +129,7 @@ export async function startImport(ctx: Ctx, act: Actor, target: string, sourceId
   const count = boards.length + notebooks.length + panes.length;
   if (!count) throw new Invalid("Choose at least one board, notebook or pane");
   if (count > MAX_PAGES) throw new Invalid(`Up to ${MAX_PAGES} pages can be imported at once`);
+  checkDbRoom(ctx);
   const mine = (): ImportRun | undefined => allRuns(ctx).find((r) => r.user === act.user_id && busy(ctx, r));
   const refuse = (r: ImportRun): never => {
     throw new Conflict(r.status === "running" ? "An import is already running; wait for it to finish" : "Your last import failed and is still being removed; try again in a moment");
@@ -245,7 +247,9 @@ registerJob(IMPORT_JOB, async (ctx, payload, job) => {
   if (!run || run.status !== "running") return;
   let more: boolean;
   try {
-    const imp = new Import(ctx, run);
+    // An import never runs as a deactivated person: it passes to an owner (services/handOver.ts), else it stops.
+    const first = new Import(ctx, run);
+    const imp = takeOver(ctx, first.work.who.user_id) !== first.work.who.user_id ? new Import(ctx, getRun(ctx, id)!) : first;
     // The person can lose the workspace, or be deactivated, while the import runs.
     requireActive(ctx, imp.work.who.user_id);
     requireWorkspace(ctx, run.workspace, imp.actor, "member");

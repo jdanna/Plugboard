@@ -30,6 +30,14 @@ export function useBackups() {
   return overview;
 }
 
+/** The boards that a download lacks, because the server could not write them (`result.failed_boards`), as a sentence. */
+export function failedBoardsNote(r: BackupRun): string | null {
+  const list = Array.isArray(r.result?.failed_boards) ? (r.result.failed_boards as { name?: string }[]) : [];
+  if (!list.length) return null;
+  const names = list.slice(0, 5).map((b) => `“${b.name ?? "?"}”`).join(", ") + (list.length > 5 ? ` and ${list.length - 5} more` : "");
+  return `${list.length === 1 ? "One board" : `${list.length} boards`} could not be written, so this download lacks ${list.length === 1 ? "it" : "them"}: ${names}.`;
+}
+
 export const RUN_KINDS: Record<string, string> = {
   backup: "Backup", download: "Download", restore_board: "Board restore", restore_workspace: "Workspace restore", restore_server: "Server restore",
   rollback: "Going back", discard_previous: "Discarding the earlier database",

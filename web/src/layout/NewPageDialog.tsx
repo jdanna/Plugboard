@@ -6,6 +6,7 @@ import { Field, Modal, SwitchRow } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
 import { api } from "../lib/api";
 import { SIMPLE_PAGES, type SimplePageKind } from "./pageActions";
+import { isEnter } from "../lib/util";
 
 export interface NewPageProps { open: boolean; onOpenChange: (o: boolean) => void; workspaceId: string; folderId?: string | null }
 
@@ -37,7 +38,7 @@ export function NewPageDialog({ kind, privateHint, open, onOpenChange, workspace
       footer={<><button className="btn ghost" onClick={() => onOpenChange(false)}>Cancel</button><button className="btn primary" disabled={create.isPending} onClick={() => create.mutate()}>Create {noun}</button></>}>
       <div className="stack">
         <Field label="Name"><input className="input" autoFocus value={name} placeholder={`Untitled ${noun}`} onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && !create.isPending && create.mutate()} /></Field>
+          onKeyDown={(e) => isEnter(e) && !create.isPending && create.mutate()} /></Field>
         {folder ? <p className="hint">The folder decides who sees it ({folder.visibility === "private" ? "only you" : "the whole workspace"}).</p> : (
           <SwitchRow label="Private" checked={isPrivate} onChange={setPrivate} hint={`Only you can see a private ${noun}. Leave off to share it with the workspace; ${privateHint}`} />
         )}

@@ -23,6 +23,7 @@ import { PageSearchContext, WidgetTabsContext } from "./frame";
 import { prefetchSources } from "./sources";
 import { newWidgetId, onTab, tabOf, type Widget } from "./types";
 import { closeGaps, WidgetGrid } from "./WidgetGrid";
+import { modShortcut } from "../lib/util";
 
 /** The layout shown, following `stored` (the server's copy) and saved through `persist` half a second after the last
  *  change, or at once when `save(next, true)`. While changes are waiting or on their way, the server's copy (a save's
@@ -32,15 +33,20 @@ function useWidgetLayout(stored: Widget[] | undefined, persist: (next: Widget[])
   const run = useApiAction();
   const [widgets, setWidgets] = useState<Widget[] | null>(null);
   const edits = useRef({ made: 0, landed: 0 });
+  // The layout whose save failed, while no later save worked: the page marks it "Not saved" and offers Retry. A reload
+  // would else go back to the stored layout without a word.
+  const [unsaved, setUnsaved] = useState<Widget[] | null>(null);
   useEffect(() => { if (stored && edits.current.made === edits.current.landed) setWidgets(stored); }, [stored]);
-  const saveLayout = useDebouncedSave((next: Widget[], n: number) => run(() => persist(next), { failed: "Couldn't save layout" })
+  const saveLayout = useDebouncedSave((next: Widget[], n: number) => run(async () => { await persist(next); return true; }, { failed: "Couldn't save layout" })
+    .then((ok) => { if (n === edits.current.made) setUnsaved(ok ? null : next); })
     .finally(() => { edits.current.landed = Math.max(edits.current.landed, n); }), 500);
   const save = (next: Widget[], immediate = false) => {
     setWidgets(next);
     saveLayout(next, ++edits.current.made);
     if (immediate) saveLayout.flush();
   };
-  return { widgets, save };
+  const retry = () => { if (unsaved) save(unsaved, true); };
+  return { widgets, save, unsaved: !!unsaved, retry };
 }
 
 const UNLOCK_FIRST = "Unlock the layout first";
@@ -130,6 +136,11 @@ export function useLayoutPage({ layout, queryKey, put, patch, canEdit, noun, emp
   const tools = (
     <>
       <PageSearch value={search} onChange={setSearch} />
+      {stored.unsaved && (
+        <button className="btn danger" role="alert" title="The last change of the layout was not saved. A reload would lose it." onClick={stored.retry}>
+          Not saved · Retry
+        </button>
+      )}
       {locked && canEdit && (
         <button className="btn ghost" title="The layout is locked: unlock it to move, resize, add or remove widgets" onClick={() => setLocked(false)}>
           <LockClosedIcon /> Locked
@@ -154,7 +165,7 @@ export function PageSearch({ value, onChange }: { value: string; onChange: (text
   return (
     <label className="page-search">
       <MagnifyingGlassIcon />
-      <input ref={ref} value={value} placeholder="Search all widgets" title="Search all widgets (⌘S)" aria-label="Search all widgets" {...nativeContextMenu}
+      <input ref={ref} value={value} placeholder="Search all widgets" title={`Search all widgets (${modShortcut("S")})`} aria-label="Search all widgets" {...nativeContextMenu}
         onChange={(e) => onChange(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape") { onChange(""); e.currentTarget.blur(); } }} />
       {value && <button className="btn ghost icon sm" aria-label="Clear search" onClick={() => onChange("")}><Cross2Icon /></button>}
     </label>

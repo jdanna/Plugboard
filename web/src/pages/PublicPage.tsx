@@ -13,10 +13,11 @@ import { BrandMark } from "../components/ui/BrandMark";
 import { nativeContextMenu } from "../components/ui/menu";
 import { Skeleton, TitleSkeleton } from "../components/ui/primitives";
 import { useWorkspace, WorkspaceContext } from "../layout/workspace";
-import { api, ApiError, apiUrl, needsGrant, publicPicture, setPublicLink } from "../lib/api";
+import { api, apiUrl, needsGrant, publicPicture, setPublicLink } from "../lib/api";
 import { useBoard, useDebounced, useMembers, useMeta, useNotebook, usePane, useRows } from "../lib/hooks";
 import { useFileViewing } from "../lib/files";
 import { publicRefetchInterval, usePublicVersion } from "../lib/publicPoll";
+import { unlockError } from "../lib/loadErrors";
 import { lazyNamed, useOpenedOnce } from "../lib/lazy";
 import type { ViewConfig, Workspace } from "../lib/types";
 import { colorStyle } from "../lib/util";
@@ -115,7 +116,7 @@ function Unlock({ onUnlock }: { onUnlock: (grant: string) => void }) {
     try {
       onUnlock((await api.post<{ access: string }>("/unlock", { password })).access);
     } catch (err) {
-      setError(err instanceof ApiError && err.status === 429 ? "Too many tries. Wait a minute and try again." : "That password isn't right.");
+      setError(unlockError(err));
     } finally {
       setBusy(false);
     }

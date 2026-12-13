@@ -5,17 +5,18 @@ import * as audit from "../services/audit";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type { HonoEnv } from "../api/app";
+import { browserUser } from "../api/deps";
 import { body } from "../api/validate";
 import type { Ctx } from "../ctx";
 import { type ExportPart, edition } from "../edition";
 import { nowIso } from "../db/sql";
-import { registerJob } from "../jobs";
+import { Defer, registerJob } from "../jobs";
 import type { User } from "../models";
-import { verifyPassword } from "../services/authAdmin";
+import { confirmIdentity } from "../services/authAdmin";
 import { Conflict, Invalid, NotFound } from "../services/errors";
 import { enqueue } from "../services/events";
 import { r2Key } from "../storage";
-import { EXPORTS, deleteExport, writeFullExport } from "./export";
+import { EXPORTS, abortSlices, deleteExport, exportSlice, failedBoardNames } from "./export";
 import { type Run, addRun, failRun, patchRun, progressOf, runOut, runs, saveRuns } from "./runs";
 
 export const EXPORT_JOB = "tenant_export";
@@ -48,7 +49,7 @@ function partsOf(run: Run): ExportPart[] {
 }
 
 /** Every storage key of a download's files. */
-function keysOf(run: Run): string[] {
+export function keysOf(run: Run): string[] {
   const key = run.result?.key as string | null | undefined;
   return [...(key ? [key] : []), ...partsOf(run).map((p) => p.key)];
 }
@@ -70,20 +71,30 @@ const DownloadIn = z.object({
   include_files: z.boolean().default(true),
 });
 
-registerJob(EXPORT_JOB, async (ctx, payload) => {
+registerJob(EXPORT_JOB, async (ctx, payload, job) => {
   const id = Number(payload.run_id);
-  const run = patchRun(ctx, id, { status: "running", started_at: nowIso(), progress: "Starting" });
-  if (!run) return; // cancelled before it started
+  const was = runs(ctx).find((r) => r.id === id);
+  // A later slice keeps the start time and the progress of the first one.
+  const run = was && (was.status === "running" ? was : patchRun(ctx, id, { status: "running", started_at: nowIso(), progress: "Starting" }));
+  if (!run) {
+    await abortSlices(ctx, payload); // its run was removed: the export stops
+    return;
+  }
   try {
     const includeFiles = run.params.include_files !== false;
-    const out = await writeFullExport(ctx, { includeFiles, progress: progressOf(ctx, id) });
+    // The export runs in slices of its own alarms (`exportSlice` throws `Defer` between two), so a large one does not
+    // reach the CPU limit of one invocation.
+    const out = await exportSlice(ctx, job, { includeFiles, progress: progressOf(ctx, id) });
     // The archives of the customer's other databases. A failure there leaves no file of this run.
     const more = await Promise.resolve(edition.exportParts?.(ctx, { includeFiles })).catch(async (e) => {
       await deleteExport(ctx, out.key).catch(() => undefined);
       throw e;
     });
+    // The boards that the archives lack, because they could not be written: the page names them.
+    const failed = [...failedBoardNames(ctx, out), ...(more?.parts.flatMap((p) => p.failed_boards ?? []) ?? [])];
     const kept = patchRun(ctx, id, { status: "done", progress: null, finished_at: nowIso(),
       result: { key: out.key, filename: out.filename, size: out.bytes + (more?.parts.reduce((n, p) => n + p.bytes, 0) ?? 0), encrypted: false,
+        ...(failed.length ? { failed_boards: failed } : {}),
         ...(more ? { name: more.name, own_size: out.bytes, parts: more.parts } : {}),
         expires_at: new Date(Date.now() + DOWNLOAD_HOURS * 3600_000).toISOString() } });
     if (!kept) await deleteAll(ctx, [out.key, ...(more?.parts.map((p) => p.key) ?? [])]); // its run was removed meanwhile
@@ -91,6 +102,7 @@ registerJob(EXPORT_JOB, async (ctx, payload) => {
     // file doesn't wait for someone to open the backups page.
     else enqueue(ctx, EXPIRE_JOB, { run_id: id }, { delay: DOWNLOAD_HOURS * 3600 + 1 });
   } catch (e) {
+    if (e instanceof Defer) throw e;
     failRun(ctx, id, e);
   }
 }, { restartable: true });
@@ -99,17 +111,21 @@ registerJob(EXPIRE_JOB, (ctx) => {
   expire(ctx);
 });
 
-/** Adds the download routes to an `/instance/backups` router. `superadmin` checks the caller and returns the user. */
-export function downloadRoutes(router: Hono<HonoEnv>, superadmin: (c: Context<HonoEnv>) => User): void {
+/** Adds the download routes to an `/instance/backups` router. `owner` checks the caller and returns the user. An API key
+ *  is refused (`browserUser`). */
+export function downloadRoutes(router: Hono<HonoEnv>, owner: (c: Context<HonoEnv>) => User): void {
+  // "Download everything" holds all the data: only an owner in a browser session, never an API key.
+  const superadmin = (c: Context<HonoEnv>): User => {
+    browserUser(c);
+    return owner(c);
+  };
   /** Prepare a full export of this customer's data (src/backups/export.ts). The file is NOT encrypted: `passphrase` is
    *  accepted, for the web client's form, and ignored (`result.encrypted` is false). */
   router.post("/instance/backups/downloads", async (c) => {
     const ctx = c.get("ctx");
     const me = superadmin(c);
     const b = await body(c, DownloadIn);
-    if ((await verifyPassword(ctx, me.id, b.password)) === false) {
-      throw new Invalid("That isn't your password", { details: { fields: { password: "That isn't your password" } } });
-    }
+    await confirmIdentity(ctx, me.id, b.password);
     const run = ctx.db.tx(() => {
       const list = runs(ctx);
       if (list.some((r) => r.kind === "download" && (r.status === "pending" || r.status === "running"))) throw new Conflict("A download is already being prepared");

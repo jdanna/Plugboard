@@ -3,7 +3,7 @@
  *  first paint. */
 import { COLORS } from "../lib/util";
 import { readLocal, writeLocalJSON } from "../lib/storage";
-import { bestInk, mix, rgba, triplet } from "./color";
+import { bestInk, mix, readable, rgba, triplet } from "./color";
 import { schemeFor, type Appearance, type Mode, type Scheme, type Token } from "./schemes";
 
 export type Vars = Record<Token, string>;
@@ -30,6 +30,12 @@ export function schemeVars(s: Scheme): Vars {
   };
   for (const c of COLORS) vars[`--c-${c}`] = triplet(s.labels[c]);
   Object.assign(vars, s.overrides);
+  // Text that carries information in a smaller size (`.hint`, placeholders): the scheme's muted color, made darker or
+  // lighter until it reads at 4.5:1 on every surface it stands on. `--subtle` is only for decoration and disabled text.
+  // A scheme whose own text color is too faint for that goes on toward black or white.
+  const grounds = [vars["--bg"], vars["--surface"], vars["--surface-2"], vars["--surface-raised"]];
+  vars["--hint"] = readable(vars["--muted"], vars["--text"], grounds)
+    ?? readable(vars["--text"], dark ? "#ffffff" : "#000000", grounds) ?? (dark ? "#ffffff" : "#000000");
   // Shadows read --shadow-rgb, so they follow an override of it.
   vars["--shadow-pop"] = dark
     ? `0 18px 60px rgba(${vars["--shadow-rgb"]}, 0.55), 0 0 0 1px var(--border-strong)`

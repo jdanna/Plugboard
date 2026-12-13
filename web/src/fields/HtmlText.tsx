@@ -5,7 +5,7 @@
 import { Dialog } from "radix-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import { textareaTabKeys } from "../lib/indent";
-import { cx } from "../lib/util";
+import { cx, isEnter } from "../lib/util";
 import { htmlDocument, LIGHT_FRAME, type FrameTheme } from "./htmlText";
 import { MdiIcon } from "./icons";
 
@@ -116,7 +116,7 @@ function Body({ title, subtitle, value, canEdit, onSave, onClose }: {
       onInteractOutside={(e) => e.preventDefault()}
       onKeyDown={(e) => {
         stop(e);
-        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); close(); }
+        if (isEnter(e) && (e.metaKey || e.ctrlKey)) { e.preventDefault(); close(); }
       }}
       onClick={stop} onPointerDown={stop} onMouseDown={stop} onDoubleClick={stop} onContextMenu={stop} onDragStart={stop}>
       <div className="long-text-head">

@@ -136,6 +136,9 @@ export class FieldType {
   static clickable = false;
   /** Stored values name accounts (`userIds`). */
   static namesUsers = false;
+  /** The value or the text shows a person's name (People, Created by, Modified by): a change of a name changes the kept
+   *  values of the column's board (services/computed.ts `invalidateNames`). */
+  static showsNames = false;
   static importable = true;
   static formInput = false;
   static inheritsNumberFormat = false;

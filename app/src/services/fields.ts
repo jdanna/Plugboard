@@ -17,6 +17,31 @@ import { nextPosition } from "./positions";
 
 const TYPE_CHANGE_BATCH = 1000;
 
+interface TypeChangePlan {
+  oldType: FieldType;
+  oldField: Field;
+  newField: Field;
+  nt: FieldType;
+  /** False when one of the two types does not convert: every value goes. */
+  convert: boolean;
+}
+
+/** The answer of the type change preview (`POST /fields/{id}/type-check`). */
+export interface TypeChangeLoss {
+  type: string;
+  /** Items (trashed ones included) that hold a value of the column now. */
+  values: number;
+  /** Of these, the values that the change would delete: the new type cannot hold them. */
+  lost: number;
+  /** Of the lost values, those on items in the trash. */
+  lost_in_trash: number;
+  /** Values that the change keeps only in part: options past the first, decimals, a time, people past the first, text
+   *  past a limit. Read back into the old type, the new value is not the old one. */
+  changed: number;
+}
+
+class Rollback extends Error {}
+
 /** The boards' columns in display order. */
 export function boardFields(ctx: Ctx, ...boardIds: string[]): Field[] {
   return ctx.db.all<Field>("field", "SELECT * FROM field WHERE board_id IN (SELECT value FROM json_each(?)) ORDER BY position, created_at", ids(boardIds));
@@ -149,7 +174,8 @@ export class FieldService {
     this.ctx.db.update("field", { ...changed, updated_at: f.updated_at }, "id = ?", id);
   }
 
-  private changeType(board: Board, f: Field, newType: string, config: Record<string, unknown>, siblings: Field[]): void {
+  /** The checks and the new config of a change of type, without a write. */
+  private planTypeChange(board: Board, f: Field, newType: string, config: Record<string, unknown>, siblings: Field[]): TypeChangePlan {
     const newCls = typeClass(newType);
     if (!newCls) throw new Invalid(`Unknown column type '${newType}'`);
     const oldType = fieldType(f);
@@ -165,13 +191,14 @@ export class FieldService {
       if (e instanceof FieldConfigError) throw new Invalid(e.message);
       throw e;
     }
-    // Only rows holding a value change (trashed ones too: they may come back), a batch at a time: read the old value
-    // through the old type, convert it with the new one (which may add select options to the new config).
-    const convert = oldType.convertible && newCls.convertible;
-    if (!convert) oldType.onValuesDropped(this.ctx);
     const newField: Field = { ...f, type: newType, config: newConfig };
-    const nt = fieldType(newField);
-    const storedTitle = f.is_primary && !nt.computed;
+    return { oldType, oldField, newField, nt: fieldType(newField), convert: oldType.convertible && newCls.convertible };
+  }
+
+  /** Each row of the board that holds a value of the column (trashed ones too: they may come back), a batch at a time,
+   *  with the value converted to the new type (null: it does not fit, or the types do not convert). The old value is
+   *  read through the old type and converted with the new one, which may add select options to the new config. */
+  private eachConverted(board: Board, f: Field, plan: TypeChangePlan, each: (r: Row, v: unknown, had: () => boolean, kept: () => boolean) => void): void {
     const rowIds = this.ctx.db.raw<{ id: string }>(
       `SELECT id FROM "row" WHERE board_id = ? AND json_type(data, '$."' || ? || '"') IS NOT NULL ORDER BY id`, board.id, f.id).map((r) => r.id);
     for (let i = 0; i < rowIds.length; i += TYPE_CHANGE_BATCH) {
@@ -180,17 +207,56 @@ export class FieldService {
       g.load(rows, [f.id]);
       const w: WriteContext = { ctx: this.ctx, graph: g, workspaceId: board.workspace_id, actorUserId: this.actor.user_id, sideEffects: [], actor: this.actor };
       for (const r of rows) {
-        const v = convert ? convertValue(g, w, r, oldField, nt) : null;
-        const data = { ...(r.data ?? {}) };
-        if (isBlank(v)) delete data[f.id];
-        else data[f.id] = v;
-        const patch: Record<string, unknown> = { data };
-        if (f.is_primary) patch.title = storedTitle && typeof v === "string" ? v : null;
-        this.ctx.db.update("row", patch, "id = ?", r.id);
+        const v = plan.convert ? convertValue(g, w, r, plan.oldField, plan.nt) : null;
+        each(r, v, () => hasOldValue(g, r, plan.oldField), () => keptWhole(g, w, r, plan, v));
       }
     }
+  }
+
+  private changeType(board: Board, f: Field, newType: string, config: Record<string, unknown>, siblings: Field[]): void {
+    const plan = this.planTypeChange(board, f, newType, config, siblings);
+    if (!plan.convert) plan.oldType.onValuesDropped(this.ctx);
+    const storedTitle = f.is_primary && !plan.nt.computed;
+    this.eachConverted(board, f, plan, (r, v) => {
+      const data = { ...(r.data ?? {}) };
+      if (isBlank(v)) delete data[f.id];
+      else data[f.id] = v;
+      const patch: Record<string, unknown> = { data };
+      if (f.is_primary) patch.title = storedTitle && typeof v === "string" ? v : null;
+      this.ctx.db.update("row", patch, "id = ?", r.id);
+    });
     f.type = newType;
-    f.config = newField.config;
+    f.config = plan.newField.config;
+  }
+
+  /** What a change of the column's type to `newType` (with `config`, as the PATCH would send them) would lose, without
+   *  a change: the values that the column holds now (trashed items included), and those that would become blank.
+   *  The checks are those of the change, so a change that would be refused throws here too. It runs in a transaction
+   *  that it always rolls back, so a type that writes while it converts changes nothing. */
+  typeChangeLoss(f: Field, newType: string, config: Record<string, unknown> | null | undefined): TypeChangeLoss {
+    const board = getBoard(this.ctx, f.board_id)!;
+    const out: TypeChangeLoss = { type: newType, values: 0, lost: 0, lost_in_trash: 0, changed: 0 };
+    if (newType === f.type) return out;
+    const run = () => {
+      const plan = this.planTypeChange(board, { ...f, config: { ...(f.config ?? {}) } }, newType, config ?? {}, boardFields(this.ctx, board.id));
+      this.eachConverted(board, f, plan, (r, v, had, kept) => {
+        if (!had()) return;
+        out.values++;
+        if (isBlank(v)) {
+          out.lost++;
+          if (r.deleted_at) out.lost_in_trash++;
+        } else if (!kept()) {
+          out.changed++;
+        }
+      });
+      throw new Rollback();
+    };
+    try {
+      this.ctx.db.tx(run);
+    } catch (e) {
+      if (!(e instanceof Rollback)) throw e;
+    }
+    return out;
   }
 
   delete(f: Field): void {
@@ -219,6 +285,57 @@ export class FieldService {
     });
     publishBoardEvent(this.ctx, board, FIELD_UPDATED, this.actor);
   }
+}
+
+/** True when the row holds a value of `oldField` that a person sees: an empty list or text is no value. */
+function hasOldValue(g: DataGraph, r: Row, oldField: Field): boolean {
+  try {
+    return !isBlank(g.formulaValue(r, oldField));
+  } catch {
+    return !isBlank((r.data ?? {})[oldField.id]);
+  }
+}
+
+/** True when the new value `v` holds all of the old one: read back into the old type, it gives the same value. Numbers
+ *  written as text compare as numbers when the text is the number's own form ("3.50" and 3.5 are the same; "02134" and
+ *  2134 are not). A value that the old type cannot read back counts
+ *  as kept: a different form is no loss. */
+function keptWhole(g: DataGraph, w: WriteContext, r: Row, plan: TypeChangePlan, v: unknown): boolean {
+  if (isBlank(v)) return true;
+  const old = plan.oldType;
+  try {
+    const before = g.formulaValue(r, plan.oldField);
+    const back = old.coerce(old.fromText(plan.nt.formulaValue(v, g)), w);
+    return sameContent(old.formulaValue(back, g), before);
+  } catch {
+    return true;
+  }
+}
+
+const NUMERIC = /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i;
+
+/** A number written as text, as the number it is, when the text is the number's own form: no leading "+", no zeros
+ *  after the last digit of a fraction. Else null: a leading zero ("02134", "007"), more digits than a double holds, or
+ *  an exponent are content that a number column drops. */
+function canonicalNumber(t: string): number | null {
+  if (!NUMERIC.test(t)) return null;
+  let c = t.startsWith("+") ? t.slice(1) : t;
+  if (c.includes(".") && !/e/i.test(c)) c = c.replace(/0+$/, "").replace(/\.$/, "");
+  const n = Number(c);
+  return Number.isFinite(n) && String(n) === c ? n : null;
+}
+
+function sameContent(a: unknown, b: unknown): boolean {
+  const norm = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(norm);
+    if (typeof x === "string") {
+      const t = x.trim();
+      return canonicalNumber(t) ?? t;
+    }
+    if (typeof x === "number" && !Number.isFinite(x)) return String(x);
+    return x ?? null;
+  };
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
 }
 
 /** The row's value for `oldField`, converted through text (or a list) into the new type; null when it doesn't fit. */

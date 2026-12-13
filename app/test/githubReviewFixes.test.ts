@@ -120,6 +120,85 @@ describe("B4: the sync interval of a connection with webhooks", () => {
   });
 });
 
+describe("PERF2-3: the linked ids of a record column", () => {
+  it("are read from the board only after a write", async () => {
+    const { c, B, col } = await linkedIssue();
+    const scans = () => spy.mock.calls.filter(([q]) => String(q).includes('SELECT DISTINCT json_extract(data, ?) AS v FROM "row"')).length;
+    const spy = vi.spyOn(db, "raw");
+    await sync.sync(ctx(), reload(c), github()); // the first sync may refresh the token during its awaits
+    spy.mockClear();
+    await sync.sync(ctx(), reload(c), github());
+    await sync.sync(ctx(), reload(c), github());
+    expect(scans()).toBe(0);
+    // A new link is seen at the next sync.
+    const other = world.gh.addIssue(world.web, { title: "Other" });
+    row(B, { [B.name_id]: "U", [col]: other.node_id }, { group_id: B.group_id });
+    await sync.sync(ctx(), reload(c), github());
+    expect(scans()).toBe(1);
+    expect(cached(c, other.node_id)).toBeDefined();
+    spy.mockRestore();
+  });
+});
+
+describe("PERF2-3: the rows that link a changed record", () => {
+  it("are not read from the board when no row links the record; a linked record's change still reaches its row", async () => {
+    const { gh } = world;
+    const c = await ready();
+    const B = board("Issues");
+    const col = recordColumn(B, c, "Issue", "Issue").id;
+    automation(B, "Add new", { type: "github.record_created", field_id: col, filters: { repositories: [world.web] } }, [{ type: "github.record_item", field_id: col }]);
+    await sync.sync(ctx(), reload(c), github());
+    await sync.sync(ctx(), reload(c), github()); // the token is kept now: no write during the awaits
+    const looks = () => spy.mock.calls.filter(([q]) => String(q).includes("AND json_extract(data, ?) IN (SELECT value FROM json_each(?))")).length;
+    const spy = vi.spyOn(db, "raw");
+    gh.addIssue(world.web, { title: "Fresh" });
+    polledLongAgo(c);
+    await sync.sync(ctx(), reload(c), github());
+    expect(namesOf(B)).toContain("acme/web#1 Fresh");
+    expect(looks()).toBe(0);
+    // The item now links the record: its next change reads the board, and the row hears it.
+    spy.mockClear();
+    const rec = cached(c, gh.issues.find((i) => i.title === "Fresh")!.node_id)!;
+    gh.edit(gh.issues.find((i) => i.title === "Fresh")!, { title: "Fresh 2" });
+    sync.addHints(ctx(), reload(c), { nodes: [rec.external_id], events: ["issues.edited"] });
+    await sync.sync(ctx(), reload(c), github());
+    expect(looks()).toBe(1);
+    expect(cached(c, rec.external_id)!.display).toBe("acme/web#1 Fresh 2");
+    spy.mockRestore();
+  });
+});
+
+describe("PERF2-9: the pull requests of the other repositories (pollNamed)", () => {
+  it("asks the repositories together and reads the pull requests of each, in the repositories' order", async () => {
+    const { gh } = world;
+    const c = await unhooked(await ready());
+    const B = board("Named");
+    automation(B, "Named", { type: "github.record_named", connection_id: c.id, when: "any" }, [{ type: "add_comment", body: "x" }]);
+    await sync.sync(ctx(), reload(c), github());
+    const onApi = gh.addIssue(world.api, { pull: true, title: "On api" });
+    const onWeb = gh.addIssue(world.web, { pull: true, title: "On web" });
+    polledLongAgo(c);
+    // Both requests are in flight before the first answer comes back.
+    let open = 0, most = 0;
+    const real = gh.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pulls = /\/pulls\?/.test(String(input instanceof Request ? input.url : input));
+      if (pulls) most = Math.max(most, ++open);
+      try {
+        if (pulls) await new Promise((r) => setTimeout(r, 5));
+        return await real(input, init);
+      } finally {
+        if (pulls) open--;
+      }
+    });
+    await sync.sync(ctx(), reload(c), github());
+    expect(most).toBe(2);
+    expect(cached(c, onApi.node_id)).toBeDefined();
+    expect(cached(c, onWeb.node_id)).toBeDefined();
+    expect(calls(/^GET \/repos\/acme\/(api|web)\/pulls\?/).map((l) => l.path.split("/")[3]).slice(-2).sort()).toEqual(["api", "web"]);
+  });
+});
+
 describe("B5: the rest of a full repository", () => {
   it("is read by the next sync of the round, not after the poll interval", async () => {
     const { gh } = world;
@@ -189,6 +268,33 @@ describe("B5: webhooks of repositories that nobody watches", () => {
     await sync.sync(ctx(), reload(c), github());
     expect(github().hintsWanted(ctx(), reload(c), hintsOf(await gh.statusHook(world.web, "b".repeat(40), org.id, "whsec")))).toBe(true);
     expect(github().hintsWanted(ctx(), reload(c), hintsOf(await gh.statusHook(world.web, "c".repeat(40), org.id, "whsec")))).toBe(false);
+  });
+
+  it("PERF2-4: a burst of status webhooks reads the cached heads once, and a new head counts after a write", async () => {
+    const { gh, org } = world;
+    const c = await ready();
+    const B = board("Pulls");
+    const col = recordColumn(B, c, "PullRequest", "Pull").id;
+    const pull = gh.addIssue(world.web, { pull: true, title: "PR", head_sha: "b".repeat(40) });
+    row(B, { [B.name_id]: "P", [col]: pull.node_id }, { group_id: B.group_id });
+    await sync.sync(ctx(), reload(c), github());
+    const conn = reload(c);
+    const hooks = await Promise.all(["c", "d", "e"].map(async (x) => hintsOf(await gh.statusHook(world.web, x.repeat(40), org.id, "whsec"))));
+    const spy = vi.spyOn(db, "raw");
+    for (const h of hooks) expect(github().hintsWanted(ctx(), conn, h)).toBe(false);
+    expect(spy.mock.calls.filter(([q]) => String(q).includes("head_sha")).length).toBe(1);
+    spy.mockRestore();
+    const next = gh.addIssue(world.web, { pull: true, title: "PR 2", head_sha: "d".repeat(40) });
+    sync.observed(ctx(), reload(c), "PullRequest", await github().fetch(await apiOf(c), "PullRequest", [next.node_id]));
+    expect(github().hintsWanted(ctx(), conn, hooks[1])).toBe(true);
+  });
+
+  it("PERF2-4: an issue named by number is wanted only when it is cached", async () => {
+    const { issue, c } = await linkedIssue();
+    const n = Number(cached(c, issue.node_id)!.fields.number);
+    expect(coreHintsWanted(ctx(), reload(c), { nodes: [], events: ["issues.deleted"], refs: [`acme/web#${n}`] })).toBe(true);
+    expect(coreHintsWanted(ctx(), reload(c), { nodes: [], events: ["issues.deleted"], refs: [`ACME/Web#${n}`] })).toBe(true);
+    expect(coreHintsWanted(ctx(), reload(c), { nodes: [], events: ["issues.deleted"], refs: [`acme/web#${n + 50}`] })).toBe(false);
   });
 
   it("a repository that the connection does not know yet is read when anything adds items", async () => {
@@ -310,6 +416,30 @@ describe("B10: a repository taken out of the installation's selection", () => {
     await sync.sync(ctx(), reload(c), github());
     expect(cached(c, issue.node_id)!.deleted).toBeFalsy();
     expect(calls(/POST \/graphql Nodes/).length).toBeGreaterThan(0);
+  });
+
+  it("a NOT_FOUND answer for its records is not a deletion either: the repository list is read again first (INTG-2)", async () => {
+    const { gh, org } = world;
+    gh.hideUnreachable = true;
+    const { c, issue } = await linkedIssue();
+    org.repos = org.repos.filter((n) => n !== world.web);
+    sync.addHints(ctx(), reload(c), { nodes: [issue.node_id], events: ["issues.edited"] });
+    const before = calls(/GET \/installation\/repositories/).length;
+    await sync.sync(ctx(), reload(c), github());
+    expect(cached(c, issue.node_id)!.deleted).toBeFalsy();
+    expect(calls(/GET \/installation\/repositories/).length).toBeGreaterThan(before);
+    // "Refresh from GitHub" (`fetch`) gives no record for it.
+    expect(await github().fetch(await apiOf(reload(c)), "Issue", [issue.node_id])).toEqual([]);
+  });
+
+  it("a NOT_FOUND node of a repository that the installation still reaches is a deletion", async () => {
+    const { gh } = world;
+    gh.hideUnreachable = true;
+    const { c, issue } = await linkedIssue();
+    gh.issues.splice(gh.issues.indexOf(issue), 1);
+    sync.addHints(ctx(), reload(c), { nodes: [issue.node_id], events: ["issues.deleted"] });
+    await sync.sync(ctx(), reload(c), github());
+    expect(cached(c, issue.node_id)!.deleted).toBeTruthy();
   });
 
   it("only NOT_FOUND is a deletion", () => {

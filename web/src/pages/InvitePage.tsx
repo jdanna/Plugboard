@@ -1,6 +1,8 @@
-/** Opened from an invite email: pick a name and password to activate the account, then sign in. */
+/** Opened from an invite email: pick a name and password to activate the account, then sign in. The email's link holds
+ *  the token after `#` (`/invite#<token>`), so no request address and no access log holds it; the page sends it in
+ *  request bodies. A link of an older email has it in the path (`/invite/<token>`). */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { BrandMark } from "../components/ui/BrandMark";
 import { Field, Spinner } from "../components/ui/primitives";
@@ -12,10 +14,13 @@ import { needsSecondStep } from "../lib/twoStep";
 interface InviteInfo { email: string; workspace: string; invited_by: string | null; account_exists: boolean }
 
 export function InvitePage() {
-  const { token = "" } = useParams();
+  const params = useParams();
+  const [token] = useState(() => params.token ?? decodeURIComponent(location.hash.slice(1)));
+  // The token leaves the address bar, as on the reset page.
+  useEffect(() => { if (location.hash || params.token) history.replaceState(history.state, "", "/invite"); }, [params.token]);
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const info = useQuery({ queryKey: ["invite", token], queryFn: () => api.get<InviteInfo>(`/invites/accept/${token}`), retry: false });
+  const info = useQuery({ queryKey: ["invite", token], queryFn: () => api.post<InviteInfo>("/invites/accept/check", { token }), retry: false });
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -27,14 +32,24 @@ export function InvitePage() {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post<{ existing_account: boolean; workspace_id: string }>(`/invites/accept/${token}`, { name, password });
+      const r = await api.post<{ existing_account: boolean; workspace_id: string }>("/invites/accept", { token, name, password });
       storeWorkspaceId(r.workspace_id);
       if (r.existing_account) {
         navigate(`/signin?next=${encodeURIComponent("/")}`, { replace: true });
         return;
       }
-      const res = await authClient.signIn.email({ email: info.data.email, password });
-      if (res.error) throw new Error(res.error.message ?? "Couldn't sign in");
+      // The account exists now and the invite is used: a failed sign-in goes to the sign-in page, never back to this
+      // form, whose second submit would post the used invite.
+      let res: Awaited<ReturnType<typeof authClient.signIn.email>> | null = null;
+      try {
+        res = await authClient.signIn.email({ email: info.data.email, password });
+      } catch {
+        res = null;
+      }
+      if (!res || res.error) {
+        navigate(`/signin?next=${encodeURIComponent("/")}`, { replace: true });
+        return;
+      }
       qc.clear();
       // Two-step verification is on for this account: the sign-in page asks for the code.
       navigate(needsSecondStep(res.data) ? "/signin?step=code" : "/", { replace: true });

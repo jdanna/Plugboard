@@ -28,6 +28,8 @@ import { colorStyle, cx } from "../lib/util";
 import { resolveView, VIEW_TYPES, viewColumns, viewType } from "../views/registry";
 import { NewItemDialog } from "../widgets/draft";
 import { useHiddenItemNotice } from "../board/HiddenItemNotice";
+import { LoadError } from "../components/LoadError";
+import { takeServerView } from "../board/viewConfig";
 
 export function BoardPage() {
   const { boardId } = useParams();
@@ -99,16 +101,30 @@ export function BoardPage() {
   const full = !!limit && total >= limit;
   const nearlyFull = !!limit && !search && !filters.length && total >= limit * 0.9;
 
-  const saveView = useDebouncedSave((viewId: string, c: ViewConfig) =>
-    run(() => api.patch(`/views/${viewId}`, { config: c }), { failed: "Couldn't save view", invalidate: [["board", boardId]] }), 400);
+  // Saves of the view on their way: until they end, the server's copy is older than this tab's.
+  const sendingView = useRef(0);
+  const saveView = useDebouncedSave(async (viewId: string, c: ViewConfig) => {
+    sendingView.current++;
+    try {
+      await run(() => api.patch(`/views/${viewId}`, { config: c }), { failed: "Couldn't save view", invalidate: [["board", boardId]] });
+    } finally {
+      sendingView.current--;
+    }
+  }, 400);
   // Leaving a board saves its pending change (to that board's view) right away.
   useEffect(() => saveView.flush, [boardId]); // eslint-disable-line react-hooks/exhaustive-deps
   // The view whose save waits. The debounce keeps one call, so a change to another view first sends the waiting one.
   const savingView = useRef<string | null>(null);
+  // Read-only roles, and members granted only some views, tweak the view locally without saving it.
+  const savesView = !!view && canEditRole(ws?.role) && !board.data?.views_locked;
+  // The server's copy of the view changed (another person's save, or this tab's own): show it (viewConfig.ts).
+  const serverConfig = JSON.stringify(view?.config ?? {});
+  useEffect(() => {
+    if (takeServerView({ local: !!localConfig, saves: savesView, waiting: saveView.waiting(), sending: sendingView.current > 0 })) setLocalConfig(null);
+  }, [serverConfig]); // eslint-disable-line react-hooks/exhaustive-deps
   const setConfig = (c: ViewConfig) => {
     setLocalConfig(c);
-    // Read-only roles, and members granted only some views, tweak the view locally without saving it.
-    if (view && canEditRole(ws?.role) && !board.data?.views_locked) {
+    if (view && savesView) {
       if (savingView.current !== view.id) saveView.flush();
       savingView.current = view.id;
       saveView(view.id, c);
@@ -147,7 +163,7 @@ export function BoardPage() {
       <div className="board-body"><Skeleton rows={10} /></div>
     </div>
   );
-  if (board.error || !board.data || !ctx) return <div className="page"><div className="page-inner"><div className="empty">Board not found.</div></div></div>;
+  if (board.error || !board.data || !ctx) return <LoadError page what="board" error={board.error} retry={() => void board.refetch()} />;
   const b = board.data;
   const setTab = (t: string) => setParams((p) => { p.set("tab", t); return p; });
 
@@ -293,7 +309,9 @@ export function BoardPage() {
             ]}>
             <div className={cx("board-body", `view-${type.key}`)}>
               {partial ? type.render({ board: { ...b, groups: partial.groups }, rows: partial.rows, config, setConfig, viewId: view?.id })
-                : rows.isLoading ? <Skeleton rows={10} /> : type.render({ board: b, rows: rows.data?.rows ?? [], config, setConfig, viewId: view?.id, search })}
+                : rows.isLoading ? <Skeleton rows={10} />
+                : rows.error && !rows.data ? <LoadError what="items" error={rows.error} retry={rows.refetch} />
+                : type.render({ board: b, rows: rows.data?.rows ?? [], config, setConfig, viewId: view?.id, search })}
             </div>
             </WithContextMenu>
             {creating && (

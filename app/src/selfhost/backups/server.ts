@@ -5,6 +5,7 @@
  *  What stays as it is here: the backup destinations, settings and runs (`_meta` keys `backup_…`) and the server's own
  *  record. Everyone is signed out. Waiting jobs of the snapshot are dropped: they belong to its moment.
  *  After the load, a file that the bucket lacks comes back from the snapshot, when the snapshot holds files. */
+import { forgetKept } from "../../kept";
 import { forgetAllCopies } from "../../boardCache/index";
 import type { ArchiveReader } from "../../backups/archive";
 import { DUMP_INFO, type TableDump, chunkPath, loadTables } from "../../backups/tables";
@@ -15,7 +16,7 @@ import { nowIso } from "../../db/sql";
 import { MIGRATIONS } from "../../db/schema";
 import { registerJob } from "../../jobs";
 import { r2Key } from "../../storage";
-import { seal, unseal } from "../../integrations/crypto";
+import { seal, sealWith, unseal } from "../../integrations/crypto";
 import * as audit from "../../services/audit";
 import { destination, destinationSources, destinations, patchDestination } from "./destinations";
 import { takeSnapshot } from "./runner";
@@ -55,15 +56,51 @@ export async function readDump(archive: ArchiveReader): Promise<{ info: TableDum
   return { info, rows };
 }
 
-/** Replace the database. Synchronous: one transaction. */
-export function applyDump(ctx: Ctx, dump: { info: TableDump; rows: Map<string, Record<string, unknown>[]> }): number {
-  return ctx.db.tx(() => {
+/** Replace the database. Synchronous: one transaction. `sealed`: the destinations' secrets, sealed already with the
+ *  dump's secret (`resealFor`); they are written in the same transaction, so a stop after it cannot leave a destination
+ *  that the restored secret does not open. */
+export function applyDump(ctx: Ctx, dump: { info: TableDump; rows: Map<string, Record<string, unknown>[]> }, sealed: [string, string][] = []): number {
+  const loaded = ctx.db.tx(() => {
     const loaded = loadTables(ctx.db, dump.info, dump.rows, keepMeta);
     ctx.db.run("DELETE FROM session");
     ctx.db.run("DELETE FROM job");
     forgetAllCopies(ctx.db);
+    for (const [id, secrets] of sealed) patchDestination(ctx, id, { secrets });
     return loaded;
   });
+  // The answers kept in memory (a public page's version and search text) belong to the data before.
+  forgetKept(ctx.db);
+  return loaded;
+}
+
+/** The destinations' secrets, opened with the secret of now and sealed with the one the dump brings (`_meta.secret`).
+ *  A dump without a secret gets a new one here, so the restored database and the sealed secrets agree. A server that
+ *  seals with SECRETS_KEY alone (no secret of its own) seals as it does now. A destination that cannot be opened now
+ *  stays as it is. Await it before `applyDump`. */
+export async function resealFor(ctx: Ctx, dump: { info: TableDump }): Promise<[string, string][]> {
+  let secret: string | null = null;
+  if (ctx.owner.secret()) {
+    try {
+      secret = JSON.parse(String(dump.info.meta.secret ?? "null")) as string | null;
+    } catch {
+      secret = null;
+    }
+    if (typeof secret !== "string" || !secret) {
+      secret = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      dump.info.meta.secret = JSON.stringify(secret);
+    }
+  }
+  const out: [string, string][] = [];
+  for (const d of destinations(ctx)) {
+    let open: Record<string, unknown>;
+    try {
+      open = await unseal(ctx, d.secrets);
+    } catch {
+      continue;
+    }
+    out.push([d.id, secret ? await sealWith(secret, open) : await seal(ctx, open)]);
+  }
+  return out;
 }
 
 /** Put back the files that the database names and the bucket lacks. */
@@ -109,21 +146,13 @@ registerJob(RESTORE_SERVER_JOB, async (ctx, payload) => {
       before = taken.result;
     }
     patchRun(ctx, id, { progress: "Restoring the database" });
-    // The destinations stay, but the dump brings its own secret (`_meta.secret`). Open their secrets with the secret of
-    // now and seal them again with the restored one. Else a destination added on a new server cannot be opened.
-    const opened: [string, Record<string, any>][] = [];
-    for (const d of destinations(ctx)) {
-      try {
-        opened.push([d.id, await unseal(ctx, d.secrets)]);
-      } catch {
-        // A destination that cannot be opened now stays as it is.
-      }
-    }
-    const rows = applyDump(ctx, dump);
+    // The destinations stay, but the dump brings its own secret (`_meta.secret`). Their secrets are sealed with it
+    // first, and written with the dump. Else a destination added on a new server cannot be opened.
+    const sealed = await resealFor(ctx, dump);
+    const rows = applyDump(ctx, dump, sealed);
     ctx.owner.resetAuth();
     // Written after the dump is in: the restored database holds the audit log of the snapshot.
     audit.record(ctx, audit.SYSTEM_ACTOR, "data.server_restored", { kind: "installation", label: archive.manifest.created_at }, { snapshot_time: archive.manifest.created_at });
-    for (const [destId, secrets] of opened) patchDestination(ctx, destId, { secrets: await seal(ctx, secrets) });
     // The run list is kept, so this run is still there. Every session is gone: each page asks its user to sign in at its next request.
     patchRun(ctx, id, { progress: "Putting files back" });
     const files = await restoreFiles(ctx, archive, say);

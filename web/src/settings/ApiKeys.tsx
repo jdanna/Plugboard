@@ -6,7 +6,7 @@ import { Modal, Select, Spinner, Switch } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
 import { api } from "../lib/api";
 import { useApiAction, useMe } from "../lib/hooks";
-import { copy, timeAgo } from "../lib/util";
+import { API_REFERENCE, copy, timeAgo } from "../lib/util";
 import { SettingsCard, SettingsSection } from "./Section";
 
 interface Key {
@@ -35,7 +35,7 @@ export function ApiKeysSection() {
   return (
     <SettingsSection title="API keys" description={<>
       Use with <span className="mono">Authorization: Bearer tsk_…</span> (n8n: HTTP Request node → Header Auth). Keys act as you.
-      Full reference at <a href="/api/docs" target="_blank" rel="noreferrer">/api/docs</a>.
+      The full reference is the OpenAPI description at <a href={API_REFERENCE} target="_blank" rel="noreferrer">{API_REFERENCE}</a>.
     </>}>
       <SettingsCard title="New key"
         description="A workspace key can't reach other workspaces or your account (profile, keys, server settings). A read-only key can only read.">
@@ -72,9 +72,9 @@ export function ApiKeysSection() {
           </div>
         ))}
       </SettingsCard>
-      <Modal open={!!token} onOpenChange={(o) => !o && setToken(null)} title="Your new API key" description="Copy it now — it won't be shown again."
+      <Modal open={!!token} onOpenChange={(o) => !o && setToken(null)} keepOpen title="Your new API key" description="Copy it now — it won't be shown again."
         footer={<button className="btn primary" onClick={() => setToken(null)}>Done</button>}>
-        <div className="row"><code className="code-block grow">{token}</code><button className="btn icon" onClick={() => token && copy(token).then(() => toast.info("Copied"))} aria-label="Copy"><CopyIcon /></button></div>
+        <div className="row"><code className="code-block grow">{token}</code><button className="btn icon" onClick={() => token && copy(token).then(() => toast.info("Copied"), (e) => toast.error("The key was not copied", e))} aria-label="Copy"><CopyIcon /></button></div>
       </Modal>
     </SettingsSection>
   );

@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { PopoverBox } from "../components/ui/HoverScroll";
 import { caretOffset } from "../lib/caret";
 import { mentionQuery } from "../lib/mentions";
+import { isEnter } from "../lib/util";
 
 export interface TextChoice { key: string; icon: ReactNode; title: string; hint: string }
 
@@ -45,7 +46,7 @@ export function PickTextarea<T extends TextChoice>({ value, onChange, choices, o
         setActive((i + (e.key === "ArrowDown" ? 1 : choices.length - 1)) % choices.length);
         return;
       }
-      if ((e.key === "Enter" && !e.metaKey && !e.ctrlKey) || (e.key === "Tab" && !e.shiftKey)) {
+      if ((isEnter(e) && !e.metaKey && !e.ctrlKey) || (e.key === "Tab" && !e.shiftKey)) {
         e.preventDefault();
         e.stopPropagation();  // a popover around wraps the focus on Tab, prevented or not
         pick(choices[i]);

@@ -19,9 +19,25 @@ export function writeLocal(key: string, value: string) {
   }
 }
 
-/** The workspace this browser showed last: AppShell opens it again, and the boot prefetch asks for its lists. */
+/** The workspace this browser showed last: AppShell opens it again, and the boot prefetch asks for its lists. Every tab
+ *  writes it, so it can name the workspace of another tab: use `shownWorkspaceId` for what this tab shows. */
 export const storedWorkspaceId = () => readLocal("plugboard:workspace");
 export const storeWorkspaceId = (id: string) => writeLocal("plugboard:workspace", id);
+
+/** The workspace that this tab shows, as AppShell set it. Before that (at boot), the stored one. */
+let shown: string | null = null;
+const shownListeners = new Set<() => void>();
+export const shownWorkspaceId = () => shown ?? storedWorkspaceId();
+export function setShownWorkspace(id: string | null) {
+  if (id === shown) return;
+  shown = id;
+  for (const fn of shownListeners) fn();
+}
+/** Calls `fn` when this tab shows another workspace. Returns the unsubscribe. */
+export function onShownWorkspace(fn: () => void) {
+  shownListeners.add(fn);
+  return () => { shownListeners.delete(fn); };
+}
 
 export function readLocalJSON<T>(key: string, fallback: T): T {
   try {

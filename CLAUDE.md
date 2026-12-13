@@ -34,7 +34,7 @@ Do not describe how to use a security bug in a public commit message: say what t
 | `selfhost/router.ts` | Every host is the one tenant `selfhost`; `/__setup/owner` makes the first account |
 | `selfhost/index.ts`, `selfhost/backups/`, `selfhost/routes/backups.ts` | The edition hooks; snapshots to the owner's storage, and the restore of the whole server |
 | `backups/` | The export archive (`export.ts`), reading one entry (`archive.ts`, `sources.ts`), the board restore (`restore.ts`), every table as rows (`tables.ts`), runs (`runs.ts`) |
-| `worker.ts` | Static files with security headers, and the proxy to the `TenantDO` |
+| `worker.ts` | Static files with security headers (also `GET /api/openapi.json`, the API description from the web build), and the proxy to the `TenantDO` |
 | `tenant.ts` | `TenantDO`: schema, auth, alarm, live feed, `init`, `devSeed` |
 | `edition.ts` | Hooks for other editions. Empty here |
 | `ctx.ts` | `Ctx`: `db`, `env`, `tenant`, `live`, `memo`, `waitUntil`. Every service takes it first |
@@ -71,6 +71,18 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
   dev stack (target `node`) run `wrangler dev`. The two differ in some behaviour (request bodies, bindings). Check a
   change that depends on the runtime in the Docker stack too (`docker compose up -d --build` in a copy of the
   repository with its own `.env`).
+- Webhooks and the step "Send a webhook" go through the workerd network service `public-net` (binding `PUBLIC_NET`,
+  `allow = ["public"]`, in `docker/workerd/config.capnp.in`): workerd refuses a private address after the name lookup.
+  The guard (`checkUrl` with `outbound(ctx)`, `services/webhooks.ts`) also refuses the compose services (`COMPOSE_HOSTS`),
+  names without a dot and private address literals. The owner setting `webhooks_private` ("Allow webhooks to private
+  addresses", Settings → Retention) sends them through the default service `internet` and allows private addresses.
+  The guard then still refuses, by name, the compose services (`app`, `mailer`, `garage`, `web`, `caddy`,
+  `migrate-files`), the names of `BLOCKED_HOSTS` and `BLOCKED_SUFFIXES` (`localhost`, `.local` and others), and loopback
+  and link-local addresses. Any other private name or address is allowed, and its answer counts as private (`public:
+  false`), so its body is hidden as for a private literal (`HIDDEN`). The mailer, the file store and SSH keep the service
+  `internet`.
+  `wrangler dev` has no `PUBLIC_NET`: there only the guard applies. Check a change here in the Docker stack (see
+  "Runtimes" above).
 - `docker/entrypoint.sh` passes a fixed list of variables (`names`) to the Worker. Add a new variable in three places:
   `names`, `docker-compose.yml` (`x-app-env`), and a `fromEnvironment` binding in `docker/workerd/config.capnp.in`.
 - Files: workerd has no R2. With `FILES_S3_ENDPOINT` set, `S3Bucket` takes the place of `env.FILES`. Keys stay
@@ -95,15 +107,28 @@ The seeded accounts: `dev@`, `alex@`, `sam@`, `priya@plugboard.local`, password 
 - Backups: destinations (`s3.ts`, `sftp.ts`; `encrypt.ts` seals the objects when the owner gives a passphrase) are a list in
   `_meta.backup_destinations` (secrets sealed with the server's own secret, `_meta.secret`). `runner.ts` writes a
   full export with every table, copies it to each destination that is on, and removes what `settings.ts` `keep` no
-  longer keeps. The pass `selfhost_backup` gives `due`. `server.ts` restores the whole server: `readDump` awaits,
+  longer keeps. It also deletes what an earlier snapshot or a stopped download left in the local bucket. The pass `selfhost_backup` gives `due`. `server.ts` restores the whole server: `readDump` awaits,
   `applyDump` replaces the database in one transaction. A new `_meta` key that belongs to the server and not to its data
-  must go into `keepMeta` there.
+  must go into `keepMeta` there. `resealFor` seals the destinations' secrets with the dump's `_meta.secret` before
+  `applyDump`, which writes them in its transaction.
+- `encrypt.ts` writes the format `PBENC2` (each chunk bound to the object's key and marked when it is the last; the
+  object's name in the HKDF info of its key; the destination's salt in each header) and still reads `PBENC1`. Keep both readable.
 - `workspace.ts` restores one workspace from the snapshot's tables. A row belongs to a workspace when a chain of
-  `ON DELETE CASCADE` references leads to it: give a new table that hangs off a workspace such a reference.
+  `ON DELETE CASCADE` references leads to it: give a new table that hangs off a workspace such a reference. A copy
+  names nothing that it leaves out (`leaveOutOfCopy`): no connection, no file kept in a connected service.
 - A Durable Object refuses `PRAGMA foreign_key_check` and any statement that names a runtime table (`_cf_…`). The Node
   tests do not show this: try such SQL under `wrangler dev` or in the Docker stack.
 - A new table that holds a board's content must go into `boardExport` (`backups/export.ts`), into `backups/restore.ts` and into
   `services/workspaceImport/` (Import → Another workspace).
+- An export runs in steps (`ExportWriter`). A job writes a long one in slices (`exportSlice`: the upload, its parts and
+  the place are kept in the files bucket beside the archive; `Defer` between two slices). The part size follows the
+  archive's size (`partSizeFor`), so an upload stays below 10,000 parts. A board that cannot be read is named in the
+  manifest (`failed_boards`), and the export goes on. A download's run and a snapshot's run name such boards. The
+  saved state names the bytes after the last part (a new key at each save) with their length and SHA-256: a mismatch
+  starts the export again.
+- `Db` sets the `_meta` key `data_changed` at each write to a data table and when a migration applies (`QUIET_TABLES` in `db/sql.ts` lists the
+  tables that do not count; `QUIET_COLUMNS` the columns whose updates do not count, such as the file sweep's `needs_check`). A new table that holds no data of the customer (a counter, a cache, a log) goes into that
+  list. An unknown table counts as data.
 
 ## Rules for code in `app/`
 
@@ -131,10 +156,20 @@ A feature never reads, writes or combines data of two workspaces.
 - Row queries (`rowQuery`) work in SQL when SQL can read every value they ask about, else in a `DataGraph` in
   JavaScript. Both paths must give the same rows in the same order (`app/test/rowQueries.test.ts`, `rowQueryFilters.*.test.ts`).
 - Rows keep computed values and search text (`services/computed.ts`). A new value that can change without a row, link
-  or column write (the clock, names outside the row) must make its type `volatile`.
+  or column write (the clock, names outside the row) must make its type `volatile`. A type that shows a person's name
+  sets `showsNames` (`invalidateNames`).
+- `RowService.update` notes the columns that it wrote (`noteWritten`): linked rows are recomputed only when the write
+  changed what they can show. A level of more than 5,000 linked rows waits in `row_dirty` for the `kept_values` pass.
+- The file bytes are the `_meta` counter `usage:storage` (triggers on `stored_file`). The file sweep checks a big
+  workspace in slices (job `file_sweep`); a write that names a file clears its check (`markHeld`).
 - A column that reads through more than 4 boards in a row (`MAX_CHAIN` in `fields/base.ts`, `FieldType.hops`) is
   volatile: a graph loads and a write marks only 4 boards far. A new type that reads another board must give `hops`.
 - A new table name must not start with `_`. A new foreign key to the same table or to a later table must be nullable.
+- A change of a column's type that deletes values asks first: `POST /fields/{id}/type-check` (a read, in `READ_POSTS`;
+  `FieldService.typeChangeLoss`) counts the values that the change would delete (`lost`) and those it keeps only in
+  part (`changed`: the new value, read back into the old type, is not the old one), with the checks of the change, in
+  a transaction that it rolls back. The web app (`board/typeChange.ts`) shows the counts in a danger dialog; with
+  neither it asks nothing.
 
 ### Schema changes
 
@@ -161,8 +196,14 @@ A feature never reads, writes or combines data of two workspaces.
 - Queue a job with `enqueue(ctx, kind, payload)` (`services/events.ts`). Register its handler with `registerJob`.
 - A job that is done leaves no row: `execute` deletes it (a kept row costs billed row writes). A failed job stays.
   Do not read a job's row after its run to learn the result.
+- Notification emails stop at 30 an hour for one person and 1,000 an hour for the object (`takeMail` in
+  `services/notifications.ts`, `_meta` `notify_mail`). The next email that goes out names the held-back count. When none
+  comes, the job `notify_digest` at the start of the next hour sends one email with the count (`sendDigests`).
 - Register periodic work with `registerPass` in the module that owns it, and import that module in `tenant.ts`.
 - Do not poll. A pass that runs more often than hourly must give `due`.
+- A board holds at most 100 automations and 10 scheduled automations that are on (`boardAutomationLimits`; a
+  self-hosted server has no record, so these defaults apply). A name has at most 200 characters, a text in a step at
+  most 20,000. A saved automation over a limit keeps working: only a save that adds is refused.
 - An automation run is not one transaction. Each step is its own `ctx.db.tx`. A step that uses the network sets
   `static network = true`.
 - Another request can change a row while a network step awaits. `RowService.update` writes from the row as stored
@@ -192,8 +233,9 @@ A feature never reads, writes or combines data of two workspaces.
 - The web app sends the shown workspace in the header `X-Plugboard-Workspace`. It is a hint for a server that keeps
   each workspace's data apart. It gives no access, and this server ignores it. `/me` can name workspaces with a live
   socket of their own in `feeds`; this server names none.
-- Uploads are read into memory. The 100 MB limit is also a memory limit of the Durable Object.
-  One large body is in memory at a time (`LargeBodyGate`): a route that reads one takes the turn after it checked who
+- The web app sends a file as the body of `PUT /api/v1/files/raw` (`storeStream`): it streams to the file store and is
+  not held in memory. The form routes still read the upload into memory (up to 100 MB, also a memory limit of the
+  Durable Object). One large body is in memory at a time (`LargeBodyGate`): a route that reads one takes the turn after it checked who
   asks (`largeBodyTurn` in `api/deps.ts`). A JSON body may take
   30 seconds; after that its average rate must stay at 16 KB a second or more (`BODY_PACE` in `limitedText`, else 408).
 - Do not put secrets in the repository. `.env` is git-ignored.
@@ -221,14 +263,16 @@ GitHub"), `manifest.ts` and `jwt.ts`, `markdown.ts`, `isWrite.ts`, `applied.ts`.
 - Without webhooks, the poll does the work: every 5 minutes, or `settings.poll_minutes`; with webhooks, at least every
   30 minutes. It reads only watched repositories (linked records, "add new" automations), at most 20 per sync.
 - Records are keyed by the GraphQL `id` (an opaque string; requests send `X-Github-Next-Global-ID: 1`). Only a
-  `NOT_FOUND` node whose id is in the cache is a deletion; a `FORBIDDEN` node is `UNREACHABLE`.
+  `NOT_FOUND` node whose id is in the cache and whose repository the installation still reaches (the list is read
+  again first) is a deletion; a `FORBIDDEN` node is `UNREACHABLE`.
 - Item keys (`<prefix>-<row number>`, `settings.item_prefix`; `RESERVED_PREFIXES` refused): a pull request of the
   repository's people names items, and the sync sends `record.named` to boards with a `github.record_named` automation.
   The sync never adds subitems: the step `github.named_subitem` does. Branch names follow
   `shared-cases/github-branch-names.json`.
 - People: table `integration_identity` (migration 12), linked through "Link GitHub" (PKCE, the session tag, no token
   kept). Steps match people by GitHub account id only. Audit events `identity.linked`, `identity.unlinked`.
-- Safety: board values in GitHub Markdown pass `escapeValue` (`markdown.ts`). No step merges, pushes, publishes a
+- Safety: board values in GitHub Markdown pass `escapeValue` (`markdown.ts`), also in the generic steps
+  (`Provider.valueEscape`: not a milestone's title or a release's name, which GitHub shows as plain text). No step merges, pushes, publishes a
   release or deletes. A read-only connection refuses writes (`isWrite`: a GraphQL query is a read).
 - `GITHUB_API_BASE` and `GITHUB_WEB_BASE` replace GitHub's addresses only with `MODE=dev` (pass them with `--var`).
 - Tests use an in-memory GitHub (`app/test/fakeGithub.ts`, `fakeGithubStage3.ts`). The repository has no `graphql`
@@ -243,6 +287,8 @@ GitHub"), `manifest.ts` and `jwt.ts`, `markdown.ts`, `isWrite.ts`, `applied.ts`.
   cache is `pending` and is read with `/records/pick`),
   `connectionDetails`, `connectionFields`, `connectionSettings`, `matchesFor`, `notApplied`, `mentions`, `resolveKey`,
   `mentionLabel`, `mentionNote`, `usableByHelp`.
+- An import's day filter `since` comes with `since_at`, the reader's local midnight (`sinceAt` in `integrations/base.ts`).
+  Providers that read times (Paddle, GitHub) start there; QuickBooks and Scope compare calendar days.
 - The cursor's hints (`CursorHints`): the provider returns in its new cursor only the hints it did not read.
 - `today(conn, now)`: the date that record statuses read (an invoice falls overdue). Default: the UTC date. QuickBooks
   reads the connection setting `timezone` (an IANA name; empty: UTC), because a due date is a day where the company is.
@@ -275,8 +321,29 @@ GitHub"), `manifest.ts` and `jwt.ts`, `markdown.ts`, `isWrite.ts`, `applied.ts`.
 - It covers accounts, members, workspaces, pages, public links, automations, webhooks, API keys, connections, exports,
   imports, restores and instance settings. Item edits stay in `row_activity`. A new action that changes access or
   settings must call `record`.
+- `row_activity` keeps a text that equals its value only once: read an entry through `withTexts`
+  (`services/activity.ts`). A value over 20,000 characters is cut (`meta.truncated`). Long-text history leaves after
+  90 days (`pruneLongTexts`).
 - Owners read it in Settings (`GET /instance/audit`, `/instance/audit.csv`). The retention kind `audit_events`
   (365 days) trims the table.
+
+### Sessions, tokens and the hand-over
+
+- API keys get 403 `code: "session_required"` (`browserUser` in `api/deps.ts`) on the routes that change a password,
+  two-step verification, the owner role, a deactivation or an account's deletion, and on "Download everything".
+- The second check before a restore and before "Download everything" is the person's password (`confirmIdentity` in
+  `services/authAdmin.ts`, 10 wrong passwords an hour). An account without a password gets 409 `password_required`.
+- A path that ends a person's sessions outside the auth routes calls `closeLive` (`services/sockets.ts`). A removal from
+  a workspace and a change of a role or of grants call `closeLocal`. `edition.sessionsEnded` is empty here.
+- A reset request by address never makes a valid link useless (`services/passwordResets.ts`: 10 minutes, at most 3
+  links, at most 5 emails a day). The invite page sends its token in request bodies (`/invite#<token>`).
+- When a person is deactivated or leaves a workspace, their public links, forms, calendar feeds, inbound hooks,
+  webhooks, automations and running imports pass to an owner and keep working (`services/handOver.ts`). Nothing acts
+  as a deactivated person: what such a person still holds passes at its first use or in the hourly retention pass.
+  Of a member with restricted access, only the links that show the same to the owner pass (`keepsScope`); a public
+  link never shows more than its creator could see. A deactivated member counts as a member who left (`presentIds`):
+  admins see their private pages, so the links on them keep working. A workspace import passes only when the person
+  had full access to the source; else it fails and its undo runs (`imports_stopped`).
 
 ### Database size
 
@@ -289,7 +356,15 @@ GitHub"), `manifest.ts` and `jwt.ts`, `markdown.ts`, `isWrite.ts`, `applied.ts`.
   milestone emailed). A scan starts on the page when the report is older than 24 hours, or with Refresh (not within 10
   minutes of the last one).
 - The hourly retention pass emails the active owners at 50, 75, 90 and 95 % of the limit, once per upward crossing.
+- From 95 % of the limit, `checkDbRoom` refuses new items, the start of an import and a restore as a copy (402
+  `LimitReached`). Edits and deletes still work.
 - A new table that holds a board's data must get a rule in `TABLE_RULES` in `services/dbSize.ts`.
+- "Empty trash" (`DELETE /workspaces/{id}/trash`, workspace admins; `emptyTrash` in `services/retention.ts`): it deletes
+  now what the trash shows the caller (private pages of other members stay), with the purge of the retention pass, and
+  writes `trash.emptied` with the counts. One call deletes at most `EMPTY_LIMITS` (50 boards, 10,000 items, 200
+  notebooks and 200 panes; the oldest first) and answers `more: true` when the trash holds more; the web app calls again
+  until it is false. The Trash dialog and the Database size page offer it after a danger confirmation. A trashed board
+  keeps its space until the trash is emptied or its time passes.
 
 ### Board cache
 
@@ -307,6 +382,12 @@ only the rows that changed since a copy (`app/src/boardCache/`).
   (`skip`, `rows`). The app Worker (`worker.ts`, `boardCache/merge.ts`) reads the copy, drops the skipped lines, adds the
   rows and streams a normal answer (`x-plugboard-rows: cache`). When the copy is missing, it asks again with
   `x-tsaas-no-board-cache`. Both headers are in `TENANT_HEADERS`, so a client cannot send them.
+- A row query with `fields` (only those columns in `values`; the summary and chart widgets of a public page) never comes
+  from the copy: a whole board for a member with full access builds only the asked columns from stored and kept values.
+- `POST /boards/{id}/rows/tally` (`tallyRows` in `api/routes/rows.ts`; in both `READ_POSTS` lists) gives each distinct
+  set of values of the asked columns (and `$group`) with its row count. It reads the columns in SQL when SQL can read
+  them (`scanValues`), else the rows in pages of 1,000. The summary and chart widgets use it (about 40 ms and a few KB
+  for 10,000 rows, in place of 290 ms and 4.5 MB). Its counts must equal the rows of `rows/query` (`app/test/rowTally.test.ts`).
 - The Worker reads a `rows/query` body into memory only with a `Content-Length` of at most 1 MB (`mergeMode`,
   `MERGE_BODY_BYTES`). Any other body goes on as a stream with `x-tsaas-no-board-cache`, and the answer comes in full.
 - A merged answer is not in board order: the changed rows come after the copy's lines. Every client gets the merge, so
@@ -317,12 +398,17 @@ only the rows that changed since a copy (`app/src/boardCache/`).
   `limits.maxChanges` changed rows. These boards get the answer in full, and a big one queues a build.
 - Jobs: `board_cache` builds a copy (the row goes in first, so writes during the upload stay in the log);
   `board_cache_cleanup` deletes a replaced copy 10 minutes later; the daily pass `board_cache_sweep` deletes objects
-  that no row names.
+  that no row names, and the `board_change` rows of boards without a copy. A deleted or purged board and a deleted
+  workspace drop their copies at once.
 - A restore of the whole server forgets every copy (`forgetAllCopies`); a board or workspace restore drops the copies of
   its boards (`dropBoardCache`).
+- The version of a public page reads the copy's key and `seq` and the highest `seq` of `board_change` of a board with a
+  stored copy, not its rows (`CACHE_MARK` in `services/publicLinks.ts`). While a copy is the board's, its change number
+  must only grow: delete entries only up to a new copy's `seq` in the step that names it, or with the cache row.
 - Rule: a new part of a row's answer that reads outside the row must write `board_change` (a trigger), or keep the board
-  out of the cache. `app/test/boardCache.test.ts` runs random writes and compares the merged answer with `rowsPayload`:
-  add the new write there.
+  out of the cache. `fuzz` (`app/test/boardCacheWorld.ts`) runs random writes and compares the merged answer with
+  `rowsPayload`: add the new write there. Each seed is a test file of its own (`boardCache.random.*.test.ts`), so the
+  seeds run at the same time.
 - Self-hosted: on (no entitlements record). The Worker reads the copy through the S3 store (`selfhostRouter.files`).
 
 ### Formula tiles
@@ -366,6 +452,19 @@ minute ends, so no event is lost. The same list again writes nothing.
 
 Call `publish` to push a message to `ctx.live`. The `TenantDO` broadcasts after the request. The frontend's
 `web/src/lib/realtime.ts` depends on the event registry from `/meta`.
+
+A member whose grant on a board covers only some views hears a row's id only for a row that the views show
+(`RowSight` in `realtime.ts`).
+
+Background work (`app/src/tenant.ts`): `ctx.readInBackground(run)` keeps the object alive for work that only reads,
+such as the build of a public page's search text. It does not count in `busy()`, and `run` gets a `stopped()` check
+that turns true after `stopReads`. Work that writes must use `ctx.waitUntil`. `stopReads` also forgets the answers kept
+in memory for the database (`src/kept.ts`: `registerKept`, `forgetKept`); a restore of the server or of a workspace
+calls `forgetKept`. A new answer kept in memory per database must call `registerKept`.
+
+The search text of a public page keeps at most 2,000 characters of each column (`SEARCH_TEXT_MAX`) and marks such rows
+`cut`. A search that the kept start does not match reads the whole text of these rows. The store has limits of texts,
+rows and characters (`searchLimits`).
 
 ## Frontend (`web/`)
 

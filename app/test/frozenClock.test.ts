@@ -189,20 +189,46 @@ describe("propagate", () => {
     expect(staleCount()).toBe(0);
   });
 
-  it("does not recompute a level over its limit: the boards of that level get a new version for the pass", () => {
+  it("does not recompute a level over its limit: its rows wait in row_dirty for the pass (PERF2-1)", () => {
     const w = linked(30);
     db.setMeta(PENDING, false);
     db.run(`UPDATE "row" SET data = ? WHERE id = ?`, JSON.stringify({ [w.cname]: "Bolt" }), w.client);
     db.run("DELETE FROM row_dirty");
     const before = boardVersion(w.deals);
     expect(propagate(ctx, new Set([w.client]), 10)).toBe(1);
+    expect(boardVersion(w.deals)).toBe(before);
+    expect(Number(db.value("SELECT count(*) FROM row_dirty"))).toBe(30);
+    expect(db.meta(PENDING)).toBe(true);
+    expect(shown(w.rows[0])).toContain("Acme"); // old, and the dirty mark says so
+    // The pass brings the rows up to date.
+    backfill(ctx);
+    expect(Number(db.value("SELECT count(*) FROM row_dirty"))).toBe(0);
+    expect(shown(w.rows[0])).toContain("Bolt");
+    expect(shown(w.rows[29])).toContain("Bolt");
+    expect(boardVersion(w.deals)).toBe(before);
+    expect(ready(new DataGraph(freshCtx()), w.deals.id)).toBe(true);
+  });
+
+  it("a query before the pass settles the waiting rows first, so it never reads old values", () => {
+    const w = linked(30);
+    db.run(`UPDATE "row" SET data = ? WHERE id = ?`, JSON.stringify({ [w.cname]: "Bolt" }), w.client);
+    db.run("DELETE FROM row_dirty");
+    propagate(ctx, new Set([w.client]), 10);
+    expect(ready(new DataGraph(freshCtx()), w.deals.id)).toBe(true);
+    expect(shown(w.rows[29])).toContain("Bolt");
+  });
+
+  it("gives the boards of a level over the queue limit a new version for the pass", () => {
+    const w = linked(30);
+    db.setMeta(PENDING, false);
+    db.run(`UPDATE "row" SET data = ? WHERE id = ?`, JSON.stringify({ [w.cname]: "Bolt" }), w.client);
+    db.run("DELETE FROM row_dirty");
+    const before = boardVersion(w.deals);
+    expect(propagate(ctx, new Set([w.client]), 10, 20)).toBe(1);
     expect(boardVersion(w.deals)).toBe(before + 1);
     expect(db.meta(PENDING)).toBe(true);
-    expect(shown(w.rows[0])).toContain("Acme"); // old, and marked as such
     expect(ready(new DataGraph(freshCtx()), w.deals.id)).toBe(false);
-    // The pass brings every row of the board up to date.
     backfill(ctx);
-    expect(shown(w.rows[0])).toContain("Bolt");
     expect(shown(w.rows[29])).toContain("Bolt");
     expect(ready(new DataGraph(freshCtx()), w.deals.id)).toBe(true);
   });

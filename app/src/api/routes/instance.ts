@@ -22,10 +22,12 @@ import { addMembership, forgetMemberships, getMembership } from "../../services/
 import * as passwordResets from "../../services/passwordResets";
 import { EMAIL_RE } from "../../services/validation";
 import type { HonoEnv } from "../app";
-import { accountUser } from "../deps";
+import { accountUser, browserUser } from "../deps";
 import { body, query, uuidParam } from "../validate";
 import { inviteOut, sendInvite } from "./invites";
 import { AVATAR, WORKSPACE_ICON, dropObject } from "./workspaces";
+import { closeLive, closeLocal } from "../../services/sockets";
+import { handOver, holderFor } from "../../services/handOver";
 
 export const router = new Hono<HonoEnv>();
 
@@ -35,6 +37,8 @@ const Uuid = z.string().uuid().transform((s) => s.toLowerCase());
 const InstanceSettingsPatch = z.object({
   /** Per kind: `days` and `count` (null = no limit); partial updates merge. */
   retention: z.record(z.string(), z.record(z.string(), z.union([z.number().int(), z.literal("plan")]).nullable())).nullable().optional(),
+  /** Self-hosted only: webhooks and "Send a webhook" may reach private addresses. */
+  webhooks_private: z.boolean().nullable().optional(),
 });
 const TestEmailIn = z.object({ to: z.string().nullable().optional() });
 const InstanceInviteIn = z.object({ email: z.string().max(320), workspace_id: Uuid, role: Role.default("member"), no_access: z.boolean().default(false) });
@@ -48,6 +52,14 @@ const PasswordIn = z.object({ password: z.string() });
 /** The signed-in superadmin (FastAPI's `superadmin` dependency). */
 function superadmin(c: Context<HonoEnv>): User {
   const { user } = accountUser(c);
+  requireSuperadmin(c.get("ctx"), user.id);
+  return user;
+}
+
+/** The signed-in superadmin in a browser session: the routes that change a password, two-step verification, the owner
+ *  role, a deactivation or an account's deletion refuse an API key (`browserUser`). */
+function sessionSuperadmin(c: Context<HonoEnv>): User {
+  const { user } = browserUser(c);
   requireSuperadmin(c.get("ctx"), user.id);
   return user;
 }
@@ -181,7 +193,7 @@ router.post("/instance/users", async (c) => {
 
 router.post("/instance/users/:user_id/password", async (c) => {
   const ctx = c.get("ctx");
-  const me = superadmin(c);
+  const me = sessionSuperadmin(c);
   const userId = c.req.param("user_id");
   const b = await body(c, PasswordIn);
   getUser(ctx, userId);
@@ -209,9 +221,9 @@ router.post("/instance/users/:user_id/reset-link", async (c) => {
 /** Turn off another person's two-step verification and remove their passkeys (a lost phone and lost backup codes, or a
  *  take-over that someone suspects). It signs them out everywhere. Where the organization requires two-step
  *  verification, they set it up again at the next sign-in. */
-router.delete("/instance/users/:user_id/two-factor", (c) => {
+router.delete("/instance/users/:user_id/two-factor", async (c) => {
   const ctx = c.get("ctx");
-  const me = superadmin(c);
+  const me = sessionSuperadmin(c);
   const userId = c.req.param("user_id");
   const user = getUser(ctx, userId);
   if (userId === me.id) throw new Invalid("Turn off your own two-step verification in Settings → Account → Security.");
@@ -225,6 +237,7 @@ router.delete("/instance/users/:user_id/two-factor", (c) => {
     audit.record(ctx, audit.byUser(me), "user.totp_reset", audit.userTarget(ctx, userId), { passkeys_removed: passkeys });
     notices.notify(ctx, user, "totp_reset", { passkeys });
   });
+  await closeLive(ctx, [userId]);
   return c.json({ ok: true, passkeys_removed: passkeys });
 });
 
@@ -244,16 +257,22 @@ router.delete("/instance/workspaces/:workspace_id", async (c) => {
   keys.push(...keys.flatMap(previewKeys));
   const icon = WORKSPACE_ICON.key(ws);
   if (icon) keys.push(icon);
+  // The copies of its boards (src/boardCache/): full R2 keys already. The board rows go by cascade, and with them the
+  // rows that name the copies.
+  const copies = ctx.db.raw<{ k: string }>(`SELECT c.object_key AS k FROM board_cache c JOIN board b ON b.id = c.board_id
+    WHERE b.workspace_id = ? AND c.object_key IS NOT NULL`, ws.id).map((r) => r.k);
   ctx.db.tx(() => {
+    ctx.db.run("DELETE FROM board_change WHERE board_id IN (SELECT id FROM board WHERE workspace_id = ?)", ws.id);
     ctx.db.run("DELETE FROM nav_position WHERE workspace_id = ?", ws.id);
     ctx.db.run("DELETE FROM workspace WHERE id = ?", ws.id); // boards, rows, pages, members… cascade
     audit.record(ctx, audit.byUser(me), "workspace.deleted", { kind: "workspace", id: ws.id, label: ws.name, workspace_id: ws.id }, { files: keys.length });
   });
   ctx.info.clear();
   // Best effort; the rows are already gone.
-  for (let i = 0; i < keys.length; i += 1000) {
+  const objects = [...keys.map((k) => r2Key(ctx, k)), ...copies];
+  for (let i = 0; i < objects.length; i += 1000) {
     try {
-      await ctx.env.FILES.delete(keys.slice(i, i + 1000).map((k) => r2Key(ctx, k)));
+      await ctx.env.FILES.delete(objects.slice(i, i + 1000));
     } catch {
       // a stale object is harmless
     }
@@ -300,14 +319,19 @@ router.get("/instance/users", (c) => {
  *  working) or reactivate it. */
 router.put("/instance/users/:user_id/deactivated", async (c) => {
   const ctx = c.get("ctx");
-  const me = superadmin(c);
+  const me = sessionSuperadmin(c);
   const userId = c.req.param("user_id");
   const b = await body(c, z.object({ deactivated: z.boolean() }));
   const at = ctx.db.tx(() => {
     const done = accounts.setDeactivated(ctx, userId, b.deactivated, { by: me.id });
     audit.record(ctx, audit.byUser(me), b.deactivated ? "user.deactivated" : "user.reactivated", audit.userTarget(ctx, userId));
+    // What acts as the person passes to you (services/handOver.ts). A hosted cell does its part when the account data
+    // arrives there.
+    const to = done ? holderFor(ctx, userId, me.id) : null;
+    if (to) handOver(ctx, userId, to, { by: audit.byUser(me), reason: "deactivated" });
     return done;
   });
+  if (b.deactivated) await closeLive(ctx, [userId], "Account deactivated");
   return c.json({ ok: true, deactivated_at: at });
 });
 
@@ -322,7 +346,7 @@ router.get("/instance/users/:user_id/deletion", (c) => {
  *  becomes yours; its rows, comments and history stay, without an author. */
 router.delete("/instance/users/:user_id", async (c) => {
   const ctx = c.get("ctx");
-  const me = superadmin(c);
+  const me = sessionSuperadmin(c);
   const userId = c.req.param("user_id");
   const avatar = AVATAR.key(getUser(ctx, userId));
   const plan = ctx.db.tx(() => {
@@ -331,6 +355,7 @@ router.delete("/instance/users/:user_id", async (c) => {
     audit.record(ctx, audit.byUser(me), "user.deleted", gone);
     return done;
   });
+  await closeLive(ctx, [userId], "Account deleted");
   await dropObject(ctx, avatar);
   return c.json({ ok: true, workspaces: plan });
 });
@@ -348,24 +373,28 @@ router.put("/instance/users/:user_id/workspaces/:workspace_id", async (c) => {
   const userId = c.req.param("user_id");
   const wsId = uuidParam(c, "workspace_id");
   const b = await body(c, MembershipIn);
-  ctx.db.tx(() => {
+  const changed = ctx.db.tx(() => {
     const [ws, m] = membership(ctx, userId, wsId);
     if (!m) {
       addMembership(ctx, ws, userId, b.role, b.no_access, { notifyBy: me });
       audit.record(ctx, audit.byUser(me), "member.added", audit.userTarget(ctx, userId, ws.id), { role: b.role });
-    } else {
-      ctx.db.run("UPDATE workspace_member SET role = ? WHERE id = ?", b.role, m.id);
-      forgetMemberships(ctx);
-      if (m.role !== b.role) audit.record(ctx, audit.byUser(me), "member.role_changed", audit.userTarget(ctx, userId, ws.id), { from: m.role, to: b.role });
+      return false;
     }
+    ctx.db.run("UPDATE workspace_member SET role = ? WHERE id = ?", b.role, m.id);
+    forgetMemberships(ctx);
+    if (m.role === b.role) return false;
+    audit.record(ctx, audit.byUser(me), "member.role_changed", audit.userTarget(ctx, userId, ws.id), { from: m.role, to: b.role });
+    return true;
   });
+  // An open socket keeps the rights it was opened with: close it, so that the page connects again with the new role.
+  if (changed) closeLocal(ctx, [userId], "Role changed");
   return c.json({ ok: true });
 });
 
 /** Grant or revoke superadmin. The installation always keeps at least one. */
 router.put("/instance/users/:user_id/superadmin", async (c) => {
   const ctx = c.get("ctx");
-  const me = superadmin(c);
+  const me = sessionSuperadmin(c);
   const userId = c.req.param("user_id");
   const b = await body(c, z.object({ superadmin: z.boolean() }));
   getUser(ctx, userId);
@@ -382,9 +411,14 @@ router.delete("/instance/users/:user_id/workspaces/:workspace_id", (c) => {
   const [ws, m] = membership(ctx, c.req.param("user_id"), uuidParam(c, "workspace_id"));
   if (!m) throw new NotFound("Not a member");
   ctx.db.tx(() => {
+    // What acts as the person in this workspace passes to you first (services/handOver.ts).
+    const to = holderFor(ctx, m.user_id, me.id);
+    if (to) handOver(ctx, m.user_id, to, { workspaceId: ws.id, by: audit.byUser(me), reason: "removed" });
     ctx.db.run("DELETE FROM workspace_member WHERE id = ?", m.id);
     audit.record(ctx, audit.byUser(me), "member.removed", audit.userTarget(ctx, m.user_id, ws.id));
   });
   forgetMemberships(ctx);
+  // The person hears nothing more of this workspace: their sockets in this object close now.
+  closeLocal(ctx, [m.user_id], "Removed from a workspace");
   return c.json({ ok: true });
 });

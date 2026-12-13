@@ -7,9 +7,19 @@ import { Link, useNavigate, useSearchParams } from "react-router";
 import { BrandMark } from "../components/ui/BrandMark";
 import { Field, Spinner } from "../components/ui/primitives";
 import { api, errorMessage } from "../lib/api";
+import { isNetworkFailure } from "../lib/loadErrors";
 import { authClient } from "../lib/auth";
 import { needsSecondStep } from "../lib/twoStep";
 import type { PasswordResetAvailability, PasswordResetLink } from "../lib/types";
+
+/** The token after `#`. A malformed address (`#%`) gives "", so the page says "Link unavailable" and does not throw. */
+export function hashToken(hash: string): string {
+  try {
+    return decodeURIComponent(hash.slice(1));
+  } catch {
+    return "";
+  }
+}
 
 function AuthCard({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -49,6 +59,17 @@ export function ForgotPassword() {
   };
 
   if (avail.isLoading) return <AuthCard title="Reset your password"><Spinner /></AuthCard>;
+  if (avail.error) {
+    return (
+      <AuthCard title="Reset your password">
+        <p className="muted">{isNetworkFailure(avail.error)
+          ? "Couldn't reach the server. Check the connection, then try again."
+          : `Couldn't check if password reset is available: ${errorMessage(avail.error).replace(/\.$/, "")}. Try again later.`}</p>
+        <button type="button" className="btn" onClick={() => void avail.refetch()}>Try again</button>
+        {signin}
+      </AuthCard>
+    );
+  }
   if (!avail.data?.available) {
     return (
       <AuthCard title="Reset your password">
@@ -85,7 +106,7 @@ export function ForgotPassword() {
 export function ResetPassword() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [token] = useState(() => decodeURIComponent(location.hash.slice(1)));
+  const [token] = useState(() => hashToken(location.hash));
   // Set once the password is saved: the link is spent, so it must not be checked again (that showed "Link unavailable"
   // for a moment before the app opened).
   const [done, setDone] = useState(false);
@@ -155,7 +176,7 @@ export function ResetPassword() {
 export function Activate() {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [token] = useState(() => decodeURIComponent(location.hash.slice(1)));
+  const [token] = useState(() => hashToken(location.hash));
   // Set once the password is saved: the link is spent, so it must not be checked again (that showed "Link unavailable"
   // for a moment before the app opened).
   const [done, setDone] = useState(false);

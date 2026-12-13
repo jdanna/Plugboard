@@ -18,7 +18,7 @@ import { boardQuery, useMembers } from "../lib/hooks";
 import { canEditRole, type Board, type Field, type Row } from "../lib/types";
 import { addTargets, BY_GROUPS, combineColumns, combinedBoard, combinedRows, matchColumns, nameKey, rekeyView, sortRows, toManual, toNamed, withSources, writeTarget } from "./combine";
 import { useFrame, useWidgetSearch, WidgetFrame } from "./frame";
-import { boardsTitle, MenuPopover, SourceList, useSources, useWidgetSettings, type SetupProps } from "./sources";
+import { boardsTitle, MenuPopover, MissingHint, SourceList, sourcesFailed, useSources, useWidgetSettings, type SetupProps } from "./sources";
 import { newWidgetId, type CombineView, type CombineWidget } from "./types";
 
 const BOARDS = "$boards";
@@ -29,7 +29,7 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
   const { openRow } = useRowParam();
   const { onChange, editable } = useFrame();
   const search = useWidgetSearch("Search items");
-  const { data, loading, missing } = useSources(widget.sources, search.q);
+  const { data, loading, missing, error: loadError, retry } = useSources(widget.sources, search.q);
   const settings = useWidgetSettings(widget, CombineSetup);
   const view: CombineView = widget.view ?? {};
   const boards = useMemo(() => data.map((d) => d.board), [data]);
@@ -104,7 +104,8 @@ export function CombineWidgetView({ widget }: { widget: CombineWidget }) {
   return (
     <WidgetFrame search={search} title={boardsTitle(boards, "Combined boards")} hint={board ? rows.length : undefined} menu={menu}>
       {loading || (!ctx && !missing) ? <Skeleton rows={Math.max(2, widget.h - 4)} /> : !ctx ? (
-        <p className="hint">The boards this widget reads couldn't be loaded.</p>
+        sourcesFailed(loadError) ? <MissingHint count={missing} error={loadError} retry={retry} />
+          : <p className="hint">The boards this widget reads couldn't be loaded.</p>
       ) : (
         <BoardContext.Provider value={ctx}>
           <BoardGrid board={ctx.board} rows={rows} hidden={view.hidden} manualOrder={false} collapsedGroups={collapsed} onCollapsedGroupsChange={setCollapsed}

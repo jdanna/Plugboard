@@ -14,8 +14,12 @@ const config :Workerd.Config = (
     (name = "do-storage", disk = (path = "@DATA@/state/v3/do", writable = true)),
     # Outgoing requests and TCP connections: the internet, and the private network (the mailer and the file store in
     # the compose network, an SSH host or an S3 store on the LAN). The Worker's own guards refuse internal names
-    # (app/src/services/webhooks.ts).
+    # (app/src/services/webhooks.ts). Webhooks use `public-net` below.
     (name = "internet", network = (allow = ["public", "private"], tlsOptions = (trustBrowserCas = true))),
+    # Webhooks and the step "Send a webhook": only the internet. workerd checks the address it connects to, so a name
+    # that resolves to a private address is refused too. The Worker uses it through the binding PUBLIC_NET, unless an
+    # owner allows private addresses in the settings (app/src/services/webhooks.ts `outbound`).
+    (name = "public-net", network = (allow = ["public"], tlsOptions = (trustBrowserCas = true))),
   ],
   sockets = [
     (name = "http", address = "*:8787", http = (), service = "main"),
@@ -32,6 +36,7 @@ const app :Workerd.Worker = (
   bindings = [
     (name = "TENANT", durableObjectNamespace = "TenantDO"),
     (name = "ASSETS", service = "assets"),
+    (name = "PUBLIC_NET", service = "public-net"),
     (name = "MODE", text = "selfhost"),
     (name = "APP_DOMAIN", text = "localhost"),
     # The variables of docker/entrypoint.sh `names`. An unset variable is null.

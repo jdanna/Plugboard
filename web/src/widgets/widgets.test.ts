@@ -4,7 +4,7 @@ import { registerFieldTypes } from "../fields/types";
 import type { Board, Field, Meta, Row } from "../lib/types";
 import { subitemItems } from "./Calendar";
 import { lastDay, layoutWeek, monthWeeks, periodRows, shiftPeriod, type CalItem } from "./calendarLayout";
-import { chartData, MAX_CATEGORIES, niceTicks, pieSlices, type SourceRows } from "./chartData";
+import { chartData, heatPercent, MAX_CATEGORIES, niceTicks, pieNote, pieSlices, type SourceRows } from "./chartData";
 import { addTargets, combineColumns, combinedBoard, combinedRows, matchColumns, NAME, rekeyView, sortRows, sourceFilters, toManual, withSources, writeTarget, type Combined } from "./combine";
 import { correlate, correlateAll, createLinked, linkedColumns, linkField, linkOf, unmatched, type Link } from "./correlate";
 import { GROUP, type CombineWidget, type Source, type Widget } from "./types";
@@ -151,6 +151,54 @@ describe("chartData", () => {
     const slices = pieSlices(chartData([{ source: { board_id: "b", x: "s" }, board: b, rows }], []));
     expect(slices.length).toBe(8);
     expect(slices[7]).toMatchObject({ category: { label: "Other (3)" }, value: 1 + 2 + 3 });
+  });
+
+  it("measures each board in its own way when the sources differ", () => {
+    const budget = field("budget", "number");
+    const projects = board("projects", [budget]);
+    const tasks = board("tasks", [field("t", "text")]);
+    const data = chartData([
+      { source: { board_id: "projects", x: GROUP, y: "budget", agg: "sum" }, board: projects, rows: [row("1", { budget: 400000 }), row("2", { budget: 80000 })] },
+      { source: { board_id: "tasks", x: GROUP }, board: tasks, rows: [row("3", {}), row("4", {}), row("5", {})] },
+    ], []);
+    expect(data.series.map((s) => [s.label, s.values, s.measure])).toEqual([["projects", [480000], "Sum of budget"], ["tasks", [3], "Count"]]);
+    expect(data.measure).toBe("Sum of budget / Count");
+    expect(data.totals).toEqual([null]);
+    expect(data.additive).toBe(false);
+    expect(pieNote(data)).toMatch(/different ways/);
+    // An average next to a sum has no total: a pie says why it shows nothing.
+    const mixed = chartData([
+      { source: { board_id: "projects", x: GROUP, y: "budget", agg: "avg" }, board: projects, rows: [row("1", { budget: 4 })] },
+      { source: { board_id: "tasks", x: GROUP }, board: tasks, rows: [row("3", {})] },
+    ], []);
+    expect(mixed.series.map((s) => s.values)).toEqual([[4], [1]]);
+    expect(mixed.totals).toEqual([null]);
+    expect(pieNote(mixed)).toMatch(/different ways/);
+  });
+
+  it("names the categories that a pie leaves out for a total below zero", () => {
+    const b = board("b", [status, est]);
+    const rows = [row("1", { s: "a", e: 5 }), row("2", { s: "b", e: -3 })];
+    const data = chartData([{ source: { board_id: "b", x: "s", y: "e", agg: "sum" }, board: b, rows }], []);
+    expect(pieSlices(data).map((x) => x.category.label)).toEqual(["Todo"]);
+    expect(data.negative).toBe(1);
+    expect(pieNote(data)).toBe("A pie can't show values below zero: 1 category is left out.");
+    expect(pieNote(chartData([{ source: { board_id: "b", x: "s" }, board: b, rows }], []))).toBeNull();
+  });
+
+  it("shades a heatmap cell by its size, below zero too", () => {
+    expect(heatPercent(-10, 10)).toBe(100);
+    expect(heatPercent(5, 10)).toBe(57);
+    expect(heatPercent(-1, 0)).toBe(100);
+    for (const v of [-100, -1, 1, 100]) expect(heatPercent(v, 100)).toBeGreaterThanOrEqual(14);
+  });
+
+  it("starts weeks on the reader's first day of the week", () => {
+    const due = field("d", "date");
+    const b = board("b", [due]);
+    const rows = [row("1", { d: "2026-10-04" })];  // a Sunday
+    expect(chartData([{ source: { board_id: "b", x: "d" }, board: b, rows }], [], "week").categories[0].key).toBe("d:2026-09-28");
+    expect(chartData([{ source: { board_id: "b", x: "d" }, board: b, rows }], [], "week", 0).categories[0].key).toBe("d:2026-10-04");
   });
 
   it("rounds axis ticks", () => {

@@ -123,6 +123,21 @@ export class EntitySpec {
  *  service's own picker (`Provider.pickerConfig`), read by id. */
 export const IMPORT_FILTERS = ["statuses", "since", "active", "folder", "ids"];
 
+/** UTC offsets reach from -12 to +14 hours: a day's local midnight lies this close to its UTC midnight. */
+const MAX_OFFSET_MS = 14 * 3600_000;
+
+/** The import's `since_at`: the instant the reader's day `since` starts where they are (the web app sends its local
+ *  midnight). An ISO time to the second with `Z`, or null when it is missing, has no zone, does not parse, or lies more than 14 hours
+ *  from the UTC midnight of `since`. A provider that reads times uses it; without it, the day starts at UTC midnight as
+ *  before. A provider that compares calendar days (QuickBooks, Scope) reads only `since`. */
+export function sinceAt(where: { since?: unknown; since_at?: unknown }): string | null {
+  const day = typeof where.since === "string" && /^\d{4}-\d{2}-\d{2}$/.test(where.since) ? where.since : null;
+  const at = typeof where.since_at === "string" ? Date.parse(where.since_at) : NaN;
+  if (!day || !Number.isFinite(at) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(where.since_at as string)) return null;
+  if (Math.abs(at - Date.parse(`${day}T00:00:00Z`)) > MAX_OFFSET_MS) return null;
+  return new Date(at).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 /** Subitems an import can add: records of `entity` whose field `parentField` holds the parent record's id. */
 export interface ImportChild {
   key: string;
@@ -807,6 +822,13 @@ export class Provider {
    *  people's accounts at the service (`peopleAccounts`), not their names. Default: none. */
   peopleFields(_entity: string): string[] {
     return [];
+  }
+
+  /** The escape of board values in a writable field of the steps "Create a record" and "Update the linked record": the
+   *  step renders the field's template with it, so only the values from the board are escaped and the template's own
+   *  text stays as written (GitHub: Markdown, `escapeValue`). null: the values go as they are. Default: null. */
+  valueEscape(_entity: string, _key: string): ((text: string) => string) | null {
+    return null;
   }
 
   /** The accounts at the service of these people of the workspace, as the service's write takes them. `missing`: the

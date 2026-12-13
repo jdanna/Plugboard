@@ -9,6 +9,9 @@ applies each accepted pull request there by hand, and the next export brings it 
 
 - Your commit can appear here again as a part of an export commit, with you as co-author.
 - A file can change between an export and your pull request. Rebase on the latest `main` before you ask for a review.
+- GitHub runs the checks of `.github/workflows/ci.yml` on every pull request: the typechecks and the tests of `app/`
+  and `web/`. A maintainer applies a pull request only after these checks pass.
+- A pull request changes only files of this repository. A change under `.claude/` is not applied.
 
 ## Before you send a change
 

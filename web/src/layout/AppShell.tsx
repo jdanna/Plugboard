@@ -1,5 +1,5 @@
 import {
-  ChevronDownIcon, DoubleArrowLeftIcon, DoubleArrowRightIcon, ExitIcon, GearIcon, HamburgerMenuIcon, HomeIcon, LockClosedIcon, LockOpen1Icon, MagnifyingGlassIcon, MoonIcon,
+  ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, DoubleArrowLeftIcon, DoubleArrowRightIcon, ExitIcon, GearIcon, HamburgerMenuIcon, HomeIcon, LockClosedIcon, LockOpen1Icon, MagnifyingGlassIcon, MoonIcon,
   Pencil1Icon, PlusIcon, SunIcon, TrashIcon,
 } from "@radix-ui/react-icons";
 import { useFolders } from "../board/actions";
@@ -21,9 +21,9 @@ import { lazyNamed, useOpenedOnce } from "../lib/lazy";
 import { PHONE, useMediaQuery } from "../lib/media";
 import { installPageKeys } from "../lib/pageKeys";
 import { installSnapScroll } from "../lib/snap";
-import { readLocal, readLocalJSON, writeLocal, writeLocalJSON } from "../lib/storage";
+import { readLocal, readLocalJSON, setShownWorkspace, writeLocal, writeLocalJSON } from "../lib/storage";
 import { canEditRole, isAdmin, type Folder } from "../lib/types";
-import { between, colorStyle, cx } from "../lib/util";
+import { between, colorStyle, cx, modShortcut, stepPosition } from "../lib/util";
 import { hoverKeyFree, hovered } from "../lib/hoverKeys";
 import { applyAppearance, legacyLight, resolveMode } from "../theme/engine";
 import { resolveAppearance } from "../theme/schemes";
@@ -39,6 +39,7 @@ import { usePdfQueue } from "../pdf/request";
 import { SearchPalette } from "./SearchPalette";
 import { isStartPage, startPageHref } from "./startPage";
 import { WorkspaceContext, storeWorkspaceId, storedWorkspaceId, useWorkspaceFavicon } from "./workspace";
+import { clearUnsaved } from "../lib/notebookStash";
 
 const TrashDialog = lazyNamed(() => import("./TrashDialog"), "TrashDialog");
 const PublicLinksHost = lazyNamed(() => import("../components/PublicLinksDialog"), "PublicLinksHost");
@@ -107,7 +108,9 @@ export function AppShell() {
     const list = me.data?.workspaces ?? [];
     return list.find((w) => w.id === wsId) ?? list[0];
   }, [me.data, wsId]);
-  const ctx = useMemo(() => ({ workspace, setWorkspace: (id: string) => { storeWorkspaceId(id); setWsId(id); } }), [workspace]);
+  const ctx = useMemo(() => ({ workspace, setWorkspace: (id: string) => { storeWorkspaceId(id); setShownWorkspace(id); setWsId(id); } }), [workspace]);
+  // This tab's workspace, for the request hint and the live feed (lib/storage.ts): another tab may store another one.
+  useEffect(() => { if (workspace) setShownWorkspace(workspace.id); }, [workspace]);
   useWorkspaceFavicon(workspace?.image);
   // The saved appearance follows the account; useSaveAppearance patches ["me"] first, so changes show at once.
   const appearance = me.data?.appearance;
@@ -246,8 +249,8 @@ function Sidebar({ onSearch, collapsed, onToggleCollapsed }: { onSearch: () => v
         <NavLink to="/" end className={({ isActive }) => cx("nav-link", isActive && "active")} title={collapsed ? "Home" : undefined}>
           <HomeIcon /> <span className="nav-label">Home</span>
         </NavLink>
-        <button className="nav-link" style={{ background: "none", border: "none", width: "100%" }} onClick={onSearch} title={collapsed ? "Search (⌘K)" : undefined}>
-          <MagnifyingGlassIcon /> <span className="nav-label">Search</span> <span className="count"><span className="kbd">⌘K</span></span>
+        <button className="nav-link" style={{ background: "none", border: "none", width: "100%" }} onClick={onSearch} title={collapsed ? `Search (${modShortcut("K")})` : undefined}>
+          <MagnifyingGlassIcon /> <span className="nav-label">Search</span> <span className="count"><span className="kbd">{modShortcut("K")}</span></span>
         </button>
         <BoardNav />
       </nav>
@@ -273,7 +276,7 @@ function Sidebar({ onSearch, collapsed, onToggleCollapsed }: { onSearch: () => v
                   {dark ? <SunIcon /> : <MoonIcon />} Switch to {dark ? "light" : "dark"}
                 </DropdownMenu.Item>
                 <DropdownMenu.Separator className="menu-sep" />
-                <DropdownMenu.Item className="menu-item" onSelect={async () => { const { authClient } = await import("../lib/auth"); await authClient.signOut(); qc.clear(); navigate("/signin"); }}>
+                <DropdownMenu.Item className="menu-item" onSelect={async () => { const { authClient } = await import("../lib/auth"); await authClient.signOut(); clearUnsaved(); qc.clear(); navigate("/signin"); }}>
                   <ExitIcon /> Sign out
                 </DropdownMenu.Item>
               </HoverScroll>
@@ -281,7 +284,7 @@ function Sidebar({ onSearch, collapsed, onToggleCollapsed }: { onSearch: () => v
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
         <button className="btn ghost icon sm sidebar-toggle" onClick={onToggleCollapsed}
-          title={collapsed ? "Expand sidebar (⌘/)" : "Collapse sidebar (⌘/)"} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
+          title={`${collapsed ? "Expand" : "Collapse"} sidebar (${modShortcut("/")})`} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}>
           {collapsed ? <DoubleArrowRightIcon /> : <DoubleArrowLeftIcon />}
         </button>
       </div>
@@ -404,6 +407,21 @@ function BoardNav() {
     const last = siblings.filter((t) => t.item.id !== dragged.item.id).pop();
     place(dragged, between(last?.item.position, undefined), folderId);
   };
+  /** Move up and Move down in a sidebar menu: the keyboard's way to reorder (a drag needs a pointer). A step past the
+   *  neighbor among the same siblings, in this person's order; nothing moves into or out of a folder. */
+  const stepEntries = (d: TopItem): MenuEntry[] => {
+    const folderId = d.kind === "folder" ? null : containerOf(d);
+    const siblings: TopItem[] = folderId ? allItems.filter((it) => containerOf(it) === folderId).sort((a, b) => a.item.position - b.item.position) : top;
+    const i = siblings.findIndex((t) => t.item.id === d.item.id);
+    const to = (dir: -1 | 1) => {
+      const position = stepPosition(siblings.map((t) => t.item.position), i, dir);
+      if (position !== null) run(() => api.put(`/sidebar/${d.kind}/${d.item.id}`, { position }), "Couldn't move");
+    };
+    return [
+      { label: "Move up", icon: <ArrowUpIcon />, disabled: i <= 0, onSelect: () => to(-1) },
+      { label: "Move down", icon: <ArrowDownIcon />, disabled: i < 0 || i >= siblings.length - 1, onSelect: () => to(1) },
+    ];
+  };
   // ⌥/⌘ ↑/↓ step through the pages as the sidebar lists them, skipping collapsed folders' pages.
   const order = top.flatMap((t) => (t.kind !== "folder" ? [t] : collapsed[t.item.id] ? [] : allItems.filter((it) => containerOf(it) === t.item.id)));
   const hrefs = order.map(pageHref);
@@ -466,6 +484,8 @@ function BoardNav() {
     const to = pageHref(it);
     const menu = () => [
       ...pageMenu(it, canEdit),
+      { kind: "separator" } as MenuEntry,
+      ...stepEntries(it),
       ...(canEdit ? [{ kind: "separator" } as MenuEntry, ...addMenu] : []),
     ];
     return (
@@ -502,7 +522,7 @@ function BoardNav() {
     };
     return (
       <div key={f.id} className={cx("nav-folder", here?.into && "drop-over")}>
-        <WithContextMenu items={() => folderMenu(f)}>
+        <WithContextMenu items={() => [...folderMenu(f).slice(0, 1), ...stepEntries({ kind: "folder", item: f }), ...folderMenu(f).slice(1)]}>
           <button className={cx("nav-link folder-link", drag?.id === f.id && "dragging", here && !here.into && (here.after ? "drop-after" : "drop-before"))}
             onClick={() => toggle(f.id)} data-collapsed={!!collapsed[f.id]} style={colorStyle(f.color)} draggable title={f.name}
             onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/x-folder", f.id); setDrag({ type: "folder", id: f.id }); }}

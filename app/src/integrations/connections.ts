@@ -343,9 +343,22 @@ export async function update(ctx: Ctx, conn: IntegrationConnection, changes: { n
     if (changes.name !== null && changes.name !== undefined) patch.name = conn.name;
     if ((changes.credentials !== null && changes.credentials !== undefined) || (check && provider.registersWebhooks)) patch.credentials = conn.credentials;
     if (check) Object.assign(patch, signInPatch(stored, conn));
+    // An app token holds the permissions of the read-only setting (GitHub: read permissions only). A change of the
+    // setting drops it, so the next request makes a token with the new permissions (INTG-3).
+    if (provider.appTokens && Boolean((stored.settings ?? {}).read_only) !== Boolean((conn.settings ?? {}).read_only)) patch.tokens = "";
     writeConn(ctx, conn.id, patch);
     Object.assign(conn, ctx.db.get<IntegrationConnection>("integration_connection", conn.id));
     if (check && conn.account_id) adopt(ctx, conn, changes.actor);
+    // The names of what changed, never a value: credentials and settings can hold secrets.
+    const now = conn.settings ?? {};
+    const settings = [...new Set([...Object.keys(before), ...Object.keys(now)])].filter((k) => canonical(before[k]) !== canonical(now[k])).sort();
+    const credentialsChanged = changes.credentials !== null && changes.credentials !== undefined && changed;
+    if (patch.name !== undefined || credentialsChanged || settings.length) {
+      audit.record(ctx, changes.actor, "connection.changed", connTarget(conn), {
+        provider: provider.key, name_changed: patch.name !== undefined && stored.name !== conn.name, credentials_changed: credentialsChanged,
+        settings: settings.join(", ") || null,
+      });
+    }
   });
 }
 
@@ -694,6 +707,9 @@ export async function disconnect(ctx: Ctx, conn: IntegrationConnection, actor: A
   });
   if (usesPlatformApp(conn)) edition.oauthApps?.account(ctx, routed(conn, provider), false);
 }
+
+/** The wake of a connection that starts to be used (`wake.ts`). */
+export { wakeNamed } from "./wake";
 
 export function getConnection(ctx: Ctx, connectionId: unknown): IntegrationConnection | undefined {
   const id = String(connectionId ?? "");

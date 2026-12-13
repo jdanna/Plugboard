@@ -12,7 +12,9 @@ src/lib/hooks.ts       React Query hooks, cache patching (patchRowCaches, useUpd
 src/lib/storage.ts     readLocal/writeLocal (never throw) for per-browser preferences
 src/lib/realtime.ts    WebSocket → batched cache invalidation, per-row refetch and splicing (new, moved, deleted rows), driven by
                        the server's event registry (lib/events.ts, from /meta: `eventType(name)` flags, never event names; `reset`
-                       invalidates every query)
+                       invalidates every query). The changed rows of one board in a batch come in one request (`POST
+                       /boards/{id}/rows/batch`, up to 100; one row: `GET /rows/{id}`); more reload the lists, at most once in
+                       2 to 10 s. Ordered lists fetch again at most once in 3 s (`ORDER_GAP_MS`)
 src/lib/types.ts       API types: re-exports and narrows api-types.ts (generated from the backend's response models:
                        `npm run gen:api` from `shared-cases/openapi.json`, never edited by hand)
 src/board/searchGroups.ts  during a search a group without a matching item hides, in every view with groups (the views
@@ -122,7 +124,8 @@ src/settings/          one settings area under /settings/*: sections.tsx (regist
                        server/ (Backups.tsx, BackupSnapshots.tsx: the self-hosted edition's Backups page, mounted by edition.selfhost.tsx: destinations,
                        schedule, snapshots with a board restore, downloads; backupShared.tsx is also used by the hosted page;
                        Database.tsx: the database size, `["instance", "database"]`, polled while a scan runs; its pure
-                       helpers in databaseSize.ts);
+                       helpers in databaseSize.ts; its Trash card and the Trash dialog empty a workspace's trash through
+                       layout/emptyTrash.ts; DeleteWorkspace.tsx: the workspace delete, after the typed name);
                        Members.tsx exports MemberRow (also used by Server → Workspaces)
 src/theme/             color.ts (hex/mix/contrast/OKLCH), schemes.ts (presets, Appearance types), engine.ts (schemeVars, applyAppearance)
 src/pages/             route pages; PasswordReset (`/forgot-password`, `/reset-password#<token>`: the token is read from the
@@ -198,9 +201,36 @@ logic that has to agree with the backend or that a screenshot can't show.
   typed character open a field's list (`popoverTriggerKeys`; the character goes into the search box through
   `searchSeed`). In a table the arrow keys move between cells, so only Enter and Space open. In every `SearchList`, ↑
   and ↓ highlight a choice (`data-highlight`, found in the DOM: a choice must be a `button.option-btn` or
-  `button.option-main`) and Enter picks it. A text field's edit commits on blur, never on Tab's keydown.
+  `button.option-main`) and Enter picks it. They start from the current value: a single select's list opens with it
+  highlighted (`showChosen`; Enter on it keeps it), other lists go to the first chosen choice on the first arrow key.
+  A text field's edit commits on blur, never on Tab's keydown.
+- Tab and Shift+Tab between cells (`board/cellTab.ts`): in a table row, the item panel, a subitem tree and the New item
+  dialog, the cell that Tab reaches opens its editor at once (text selected, a picker's list, a date's popover, long
+  text's quick editor), so typing and the arrow keys work without Enter. An editor marks its trigger `data-cell-edit`
+  ("open": Tab clicks it; "focus": Tab only focuses it); a cell without the mark is skipped. The handlers run in the
+  capture phase (`onKeyDownCapture`), before a popover's focus loop. In a table, Tab past a row's end goes to the next
+  row, past the group's last row to "+ Add item"; Tab in "+ Add item" with a name makes the item and opens its next
+  cell (`editNewRow`, by the row's `data-row-id`). The New item dialog opens with the name's text box open. ↑ and ↓
+  in a top-level table go on into the groups above and below (`tableRows`).
 - ← and → close and open the sidebar folder under the pointer (`BoardNav` in `layout/AppShell.tsx`), with the rules of
   `lib/hoverKeys.ts`, as a board's groups do.
+- Enter in a text box that submits, saves or creates goes through `isEnter(e)` (`lib/util.ts`): it is false while an input
+  method (Japanese, Chinese, Korean) confirms a word. Never test `e.key === "Enter"` on a text input.
+- A dialog that shows a secret once (an API key, a webhook secret, backup codes) uses `Modal keepOpen`: only its own button
+  closes it. A prompt for a password uses `prompt({ secret: true, minLength })` (`MIN_PASSWORD`). A danger confirmation
+  focuses Cancel. Error toasts stay 10 seconds and have a close button (`ERROR_TOAST_MS`).
+- A button that creates or saves is disabled while its request runs, so a second click sends nothing.
+- Every drag has a keyboard way: the item menu's Move up and Move down (`board/rowMoves.ts`), the column menu's Move left
+  and Move right, a Kanban column's menu (`stepColumn`), the sidebar menus' Move up and Move down (`stepPosition`), the
+  widget menu's Move and Height (`stepLayout`, `layoutEntries`; no left or right in one column). In a Gantt chart: the
+  arrow keys move a bar (Alt the start, Shift the end; `keyKind`), "Schedule from today" dates an unscheduled item,
+  and the bar's context menu adds and removes dependencies (`widgets/ganttDeps.ts`). A new drag needs such a way too.
+- Hint text and placeholders use `--hint`, not `--muted`: `theme/engine.ts` derives it so that it reads at 4.5:1 on every
+  surface of a scheme (`readable` in `theme/color.ts`). `ui.css` stops animations under `prefers-reduced-motion`.
+- Every request of a signed-in page (also uploads, downloads and streamed answers) sends `signedInHeaders()`
+  (`lib/api.ts`): the tab's id and the shown workspace.
+- The API reference links point to `/api/openapi.json` (`API_REFERENCE`): the web build copies
+  `shared-cases/openapi.json` there (`vite.config.ts` `openapi()`), and the app Worker serves it as a static file.
 - `canEditRole(role)` gates editing UI; the server is the authority. Never rely on hidden UI for security.
 - API calls from event handlers go through `run = useApiAction()`: `run(fn, { failed, ok?, invalidate? })` toasts and
   refreshes; don't hand-write try/toast blocks. Board context for a top-level board comes from `useBoardCtxValue`.
@@ -210,6 +240,13 @@ logic that has to agree with the backend or that a screenshot can't show.
   `rowsQuery`, `paneQuery`, `boardsQuery`…): a new page or list query should be defined that way and added there.
 - A layout page starts its widgets' boards and sources' rows as soon as it has the layout (`widgets/sources.tsx`
   `prefetchSources`, called by `useLayoutPage`), with `sourceRowsQuery`, the query `useSources` runs: change both together.
+  A summary or a chart asks for a tally of only the columns it reads (`sourceColumns`, `tallyQuery`, `POST
+  /boards/{id}/rows/tally`), unless the cache holds the board's whole list already. Its rows are then stand-ins
+  (`tallyPage`): one row object for each distinct set of values, repeated once for each item, with only those values and
+  the group, and no order. Live updates fetch a tally again (`refetchBoardLists`, `refetchOrderedLists`). A public page
+  has no tally route and asks for the rows with only those values (the row query's `fields`). A new widget kind that
+  reads only some columns, and only `values` and `group_id` of a row, names them in `sourceColumns`; one that shows
+  items or reads other parts of a row must not.
 - An item this tab makes (`useCreateRow`, not subitems) that the board page's filters or search leave out gets a notice
   saying why (board/HiddenItemNotice.tsx, fed by `onItemCreated`; the server judges it, `POST /rows/{id}/hidden-by`, and a 404
   there means a view-limited grant hides it). OK only closes it. Filters read in words through board/filterText.ts

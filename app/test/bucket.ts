@@ -15,6 +15,7 @@ async function bytesOf(value: unknown): Promise<Uint8Array> {
 
 export function bucket() {
   const objects = new Map<string, FakeObject>();
+  const contentTypes = new Map<string, string | undefined>();
   const view = (key: string, o: FakeObject, data = o.data) => ({
     key,
     size: o.data.byteLength,
@@ -52,23 +53,42 @@ export function bucket() {
     async delete(keys: string | string[]) {
       for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
     },
+    /** Multipart uploads by id: started, aborted, completed. */
+    uploads: new Map<string, { key: string; parts: Uint8Array[]; state: "open" | "aborted" | "done" }>(),
+    multipartStarted: 0,
     async createMultipartUpload(key: string, opts?: { httpMetadata?: { contentType?: string } }) {
-      const parts: Uint8Array[] = [];
+      this.multipartStarted++;
+      const uploadId = `up-${this.multipartStarted}-${Math.random().toString(36).slice(2, 8)}`;
+      this.uploads.set(uploadId, { key, parts: [], state: "open" });
+      contentTypes.set(uploadId, opts?.httpMetadata?.contentType);
+      return this.resumeMultipartUpload(key, uploadId);
+    },
+    resumeMultipartUpload(key: string, uploadId: string) {
+      const up = this.uploads.get(uploadId);
+      if (!up || up.key !== key) throw new Error(`No upload ${uploadId} for ${key}`);
       return {
+        key,
+        uploadId,
         async uploadPart(n: number, data: Uint8Array) {
-          parts[n - 1] = data.slice();
+          if (up.state !== "open") throw new Error("The upload is not open");
+          up.parts[n - 1] = data.slice();
           return { partNumber: n, etag: String(n) };
         },
-        async complete() {
+        async complete(list?: { partNumber: number }[]) {
+          if (up.state !== "open") throw new Error("The upload is not open");
+          const parts = list ? list.map((p) => up.parts[p.partNumber - 1]) : up.parts;
           const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
           let at = 0;
           for (const p of parts) {
             all.set(p, at);
             at += p.length;
           }
-          objects.set(key, { data: all, contentType: opts?.httpMetadata?.contentType, uploaded: new Date() });
+          up.state = "done";
+          objects.set(key, { data: all, contentType: contentTypes.get(uploadId), uploaded: new Date() });
         },
-        async abort() {},
+        async abort() {
+          if (up.state === "open") up.state = "aborted";
+        },
       };
     },
   };

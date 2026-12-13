@@ -123,6 +123,8 @@ export interface Dnd {
   hover: (key: string, after: boolean) => void;
   end: () => void;
   dropOnRow: (target: Row, after: boolean, groupId: string | null) => void;
+  /** Move rows beside `target` in group `groupId` without a drag: the item menu's Move up and Move down. */
+  moveRows: (ids: string[], target: Row, after: boolean, groupId: string | null, dragParent?: string | null) => void;
   dropOnGroup: (groupId: string) => void;
   startGroup: (id: string) => void;
   hoverGroup: (id: string, after: boolean) => void;

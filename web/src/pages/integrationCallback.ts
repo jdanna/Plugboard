@@ -38,7 +38,22 @@ export function callbackRequest(query: Record<string, string>): CallbackRequest 
   return { kind: "oauth", path: "/integrations/oauth/complete", body: { state, code, error: denied ?? null, params: rest } };
 }
 
-/** Whether an address from the server may be opened: only http or https (never `javascript:` or `data:`). */
-export function openableUrl(url: string | null | undefined): url is string {
-  return typeof url === "string" && /^https?:\/\//i.test(url);
+export { openableUrl } from "../lib/util";
+
+/** The page itself, without the query (after a failure the address loses `code` and `state`). */
+export const CALLBACK_PATH = "/integrations/callback";
+/** Settings → Workspace → Integrations: where a connection's sign-in comes back to. */
+export const INTEGRATIONS = "/settings/workspace/integrations";
+/** Settings → My account: where "Link GitHub" starts and comes back to. */
+export const ACCOUNT = "/settings/account/profile";
+
+/** A failure as the page keeps it: in the navigation state, so a reload shows the same reason and posts nothing. */
+export interface CallbackFailure { kind: CallbackRequest["kind"]; error: string }
+
+/** The text and the way back of a failure: "Link GitHub" goes back to My account, which is the person's own page;
+ *  everything else to Integrations. */
+export function failureView(kind: CallbackRequest["kind"]): { title: string; back: string; backLabel: string } {
+  return kind === "link"
+    ? { title: "Couldn't link GitHub", back: ACCOUNT, backLabel: "Back to My account" }
+    : { title: "Couldn't connect", back: INTEGRATIONS, backLabel: "Back to Integrations" };
 }

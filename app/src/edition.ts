@@ -81,6 +81,8 @@ export interface ExportPart {
   key: string;
   filename: string;
   bytes: number;
+  /** Boards that this archive lacks, because they could not be written (`backups/export.ts` `failedBoardNames`). */
+  failed_boards?: { id: string; name: string }[];
 }
 
 export interface Edition {
@@ -115,6 +117,9 @@ export interface Edition {
   /** True when other databases write under this customer's prefix of the files bucket (the hosted service, when a
    *  customer has one object per workspace). A pass that deletes what "no row names" must then keep to its own. */
   sharedBucket?: (db: Db) => boolean;
+  /** False when this database must not take data of the workspace: a hosted home holds copy rows of the workspaces its
+   *  cells hold, and a write for one of them belongs in the cell. Absent: the database holds every workspace it has. */
+  holdsWorkspace?: (db: Db, workspaceId: string) => boolean;
   /** Extra fields of GET /me (the hosted subscription state). */
   meExtras?: (ctx: Ctx, userId: string) => Record<string, unknown>;
   /** An automation run was refused because this month's allowance is used up (the hosted owners' email). */
@@ -134,6 +139,14 @@ export interface Edition {
   /** OAuth apps that the server holds for every customer (the hosted platform's). None: each connection uses its own
    *  app keys, or the Worker's variables. */
   oauthApps?: OAuthApps;
+  /** An object that holds no passwords (a hosted workspace's cell): the check of a password in the object that holds
+   *  them (src/services/authAdmin.ts `confirmIdentity`). The answer is as `verifyPassword`'s: null when the account has
+   *  no password. Null or undefined: this object holds the passwords. */
+  passwordHolder?: (ctx: Ctx) => ((userId: string, password: string) => Promise<boolean | null>) | null;
+  /** People whose sessions ended outside the auth routes (a new password, two-step verification removed, a
+   *  deactivation, a deleted account): close their live sockets in the other objects of the organization (a hosted
+   *  home's cells). This object's own sockets close in src/services/sockets.ts `closeLive`. */
+  sessionsEnded?: (ctx: Ctx, userIds: string[], reason: string) => Promise<void>;
   /** Better Auth plugins (the hosted sign-in links). */
   authPlugins: BetterAuthPlugin[];
   /** The text of a limit that was reached (services/entitlements.ts). */
@@ -144,6 +157,10 @@ export interface Edition {
     workspaces: (n: number) => string;
     /** `resets`: the day the count starts again, as text. */
     apiRequests: (n: number, resets: string) => string;
+    /** The most automations on one board. */
+    automations: (n: number) => string;
+    /** The most enabled scheduled automations on one board. */
+    schedules: (n: number) => string;
   };
 }
 
@@ -156,5 +173,7 @@ export const edition: Edition = {
     feature: (label) => `${label} isn't turned on for this server.`,
     workspaces: (n) => `This server allows ${n} workspace${n === 1 ? "" : "s"}.`,
     apiRequests: (n, resets) => `This server allows ${n.toLocaleString("en-US")} API requests a month, and all are used. The count starts again on ${resets}.`,
+    automations: (n) => `A board holds at most ${n} automations. Delete an automation first.`,
+    schedules: (n) => `A board holds at most ${n} scheduled automations that are on. Turn one off first.`,
   },
 };

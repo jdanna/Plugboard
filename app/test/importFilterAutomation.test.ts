@@ -106,6 +106,23 @@ describe("the import's own filters in its \"Add new\" automation", () => {
   });
 });
 
+describe("the \"Add new\" automation on a board that holds the most automations", () => {
+  it("is not made, and the import's note says so", async () => {
+    const first = await imports.run(ctx(), admin, conn, imports.choose(hub, "issues", {}), { board: null, name: "" });
+    const boardId = String(first.board_id);
+    db.setMeta("entitlements", { plan: "p", seats: 10, storage_bytes: 0, automation_runs_per_month: 0, api_requests_per_minute: 0, features: {}, flags: {},
+      updated_at: "2026-01-01T00:00:00.000Z", automations_per_board: 1 });
+    db.insert("automation", { id: "00000000-0000-4000-8000-0000000a0001", board_id: boardId, name: "Mine", enabled: true, trigger: { type: "row_created" },
+      conditions: [], actions: [], run_count: 0, created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z" });
+    hub.listRecords = async () => [[issue("5", "o/a")], null];
+    const board = db.get<import("../src/models").Board>("board", boardId)!;
+    const again = await imports.run(ctx(), admin, conn, imports.choose(hub, "issues", { addNew: true }), { board, name: "" });
+    expect(again.notes).toEqual(["The board holds 1 automations, the most it can hold, so the import did not add the automation “Add new issues”. Delete an automation and import again to add it"]);
+    expect(db.value("SELECT COUNT(*) FROM automation WHERE board_id = ?", boardId)).toBe(1);
+    expect(again.items).toBe(1);
+  });
+});
+
 describe("the trigger's filters setting and its checks", () => {
   it("only a provider with its own import filters gets the setting", () => {
     expect(filterSettings(hub)).toEqual([{ key: "filters", type: "record_filters", label: "Only records that match", filters: [

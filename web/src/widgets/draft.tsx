@@ -2,6 +2,7 @@
  *  row, nothing written until the dialog's Create. The widget's columns show first ("Show N more columns" adds the board's
  *  others); only what's showing is written, so hiding the extra columns again leaves out what was typed there. */
 import { useCallback, useRef, useState } from "react";
+import { activateFirst, listCells, propListTab } from "../board/cellTab";
 import { BOARD_FULL_HINT, BoardContext, type BoardCtx } from "../board/context";
 import { orderedPresets } from "../board/gridShared";
 import { PropRow } from "../board/PropList";
@@ -42,7 +43,7 @@ export function DraftForm({ board, ctx, fields, hidden, more, setMore, draft, se
   const fake = draftRow(board.id, draft);
   return (
     <>
-      <div inert={off} className="prop-list compact">
+      <div inert={off} className="prop-list compact" onKeyDownCapture={propListTab}>
         <BoardContext.Provider value={ctx}>
           {fields.map((f) => {
             const { Editor, panelCenter } = fieldUI(f.type);
@@ -90,6 +91,15 @@ export function NewItemDialog({ ctx, first, groupId, initial = {}, onClose }: {
   const submitLatest = useRef(submit);
   submitLatest.current = () => { if (!blocked) submit(); };
   const onSubmitKey = useCallback(() => submitLatest.current(), []);
+  // The dialog opens with the name's editor open: type the name, then Tab opens each next field's editor (cellTab.ts).
+  // A ref callback: the dialog's portal mounts one render after the dialog.
+  const opened = useRef(false);
+  const form = useCallback((el: HTMLDivElement | null) => {
+    const list = el?.querySelector(".prop-list");
+    if (!list || opened.current) return;
+    opened.current = true;
+    activateFirst(listCells(list));
+  }, []);
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} title={`New item in ${board.name}`} onSubmitKey={onSubmitKey}
       aside={presets.length > 0 && (
@@ -100,7 +110,7 @@ export function NewItemDialog({ ctx, first, groupId, initial = {}, onClose }: {
         <button className="btn ghost" onClick={onClose}>Cancel</button>
         <button className="btn primary" disabled={blocked} title={ctx.full ? BOARD_FULL_HINT : `Create (${MOD_KEY}+Enter)`} onClick={submit}>Create</button>
       </>}>
-      <div className="pair-side">
+      <div className="pair-side" ref={form}>
         <DraftForm board={board} ctx={ctx} fields={fields} hidden={hidden} more={more} setMore={setMore} draft={draft} setDraft={setDraft} />
       </div>
     </Modal>

@@ -8,6 +8,7 @@ import { isBlank } from "../formula/values";
 import type { Board, BoardPreset, Field, Group, Row } from "../models";
 import { ROW_COLUMNS } from "../models";
 import * as activity from "./activity";
+import { noteItemsWritten } from "../apiUsage";
 import type { Actor } from "./actor";
 import { getBoard } from "./access";
 import { BoardService } from "./boards";
@@ -17,7 +18,9 @@ import {
   SUBITEMS_CHANGED, type DomainEvent, domainEvent, publish,
 } from "./events";
 import { GROUP_TOKEN } from "./filters";
+import { noteWritten } from "./computed";
 import { DataGraph } from "./graph";
+import { checkDbRoom } from "./entitlements";
 import { BOARD_FULL, MAX_BOARD_ROWS } from "./limits";
 import { nextPosition } from "./positions";
 
@@ -113,6 +116,20 @@ export function rowsByIds(ctx: Ctx, rowIds: Iterable<string>): Row[] {
   return ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS} FROM "row" WHERE id IN (SELECT value FROM json_each(?))`, ids(rowIds));
 }
 
+/** Tell the kept values which columns of the row this write changed (services/computed.ts `noteWritten`), so a write
+ *  that no other row shows does not recompute the linked rows. A change of links, or a move to another group or item,
+ *  counts as more than columns, for the row and for every row it links or linked. */
+function noteChanges(ctx: Ctx, row: Row, changes: Change[], moved: boolean): void {
+  const linking = changes.filter((c) => fieldType(c.field).cls.linksBoards);
+  if (moved || linking.length) {
+    noteWritten(ctx, row.id, null);
+    const linked = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => (x && typeof x === "object" ? (x as { id?: unknown }).id : x)).filter((x): x is string => typeof x === "string");
+    for (const c of linking) for (const other of [...linked(c.old), ...linked(c.new)]) noteWritten(ctx, other, null);
+    return;
+  }
+  noteWritten(ctx, row, changes.map((c) => c.field.id));
+}
+
 export class RowService {
   private copying = false;
   private touched = new Map<string, string>();
@@ -155,10 +172,12 @@ export class RowService {
 
   // ── board size ──
   /** Refuse a write that would take a board past MAX_BOARD_ROWS live rows (`need`: board id → rows added). The
-   *  TenantDO runs one request at a time, so no lock is needed. */
-  ensureRoom(need: Map<string, number>): void {
+   *  TenantDO runs one request at a time, so no lock is needed. `adds`: the rows are new, so an almost full database
+   *  refuses them too (`checkDbRoom`); a restore from the trash or a move to another board adds no data. */
+  ensureRoom(need: Map<string, number>, adds = true): void {
     const want = [...need].filter(([, n]) => n > 0);
     if (!want.length) return;
+    if (adds) checkDbRoom(this.ctx);
     const live = new Map(this.db.raw<{ board_id: string; n: number }>(
       `SELECT board_id, count(*) AS n FROM "row" WHERE board_id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL GROUP BY board_id`,
       ids(want.map(([b]) => b))).map((r) => [r.board_id, r.n]));
@@ -248,6 +267,7 @@ export class RowService {
   create(board: Board, values: Record<string, unknown> | null = null, opts: { groupId?: string | null; parentRowId?: string | null;
     position?: number | null; refused?: Record<string, string> } = {}): Row {
     this.ensureRoom(new Map([[board.id, 1]]));
+    noteItemsWritten(this.ctx, 1);
     let groupId = opts.groupId ?? null;
     let parentRowId = opts.parentRowId ?? null;
     if (board.kind === "subitems") {
@@ -287,6 +307,7 @@ export class RowService {
    *  one, for imports. On a subitems board `parents` gives each item's parent row. Values a column refuses are left out
    *  and returned as [item index, column name, message]. */
   createMany(board: Board, items: [Record<string, unknown>, string | null][], parents?: string[] | null): [Row[], [number, string, string][]] {
+    noteItemsWritten(this.ctx, items.length);
     if ((board.kind === "subitems") !== Boolean(parents)) throw new Invalid(parents ? "Only subitems have parent rows" : "Subitems need their parent rows");
     if (parents && parents.length !== items.length) throw new Invalid("Give one parent row per subitem");
     this.ensureRoom(new Map([[board.id, items.length]]));
@@ -373,6 +394,7 @@ export class RowService {
     parentRowId?: string | null; graph?: DataGraph } = {}): Change[] {
     const stored = getRow(this.ctx, row.id);
     if (!stored) throw new NotFound("Item not found");
+    noteItemsWritten(this.ctx, 1);
     for (const k of SAVED_COLUMNS) (row as unknown as Record<string, unknown>)[k] = stored[k];
     const board = this.board(row.board_id);
     let graph = opts.graph;
@@ -416,6 +438,7 @@ export class RowService {
       row.updated_by = this.actor.user_id;
       row.updated_at = nowIso();
     }
+    if (changes.length) noteChanges(this.ctx, row, changes, Boolean(groupChange || oldParentId));
     for (const c of changes) activity.log(this.ctx, row, this.actor, "updated", { change: c });
     saveRow(this.ctx, row);
     graph.noteTitle(row);
@@ -439,6 +462,7 @@ export class RowService {
   deleteMany(board: Board, rows: Row[], meta: Record<string, unknown> | null = null): Row[] {
     rows = rows.filter((r) => !r.deleted_at);
     if (!rows.length) return [];
+    noteItemsWritten(this.ctx, rows.length);
     const now = nowIso();
     const rowIds = rows.map((r) => r.id);
     const by = this.actor.user_id;
@@ -456,6 +480,7 @@ export class RowService {
   }
 
   restore(row: Row): void {
+    noteItemsWritten(this.ctx, 1);
     const board = this.board(row.board_id);
     const deletedAt = row.deleted_at;
     if (deletedAt && row.parent_row_id) {
@@ -471,7 +496,7 @@ export class RowService {
         `SELECT board_id, count(*) AS n FROM "row" WHERE parent_row_id = ? AND deleted_at = ? GROUP BY board_id`, row.id, deletedAt)) {
         need.set(c.board_id, (need.get(c.board_id) ?? 0) + c.n);
       }
-      this.ensureRoom(need);
+      this.ensureRoom(need, false);
     }
     row.deleted_at = null;
     row.deleted_by = null;
@@ -569,6 +594,7 @@ export class RowService {
     const fresh = new Map(rowsByIds(this.ctx, rows.map((r) => r.id)).map((r) => [r.id, r]));
     rows = rows.map((r) => fresh.get(r.id)).filter((r): r is Row => Boolean(r) && !r!.deleted_at && !r!.parent_row_id && r!.board_id !== target.id);
     if (!rows.length) return [];
+    noteItemsWritten(this.ctx, rows.length);
     const groups = this.db.raw<{ id: string }>("SELECT id FROM board_group WHERE board_id = ? ORDER BY position", target.id).map((g) => g.id);
     if (!groups.length) throw new Invalid("The board has no group to move items to");
     if (opts.groupId && !groups.includes(opts.groupId)) throw new Invalid("Group not found on this board");
@@ -576,7 +602,7 @@ export class RowService {
     if (children.length && !opts.subitemsTarget) throw new Invalid("The board needs a subitems board for these items' subitems");
     const need = new Map([[target.id, rows.length]]);
     if (opts.subitemsTarget) need.set(opts.subitemsTarget.id, children.filter((c) => !c.deleted_at).length);
-    this.ensureRoom(need);
+    this.ensureRoom(need, false);
     const start = this.nextPos(target.id, null);
     const refused = this.move(rows, target, columns, rows.map((_, i) => [opts.groupId || groups[0], start + i]));
     if (children.length) refused.push(...this.move(children, opts.subitemsTarget!, columns, children.map((c) => [null, c.position])));

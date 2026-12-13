@@ -1,12 +1,13 @@
-import { ChatBubbleIcon, DragHandleDots2Icon, ListBulletIcon, MixerVerticalIcon, PlusIcon } from "@radix-ui/react-icons";
+import { ArrowLeftIcon, ArrowRightIcon, ChatBubbleIcon, DotsHorizontalIcon, DragHandleDots2Icon, ListBulletIcon, MixerVerticalIcon, PlusIcon } from "@radix-ui/react-icons";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Popover } from "radix-ui";
-import { memo, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { BOARD_FULL_HINT, useBoardCtx } from "../board/context";
 import { CellEditProvider, CellEditor } from "../board/CellEditor";
 import { useStableFn } from "../board/gridShared";
 import { isSearching, noMatchText } from "../board/searchGroups";
 import { HoverScroll, PopoverBox } from "../components/ui/HoverScroll";
+import { ActionMenu, WithContextMenu, type MenuEntry } from "../components/ui/menu";
 import { Checkbox, Select, SwitchRow } from "../components/ui/primitives";
 import { TypeIcon } from "../fields/icons";
 import { textWidth } from "../fields/measure";
@@ -26,6 +27,15 @@ function moveBeside(list: string[], id: string, target: string, after: boolean):
   if (at < 0) return list;
   rest.splice(after ? at + 1 : at, 0, id);
   return rest;
+}
+
+/** The column order after a column's menu moves `col` one place left (-1) or right (1), as a drag beside its neighbor
+ *  does. null at an end. */
+export function stepColumn(columns: string[], col: string, dir: -1 | 1): string[] | null {
+  const i = columns.indexOf(col);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= columns.length) return null;
+  return moveBeside(columns, col, columns[j], dir > 0);
 }
 
 /** `search`: the search text that `rows` already match. The columns stay during a search (they are the values a card can
@@ -48,6 +58,18 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
     const after = colOver?.col === target ? colOver.after : false;
     if (colDrag && colDrag !== target) setConfig({ ...config, kanban: { ...k, columns: moveBeside(columns, colDrag, target, after) } });
     endColDrag();
+  };
+  /** The column menu's Move left and Move right: the keyboard's way to do what the drag of a column head does. */
+  const columnMenu = (col: string): MenuEntry[] => {
+    const to = (dir: -1 | 1) => {
+      const next = stepColumn(columns, col, dir);
+      if (next) setConfig({ ...config, kanban: { ...k, columns: next } });
+    };
+    const i = columns.indexOf(col);
+    return [
+      { label: "Move left", icon: <ArrowLeftIcon />, disabled: i <= 0, onSelect: () => to(-1) },
+      { label: "Move right", icon: <ArrowRightIcon />, disabled: i < 0 || i >= columns.length - 1, onSelect: () => to(1) },
+    ];
   };
 
   const buckets = useMemo(() => {
@@ -116,14 +138,19 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
             }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOverCol(null); }}
             onDrop={(e) => { e.preventDefault(); if (colDrag) dropColumn(col); else drop(col); }}>
-            <header className="kanban-col-head" draggable title="Drag to reorder columns"
-              onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/x-kanban-column", col); setColDrag(col); }}
-              onDragEnd={endColDrag}>
-              <DragHandleDots2Icon className="kanban-col-grip" />
-              <span className="kanban-col-dot" />
-              <span className="truncate">{opt?.label ?? "No value"}</span>
-              <span className="count">{list.length}</span>
-            </header>
+            <WithContextMenu items={() => columnMenu(col)}>
+              <header className="kanban-col-head" draggable title="Drag to reorder columns"
+                onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/x-kanban-column", col); setColDrag(col); }}
+                onDragEnd={endColDrag}>
+                <DragHandleDots2Icon className="kanban-col-grip" />
+                <span className="kanban-col-dot" />
+                <span className="truncate">{opt?.label ?? "No value"}</span>
+                <span className="count">{list.length}</span>
+                <ActionMenu items={columnMenu(col)} align="end">
+                  <button className="btn ghost icon sm kanban-col-more" aria-label={`Options for ${opt?.label ?? "No value"}`}><DotsHorizontalIcon /></button>
+                </ActionMenu>
+              </header>
+            </WithContextMenu>
             <KanbanCards list={list} renderCard={renderCard} dragId={dragId} estimate={44 + cardFields.length * 30}>
               {ctx.canEdit && (
                 <button className="btn ghost sm kanban-add" disabled={ctx.full} title={ctx.full ? BOARD_FULL_HINT : undefined} onClick={() => setCreating(col)}><PlusIcon /> New item</button>
@@ -146,15 +173,20 @@ const KanbanCard = memo(function KanbanCard({ row: r, dragging, draggable, hasSu
   row: Row; dragging: boolean; draggable: boolean; hasSubitems: boolean; cardFields: Field[]; showLabels: boolean;
   onDragStart: (id: string) => void; onDragEnd: () => void; onOpen: (id: string) => void;
 }) {
+  // The same item can show in two boards of one page (widgets): ids come from useId, not from the row.
+  const uid = useId();
   return (
     <article className={cx("kanban-card", dragging && "dragging")} draggable={draggable}
-      tabIndex={0} role="button" aria-label={`Open ${r.title || "item"}`}
+      // Not role="button": a button's content is flattened, and the card holds its columns' values. The card is named by
+      // its title, and its description says how to open it.
+      tabIndex={0} aria-labelledby={`${uid}-title`} aria-describedby={`${uid}-help`}
       onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/x-row", r.id); onDragStart(r.id); }}
       onDragEnd={onDragEnd}
       onClick={() => onOpen(r.id)}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(r.id); } }}>
       <div className="kanban-card-top">
-        <div className="kanban-card-title">{r.title || <span className="subtle">Untitled</span>}</div>
+        <div className="kanban-card-title" id={`${uid}-title`}>{r.title || <span className="subtle">Untitled</span>}</div>
+        <span id={`${uid}-help`} className="sr-only">Press Enter to open the item.</span>
         <CardCounts row={r} hasSubitems={hasSubitems} />
       </div>
       {cardFields.length > 0 && (

@@ -13,13 +13,14 @@ import { Visibility, getFolder, joinFolder, notebookScope, pageFolder, rowGate, 
 import { type Actor, trusted } from "./actor";
 import { Conflict, Forbidden, Invalid } from "./errors";
 import { NOTEBOOK_CREATED, NOTEBOOK_DELETED, NOTEBOOK_EDITED, NOTEBOOK_RESTORED, NOTEBOOK_UPDATED, domainEvent, enqueue, eventToDict, publish } from "./events";
-import { canReadFile, fileRef, markForCheck } from "./files";
+import { canReadFile, fileRef, markForCheck, markHeld } from "./files";
 import { DataGraph } from "./graph";
 import { getMembership } from "./memberships";
 import * as mentions from "./mentions";
 import { nextNavPosition } from "./positions";
 import { forget } from "./publicLinks";
 import { type RefKind, tokens } from "./refs";
+import * as audit from "./audit";
 
 export const MAX_BODY = 500_000; // characters
 export const MAX_REFS = 500; // resolved per kind and read
@@ -167,7 +168,7 @@ export class NotebookService {
       throw new Conflict("Someone else changed this notebook while you were editing", { details: { version: nb.version } });
     }
     const oldBody = nb.body;
-    const oldScope = notebookScope(this.ctx, nb), oldFolder = nb.folder_id;
+    const oldScope = notebookScope(this.ctx, nb), oldFolder = nb.folder_id, oldVisibility = nb.visibility;
     if ("folder_id" in changes) {
       const fid = (changes.folder_id ?? null) as string | null;
       delete changes.folder_id;
@@ -197,6 +198,7 @@ export class NotebookService {
     }
     nb.updated_by = this.actor.user_id;
     this.save(nb);
+    audit.visibilityChanged(this.ctx, this.actor, "notebook", nb, oldVisibility);
     // Content edits don't change who sees what, so the live feed relays them without re-checking visibility.
     this.event(nb, onlyBody ? NOTEBOOK_EDITED : NOTEBOOK_UPDATED, moved || nb.folder_id !== oldFolder);
     this.tellMentioned(nb, oldBody);
@@ -234,6 +236,7 @@ export class NotebookService {
     const kept = new Set(files);
     const dropped = [...had].filter((f) => !kept.has(f));
     if (dropped.length) markForCheck(this.ctx, dropped);
+    markHeld(this.ctx, nb.workspace_id, added);
     nb.file_ids = files;
   }
 

@@ -54,6 +54,16 @@ interface Pending {
   usable_by?: string;
   read_only?: boolean;
   e: number;
+  /** The name of the app in the manifest, for the message after a failed conversion. */
+  app?: string;
+  /** A conversion was tried and got no answer, or a server error: GitHub may hold the app already. */
+  tried?: boolean;
+}
+
+/** Deletes the setups whose time is over (`e`): a person who closes GitHub's page leaves one. */
+function dropExpired(ctx: Ctx, now = Math.floor(Date.now() / 1000)): void {
+  ctx.db.run(`DELETE FROM _meta WHERE key >= 'gh_manifest:' AND key < 'gh_manifest;'
+    AND COALESCE(CASE WHEN json_valid(value) THEN json_extract(value, '$.e') END, 0) < ?`, now);
 }
 
 const encode = (data: Record<string, unknown>) => crypto.b64url(new TextEncoder().encode(JSON.stringify(data)));
@@ -76,8 +86,11 @@ export async function startManifest(ctx: Ctx, workspaceId: string, actor: Actor,
   const payload = encode({ k: MANIFEST_KIND, w: workspaceId, u: actor.user_id ?? null, n: nonce, e, ...connections.stateSession(actor, true) });
   const state = `${payload}.${await crypto.mac(ctx, payload)}`;
   const pending: Pending = { w: workspaceId, u: actor.user_id ?? null, name: String(opts.name ?? "").trim().slice(0, 200) || "GitHub", hook, org,
-    ...(opts.usable_by ? { usable_by: opts.usable_by } : {}), ...(opts.read_only !== undefined ? { read_only: Boolean(opts.read_only) } : {}), e };
-  ctx.db.setMeta(metaKey(nonce), pending);
+    ...(opts.usable_by ? { usable_by: opts.usable_by } : {}), ...(opts.read_only !== undefined ? { read_only: Boolean(opts.read_only) } : {}), e, app: appName };
+  ctx.db.tx(() => {
+    dropExpired(ctx);
+    ctx.db.setMeta(metaKey(nonce), pending);
+  });
   const callback = `${origin}/integrations/callback`;
   const manifest = {
     name: appName,
@@ -157,11 +170,19 @@ export async function completeManifest(ctx: Ctx, workspaceId: string, actor: Act
   if (!/^[A-Za-z0-9_-]{1,200}$/.test(String(code ?? ""))) throw new Invalid("GitHub did not send the code of the new app");
 
   const { api } = githubBases(ctx.env);
+  const appName = pending.app ? `“${pending.app}”` : "the new app";
+  /** No answer or a server error: GitHub may have made the app, or not. The setup stays for one more try of the same
+   *  page within its time, and the message names the app that GitHub can hold (INTG-8). */
+  const unsure = (why: string): IntegrationError => {
+    if (pending.e > Date.now() / 1000) ctx.db.setMeta(key, { ...pending, tried: true });
+    return new IntegrationError(`${why}. Try again. If it fails again, GitHub can hold ${appName} without a connection here: ` +
+      "delete it in GitHub (Settings → Developer settings → GitHub Apps), then start again");
+  };
   let r: Response;
   try {
     r = await fetch(`${api}/app-manifests/${encodeURIComponent(code)}/conversions`, { method: "POST", headers: GITHUB_HEADERS });
   } catch (e) {
-    throw new IntegrationError(`Couldn't reach GitHub: ${e instanceof Error ? e.name : "Error"}`);
+    throw unsure(`Couldn't reach GitHub (${e instanceof Error ? e.name : "Error"})`);
   }
   let app: Record<string, any> = {};
   try {
@@ -169,9 +190,11 @@ export async function completeManifest(ctx: Ctx, workspaceId: string, actor: Act
   } catch {
     app = {};
   }
+  if (r.status >= 500) throw unsure(`GitHub did not give the new app's keys (HTTP ${r.status})`);
   if (r.status !== 201 && r.status !== 200) {
     throw new IntegrationError(r.status === 404 || r.status === 422
-      ? "GitHub refused the new app's code (it is used or older than an hour): start again"
+      ? `GitHub refused the new app's code (it is used or older than an hour): start again${pending.tried
+        ? `. An earlier try got no answer, so GitHub can hold ${appName} without a connection here: delete it in GitHub (Settings → Developer settings → GitHub Apps)` : ""}`
       : `GitHub did not give the new app's keys (HTTP ${r.status})`);
   }
   const creds = {

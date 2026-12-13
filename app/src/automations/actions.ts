@@ -18,7 +18,7 @@ import { moveItems } from "../services/moves";
 import { NotebookService } from "../services/notebooks";
 import * as refs from "../services/refs";
 import { RowService } from "../services/rows";
-import { BlockedURL, HIDDEN, SendError, eventPayload, send } from "../services/webhooks";
+import { BlockedURL, HIDDEN, SendError, eventPayload, outbound, send } from "../services/webhooks";
 import type { TokenContext } from "./tokens";
 
 export type Setting = Record<string, any>;
@@ -376,7 +376,7 @@ export class SendWebhook extends Action {
     const save = (patch: Record<string, unknown>) => a.ctx.db.update("webhook_delivery", patch, "id = ?", id);
     let res;
     try {
-      res = await send(url, { method, body, headers, event: a.event.type });
+      res = await send(url, { method, body, headers, event: a.event.type, depth: a.actor.depth, net: outbound(a.ctx) });
     } catch (e) {
       if (!(e instanceof BlockedURL) && !(e instanceof SendError)) throw e;
       save({ status: "failed", response_body: e instanceof BlockedURL ? `BlockedURL: ${e.message}` : e.message });

@@ -38,11 +38,13 @@ export function useRowActions(board: Board, opts: { openRow?: (id: string) => vo
     }, { failed: "Action failed", ok: "Duplicated" }),
     remove: async (row: Row) => {
       if (!(await confirm({ title: `Delete “${row.title}”?`, description: "It moves to the trash with its subitems.", confirm: "Delete", danger: true }))) return;
-      await apiAction(async () => {
+      const done = await apiAction(async () => {
         await api.del(`/rows/${row.id}`);
         rowRemoved(qc, row);
-      }, { failed: "Action failed", ok: "Moved to trash" });
-      opts.onDeleted?.();
+        return true;
+      }, { failed: "Couldn't delete the item", ok: "Moved to trash" });
+      // A failed delete keeps the item panel open on the item.
+      if (done) opts.onDeleted?.();
     },
     setGroup: (row: Row, groupId: string) => update.mutate({ rowId: row.id, group_id: groupId }),
     copyLink: (row: Row) => copy(`${location.origin}/rows/${row.id}`).then(() => toast.info("Link copied"), (e) => toast.error("Couldn't copy", e)),

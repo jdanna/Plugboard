@@ -9,6 +9,40 @@ import { backfill, ready, searchSql, settle, valueSql } from "../src/services/co
 import { type Filter, lightFilters } from "../src/services/filters";
 import { T0, addRow, agree, board, ctx, db, field, graph, link, seed } from "./rowQueryWorld";
 
+describe("plain pages of a board (PERF-1: a later page sorts ids, then loads its rows by id)", () => {
+  it("each page holds the same rows, in the same order and with the same content, as the JS reference", () => {
+    const w = seed();
+    const all = rowQuery(ctx, w.main, { limit: 1000 }, null, { useSql: false });
+    for (const [offset, limit] of [[0, 7], [1, 7], [5, 20], [37, 50], [150, 50], [159, 1], [160, 10], [500, 5]]) {
+      const js = rowQuery(ctx, w.main, { offset, limit }, null, { useSql: false });
+      const sql = rowQuery(ctx, w.main, { offset, limit });
+      expect(sql[1], `${offset}/${limit}`).toEqual(js[1]);
+      expect(sql[0].map((r) => r.id)).toEqual(sql[1]);
+      expect(sql[0]).toEqual(all[0].slice(offset, offset + limit));
+      expect(sql[3]).toBe(js[3]);
+    }
+    // A group's pages too.
+    const group = db.value<string>("SELECT group_id FROM \"row\" WHERE board_id = ? AND group_id IS NOT NULL LIMIT 1", w.main.id)!;
+    const js = rowQuery(ctx, w.main, { group_id: group, offset: 2, limit: 5 }, null, { useSql: false });
+    expect(rowQuery(ctx, w.main, { group_id: group, offset: 2, limit: 5 })[1]).toEqual(js[1]);
+  });
+
+  it("a later page reads no whole row in its sort", () => {
+    const w = seed();
+    const seen: string[] = [];
+    const raw = db.raw.bind(db);
+    db.raw = ((q: string, ...p: never[]) => (seen.push(q), raw(q, ...p))) as typeof db.raw;
+    try {
+      rowQuery(ctx, w.main, { offset: 40, limit: 10 });
+    } finally {
+      db.raw = raw;
+    }
+    const sorted = seen.filter((q) => q.includes("ORDER BY") && q.includes(`FROM "row" r`));
+    expect(sorted.length).toBe(1);
+    expect(sorted[0]).toMatch(/^SELECT r\.id FROM/);
+  });
+});
+
 describe("row queries in SQL agree with the JS reference", () => {
   it("SQL reads stored, system and kept columns", () => {
     const w = seed();

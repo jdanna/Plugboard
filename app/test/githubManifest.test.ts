@@ -83,4 +83,42 @@ describe("Create the GitHub App for me", () => {
     await expect(completeManifest(ctx(), WS, admin, state, "mcode-unknown")).rejects.toThrow(/refused the new app's code/);
     expect(db.value("SELECT COUNT(*) FROM integration_connection")).toBe(0);
   });
+
+  it("a new start deletes the setups whose time is over (INTG-8)", async () => {
+    const count = () => db.value<number>("SELECT COUNT(*) FROM _meta WHERE key LIKE 'gh_manifest:%'");
+    await startManifest(ctx(), WS, admin, {});
+    expect(count()).toBe(1);
+    db.run("UPDATE _meta SET value = json_set(value, '$.e', 1) WHERE key LIKE 'gh_manifest:%'");
+    db.setMeta("gh_manifestx", "keep"); // another key: not a setup
+    await startManifest(ctx(), WS, admin, {});
+    expect(count()).toBe(1);
+    expect(db.meta("gh_manifestx")).toBe("keep");
+  });
+
+  it("a conversion without an answer keeps the setup for one more try, and names the app (INTG-8)", async () => {
+    const form = await startManifest(ctx(), WS, admin, { app_name: "Plugboard Acme" });
+    const state = new URL(form.action_url).searchParams.get("state")!;
+    const code = gh.manifestCode(JSON.parse(form.manifest));
+    const real = gh.fetch;
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("network");
+    });
+    await expect(completeManifest(ctx(), WS, admin, state, code)).rejects.toThrow(/Couldn't reach GitHub.*“Plugboard Acme”/);
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 502 }));
+    await expect(completeManifest(ctx(), WS, admin, state, code)).rejects.toThrow(/HTTP 502.*Try again/);
+    vi.stubGlobal("fetch", real);
+    const r = await completeManifest(ctx(), WS, admin, state, code);
+    expect(r.connection.provider).toBe("github");
+    await expect(completeManifest(ctx(), WS, admin, state, code)).rejects.toThrow(/expired or was already used/);
+  });
+
+  it("a refused code after a try without an answer names the app that GitHub can hold (INTG-8)", async () => {
+    const form = await startManifest(ctx(), WS, admin, { app_name: "Plugboard Acme" });
+    const state = new URL(form.action_url).searchParams.get("state")!;
+    const real = gh.fetch;
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 503 }));
+    await expect(completeManifest(ctx(), WS, admin, state, "mcode-unknown")).rejects.toThrow(/HTTP 503/);
+    vi.stubGlobal("fetch", real);
+    await expect(completeManifest(ctx(), WS, admin, state, "mcode-unknown")).rejects.toThrow(/refused the new app's code.*“Plugboard Acme”.*delete it/);
+  });
 });

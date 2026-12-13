@@ -704,6 +704,7 @@ export class CreatedByField extends SystemField {
   static override description = "Who created the row";
   static override attr: keyof Row = "created_by";
   static override operators = ["contains", "not_contains", "empty", "not_empty"];
+  static override showsNames = true;
 
   override formulaValue(value: unknown, graph: DataGraph): unknown {
     return value ? graph.userName(String(value)) : null;

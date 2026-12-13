@@ -12,7 +12,7 @@ import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Skeleton } from "../components/ui/primitives";
 import { hoverKeyFree, hovered } from "../lib/hoverKeys";
 import { cx } from "../lib/util";
-import { FrameContext, type FrameCtx } from "./frame";
+import { FrameContext, MAX_H, MIN, type FrameCtx } from "./frame";
 import { minWidth, useWidgetModules, widgetComponent } from "./registry";
 import type { Widget } from "./types";
 
@@ -21,8 +21,6 @@ const ROW = 40;
 /** The shortest a row gets when the layout is sized to the window (`fill`); a layout needing less scrolls. */
 const FILL_MIN = 24;
 const COLS = 12;
-const MIN = { h: 3 };
-const MAX_H = 40;
 const MAX_Y = 500;
 /** Narrower than this (px), widgets stack in one column at their own heights and can't be moved. */
 const NARROW = 640;
@@ -99,6 +97,27 @@ export function closeGaps(widgets: Widget[]): Widget[] {
   return readingOrder(boxes).map((b) => ({ ...byId.get(b.id)!, x: b.x, y: b.y }) as Widget);
 }
 
+export type Step = "left" | "right" | "up" | "down";
+
+/** The layout after the widget's menu moves `id` one step: the keyboard's way to do what a drag does. Left and right
+ *  move it one column. Up takes the place of the nearest widget above it in the same columns, which goes below it;
+ *  down lets the nearest widget below it do that. null: it cannot move that way. */
+export function stepLayout(boxes: Box[], id: string, dir: Step): Box[] | null {
+  const cur = boxes.find((b) => b.id === id);
+  if (!cur) return null;
+  if (dir === "left" || dir === "right") {
+    const x = cur.x + (dir === "left" ? -1 : 1);
+    return x < 0 || x + cur.w > COLS ? null : settle(boxes, { ...cur, x });
+  }
+  const nearest = (list: Box[], key: (b: Box) => number) => list.sort((a, b) => key(a) - key(b) || a.x - b.x)[0];
+  if (dir === "up") {
+    const above = nearest(boxes.filter((b) => b.id !== id && sharesColumns(b, cur) && b.y < cur.y), (b) => cur.y - b.y);
+    return above ? settle(boxes, { ...cur, y: above.y }) : null;
+  }
+  const below = nearest(boxes.filter((b) => b.id !== id && sharesColumns(b, cur) && b.y > cur.y), (b) => b.y - cur.y);
+  return below ? stepLayout(boxes, below.id, "up") : null;
+}
+
 /** The layout a gesture shows (and leaves when it ends) for a grid whose columns are `colW` px wide. Always worked out
  *  from the layout before the gesture, so widgets pushed aside come back when the pointer moves on. */
 function gestureLayout(start: Box[], g: Gesture, colW: number, row: number, floor: Floor): Box[] {
@@ -161,12 +180,15 @@ interface CellActions {
   change: (id: string, patch: Partial<Widget>, immediate?: boolean) => void;
   setMinHeight: (id: string, px: number) => void;
   remove: (id: string) => void;
+  step: (id: string, dir: Step) => void;
 }
 
 /** One widget's card. Takes plain values and stable actions only: a pointer move during a drag re-renders the cards that
  *  move, not every widget. */
-const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maximized, hidden, resizeW, resizeH, left, top, width, height, actions, near, Component }: {
+const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maximized, hidden, resizeW, resizeH, left, top, width, height, actions, near, narrow, Component }: {
   w: Widget; editable: boolean; gesture: Gesture["kind"] | null; shaded: boolean; maximized: boolean; hidden: boolean;
+  /** One column (a narrow window): every widget is as wide as the grid, so it cannot move left or right. */
+  narrow: boolean;
   resizeW: number | null; resizeH: number | null; left: number; top: number; width: number; height: number; actions: CellActions;
   /** False: the card is far from the visible part of the page, so the widget does not mount yet (`lazy`). */
   near: boolean;
@@ -183,7 +205,9 @@ const WidgetCell = memo(function WidgetCell({ w, editable, gesture, shaded, maxi
     onChange: (patch, immediate) => actions.change(id, patch, immediate),
     setMinHeight: (px) => actions.setMinHeight(id, px),
     onRemove: () => actions.remove(id),
-  }), [w, id, editable, gesture, shaded, maximized, resizeW, resizeH, actions]);
+    onStep: (dir) => actions.step(id, dir),
+    steps: narrow ? ["up", "down"] : ["left", "right", "up", "down"],
+  }), [w, id, editable, gesture, shaded, maximized, resizeW, resizeH, actions, narrow]);
   const style: CSSProperties = { width, height, transform: `translate(${left}px, ${top}px)` };
   return (
     <div className={cx("widget-cell", gesture && `is-${gesture}`, hidden && "hidden")} style={style} inert={hidden} data-widget-id={id}>
@@ -435,7 +459,12 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
     setMinRows((m) => (m[id] === n ? m : { ...m, [id]: n }));
   });
   const remove = useStable((id: string) => { glide(); onChange(widgets.filter((x) => x.id !== id), true); });
-  const actions = useMemo<CellActions>(() => ({ shade, maximize, begin, change, setMinHeight, remove }), [shade, maximize, begin, change, setMinHeight, remove]);
+  const step = useStable((id: string, dir: Step) => {
+    const next = stepLayout(start, id, dir);
+    if (next) commit(next);
+  });
+  const actions = useMemo<CellActions>(() => ({ shade, maximize, begin, change, setMinHeight, remove, step }),
+    [shade, maximize, begin, change, setMinHeight, remove, step]);
 
   const place = (r: Rect): React.CSSProperties =>
     ({ width: r.width, height: r.height, transform: `translate(${r.left}px, ${r.top}px)` });
@@ -463,7 +492,7 @@ export function WidgetGrid({ widgets, onChange, editable = true, className, fill
     return (
       <WidgetCell key={w.id} w={w} editable={editable} gesture={mine?.kind ?? null} shaded={shaded.has(w.id)} maximized={maximized === w.id}
         hidden={!!maximized && maximized !== w.id} resizeW={mine?.kind === "resize" ? b.w : null} resizeH={mine?.kind === "resize" ? b.h : null}
-        left={r.left} top={r.top} width={r.width} height={r.height} actions={actions} near={isNear(w.id)} Component={widgetComponent(w.type)} />
+        left={r.left} top={r.top} width={r.width} height={r.height} actions={actions} near={isNear(w.id)} narrow={narrow} Component={widgetComponent(w.type)} />
     );
   });
 

@@ -15,7 +15,7 @@
  *  - its repository is not one the connection knows yet (the list of repositories can be a day old).
  *  Workflow runs and releases have their own rule (stage3.ts `stage3HintsWanted`). Synchronous, database reads only. */
 import type { Ctx } from "../../ctx";
-import { ids } from "../../db/sql";
+import { type Db, ids } from "../../db/sql";
 import type { IntegrationConnection } from "../../models";
 import type { SyncHints } from "../base";
 import { ANY_KIND_SQL } from "./entities";
@@ -43,6 +43,51 @@ function kindOf(event: string): "Issue" | "PullRequest" | "Milestone" | "refs" |
   }
 }
 
+/** What the refs of webhooks are compared with, for each connection, kept in memory while the database has no new write
+ *  (`Db.writes`): the head commits of the cached pull requests, and the cached issue and pull request numbers
+ *  (`<repo id>#<n>` and `<lower repo name>#<n>`). One scan builds each set; a burst of `status` and `check_suite` webhooks
+ *  that no board wants then reads nothing. */
+interface Known {
+  writes: number;
+  heads?: Set<string>;
+  numbers?: Set<string>;
+}
+const KNOWN = new WeakMap<Db, Map<string, Known>>();
+
+function known(ctx: Ctx, connId: string): Known {
+  let byConn = KNOWN.get(ctx.db);
+  if (!byConn) KNOWN.set(ctx.db, (byConn = new Map()));
+  let k = byConn.get(connId);
+  if (!k || k.writes !== ctx.db.writes) {
+    if (k) byConn.clear(); // every entry is older than the write
+    byConn.set(connId, (k = { writes: ctx.db.writes }));
+  }
+  return k;
+}
+
+function cachedHeads(ctx: Ctx, connId: string): Set<string> {
+  const k = known(ctx, connId);
+  k.heads ??= new Set(ctx.db.raw<{ v: unknown }>(`SELECT json_extract(fields, '$.head_sha') AS v FROM external_record
+      WHERE connection_id = ? AND entity = 'PullRequest' AND deleted = 0`, connId).filter((r) => typeof r.v === "string" && r.v).map((r) => String(r.v)));
+  return k.heads;
+}
+
+function cachedNumbers(ctx: Ctx, connId: string): Set<string> {
+  const k = known(ctx, connId);
+  if (!k.numbers) {
+    k.numbers = new Set();
+    for (const r of ctx.db.raw<{ n: unknown; id: unknown; repo: unknown }>(`SELECT json_extract(fields, '$.number') AS n,
+        json_extract(fields, '$.repo_id') AS id, json_extract(fields, '$.repo') AS repo FROM external_record
+        WHERE connection_id = ? AND entity IN ('Issue', 'PullRequest') AND deleted = 0`, connId)) {
+      if (r.n === null || r.n === undefined) continue;
+      const n = Number(r.n);
+      if (typeof r.id === "string" && r.id) k.numbers.add(`${r.id}#${n}`);
+      if (typeof r.repo === "string" && r.repo) k.numbers.add(`${r.repo.toLowerCase()}#${n}`);
+    }
+  }
+  return k.numbers;
+}
+
 export function coreHintsWanted(ctx: Ctx, conn: IntegrationConnection, hints: SyncHints, provider = "github"): boolean {
   const events = hints.events ?? [];
   if (!events.length) return true;
@@ -61,14 +106,13 @@ export function coreHintsWanted(ctx: Ctx, conn: IntegrationConnection, hints: Sy
       AND external_id IN (SELECT value FROM json_each(?)) LIMIT 1`, conn.id, ids(records)) !== undefined) return true;
   for (const ref of hints.refs ?? []) {
     const commit = splitRef(ref);
-    if (commit && ctx.db.value(`SELECT 1 FROM external_record WHERE connection_id = ? AND entity = 'PullRequest' AND deleted = 0
-        AND json_extract(fields, '$.head_sha') = ? LIMIT 1`, conn.id, commit.sha) !== undefined) return true;
+    if (commit && cachedHeads(ctx, conn.id).has(commit.sha)) return true;
     const issue = /^([^#@\s]+\/[^#@\s]+)#(\d+)$/.exec(ref);
     if (issue) {
       const repo = index.resolve(issue[1]);
-      if (ctx.db.value(`SELECT 1 FROM external_record WHERE connection_id = ? AND entity IN ('Issue', 'PullRequest') AND deleted = 0
-          AND json_extract(fields, '$.number') = ? AND (json_extract(fields, '$.repo_id') = ? OR lower(json_extract(fields, '$.repo')) = ?) LIMIT 1`,
-        conn.id, Number(issue[2]), repo?.node_id ?? "", (repo?.name ?? issue[1]).toLowerCase()) !== undefined) return true;
+      const numbers = cachedNumbers(ctx, conn.id);
+      const n = Number(issue[2]);
+      if ((repo?.node_id && numbers.has(`${repo.node_id}#${n}`)) || numbers.has(`${(repo?.name ?? issue[1]).toLowerCase()}#${n}`)) return true;
     }
   }
   // Without a known repository (a repository new to the installation) a record kind that anything watches is read.

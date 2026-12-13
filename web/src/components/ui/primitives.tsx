@@ -23,8 +23,10 @@ function overlayOnly(e: { detail: { originalEvent: PointerEvent }; preventDefaul
   if (!(target instanceof Element && target.classList.contains("overlay"))) e.preventDefault();
 }
 
+const keep = (e: Event | { preventDefault: () => void }) => e.preventDefault();
+
 export function Modal({
-  open, onOpenChange, title, aside, description, children, wide, footer, className, onSubmitKey,
+  open, onOpenChange, title, aside, description, children, wide, footer, className, onSubmitKey, keepOpen,
 }: {
   open: boolean; onOpenChange: (o: boolean) => void; title: ReactNode; description?: ReactNode; children?: ReactNode; wide?: boolean; footer?: ReactNode;
   className?: string;
@@ -33,6 +35,9 @@ export function Modal({
   /** Ctrl+Enter (⌘+Enter on a Mac) anywhere in the dialog, its popovers too, unless something in it used the key. The
    *  focused field is blurred first, so an editor that saves on blur has saved; the call comes after that render. */
   onSubmitKey?: () => void;
+  /** Only the dialog's own buttons close it: a press outside and Escape do nothing. For a dialog that shows a secret
+   *  once (a new API key, a webhook's signing secret), where a slip would lose it. */
+  keepOpen?: boolean;
 }) {
   const submitKey = (e: React.KeyboardEvent) => {
     if (!onSubmitKey || e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.defaultPrevented || e.repeat
@@ -49,7 +54,8 @@ export function Modal({
             element's context menu (the sidebar's, a page's or a widget's). */}
         <Dialog.Overlay className="overlay" onContextMenu={stop} />
         <Dialog.Content className={cx("dialog", wide && "wide", className)} aria-describedby={undefined} onContextMenu={stop}
-          onOpenAutoFocus={aside ? focusPastAside : undefined} onPointerDownOutside={overlayOnly} onKeyDown={onSubmitKey ? submitKey : undefined}>
+          onOpenAutoFocus={aside ? focusPastAside : undefined} onPointerDownOutside={keepOpen ? keep : overlayOnly}
+          onInteractOutside={keepOpen ? keep : undefined} onEscapeKeyDown={keepOpen ? keep : undefined} onKeyDown={onSubmitKey ? submitKey : undefined}>
           {aside ? <div className="dialog-head">{heading}<div className="dialog-aside">{aside}</div></div> : heading}
           {description ? <Dialog.Description className="dialog-desc">{description}</Dialog.Description> : <div style={{ height: 14 }} />}
           {children}
@@ -175,7 +181,7 @@ export function Pill({ color, children, solid }: { color?: string | null; childr
 }
 
 export function Spinner() {
-  return <span className="spinner" aria-label="Loading" />;
+  return <span className="spinner" role="status" aria-label="Loading" />;
 }
 
 /** An upload under way: a ring filling with the share of its bytes sent (`progress`, 0 to 1) and the percentage, then, once

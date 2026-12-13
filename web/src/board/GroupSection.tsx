@@ -7,9 +7,10 @@ import { Spinner } from "../components/ui/primitives";
 import { useCreateRow } from "../lib/hooks";
 import { hoverKeyFree, hovered } from "../lib/hoverKeys";
 import type { Row } from "../lib/types";
-import { colorStyle, cx } from "../lib/util";
+import { colorStyle, cx, isEnter } from "../lib/util";
 import { isPublic } from "../lib/api";
 import { usePresetActions } from "./actions";
+import { editNewRow, gridTab, tableRows } from "./cellTab";
 import { BOARD_FULL_HINT, useBoardCtx, type AddTarget } from "./context";
 import { SubitemsSection } from "./Grid";
 import { GridRow } from "./GridRow";
@@ -25,8 +26,9 @@ const BOARD_SCROLLERS = ".board-body, .widget-body";
 const FIXED_BORDERS = 1;
 const FOCUSABLE = ['.cell-content[tabindex="0"]', ".status-cell", '[role="checkbox"]', ".btn-cell", ".stars button", ".cell-content"];
 
-/** Arrow-key navigation between cells (spreadsheet style). Escape on a focused cell (not editing it) lets go of it, so
- *  keys that give way to a focused cell (←/→ over groups, Space over widgets) work again. */
+/** Arrow-key navigation between cells (spreadsheet style); ↑ and ↓ go on into the groups above and below. Tab and
+ *  Shift+Tab open the next or previous cell's editor (`gridTab`, in the capture phase). Escape on a focused cell (not
+ *  editing it) lets go of it, so keys that give way to a focused cell (←/→ over groups, Space over widgets) work again. */
 function gridKeyNav(e: React.KeyboardEvent) {
   if (e.key === "Escape") {
     const t = e.target as HTMLElement;
@@ -40,15 +42,18 @@ function gridKeyNav(e: React.KeyboardEvent) {
   if (t.closest("input, textarea, select, [contenteditable]")) return;
   const cell = t.closest(".cell") as HTMLElement | null;
   const row = cell?.closest(".grid-row.body") as HTMLElement | null;
-  const frame = row?.closest(".grid-frame");
-  if (!cell || !row || !frame) return;
+  if (!cell || !row) return;
   const cells = Array.from(row.querySelectorAll<HTMLElement>(":scope > .cell"));
   let ci = cells.indexOf(cell) + dir[0];
   let target: HTMLElement | undefined;
   if (dir[1]) {
-    const rows = Array.from(frame.querySelectorAll<HTMLElement>(".grid-row.body")).filter((r) => r.closest(".grid-frame") === frame);
+    // The same column of the row above or below, also in another group. Groups render their own columns (a wide table
+    // renders only those near the view), so the column is found by its field, else by its place.
+    const rows = tableRows(row);
     const next = rows[rows.indexOf(row) + dir[1]];
-    target = next?.querySelectorAll<HTMLElement>(":scope > .cell")[cells.indexOf(cell)];
+    const id = cell.dataset.fieldId;
+    target = (id ? next?.querySelector<HTMLElement>(`:scope > .cell[data-field-id="${CSS.escape(id)}"]`) : null)
+      ?? next?.querySelectorAll<HTMLElement>(":scope > .cell")[cells.indexOf(cell)];
   } else {
     ci = Math.max(1, Math.min(cells.length - 2, ci));
     target = cells[ci];
@@ -469,7 +474,7 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
           scrolled under the pinned ones don't show beside them, and the table ends where a fixed-height group's box does. Subitem tables scroll sideways on their own. */}
       {showTable && !fixed && (
         <div className={cx("grid-scroll", !parentRowId && "shared-x")}>
-          <div className={cx("grid", parentRowId && "subitems-grid")} style={{ minWidth: gridWidth }} onKeyDown={gridKeyNav}>
+          <div className={cx("grid", parentRowId && "subitems-grid")} style={{ minWidth: gridWidth }} onKeyDown={gridKeyNav} onKeyDownCapture={gridTab}>
             {!parentRowId && <><div className="gutter-mask" /><div className="gutter-mask end" /></>}
             <div ref={tableRef} className="grid-frame" style={tint}>
               <div className="frame-corner top" />
@@ -498,7 +503,7 @@ export const GroupSection = memo(function GroupSection(props: SectionProps) {
               const board = e.currentTarget.closest<HTMLElement>(BOARD_SCROLLERS);
               if (board && Math.abs(e.currentTarget.scrollLeft - followed.current) >= 1) board.scrollLeft = e.currentTarget.scrollLeft;
             }}>
-            <div className={cx("grid", parentRowId && "subitems-grid")} style={{ minWidth: fixedGridWidth(0) }} onKeyDown={gridKeyNav}>
+            <div className={cx("grid", parentRowId && "subitems-grid")} style={{ minWidth: fixedGridWidth(0) }} onKeyDown={gridKeyNav} onKeyDownCapture={gridTab}>
               <div className="grid-frame">
                 {body}
               </div>
@@ -534,8 +539,8 @@ function AddRow({ targets, parentRowId, primaryWidth, full, onDone }: {
   const presets = usePresetActions(board);
   const kind = parentRowId ? "subitem" : "item";
   /** Without a preset an empty name makes nothing (typing then leaving the box) unless `fallback` names it; with one the
-   *  server names it after the preset. */
-  const submit = (opts: { fallback?: string; preset?: string } = {}) => {
+   *  server names it after the preset. `then` gets the item made. */
+  const submit = (opts: { fallback?: string; preset?: string; then?: (row: Row) => void } = {}) => {
     if (cancelled.current) return;
     const typed = value.trim();
     const title = typed || opts.fallback;
@@ -543,7 +548,7 @@ function AddRow({ targets, parentRowId, primaryWidth, full, onDone }: {
     setValue("");
     // A refused create gives the typed name back, unless something new was typed meanwhile.
     create.mutate({ values: { ...target.values, ...(title ? { [target.primary.id]: title } : {}) }, group_id: target.group_id ?? undefined,
-      preset_id: opts.preset, position: target.position }, { onError: () => setValue((v) => v || typed) });
+      preset_id: opts.preset, position: target.position }, { onError: () => setValue((v) => v || typed), onSuccess: opts.then });
   };
   const menu: MenuEntry[] = [
     { label: `New blank ${kind}`, icon: <PlusIcon />, onSelect: () => submit({ fallback: `New ${kind}` }) },
@@ -580,8 +585,13 @@ function AddRow({ targets, parentRowId, primaryWidth, full, onDone }: {
           title={full ? BOARD_FULL_HINT : undefined}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") submit();
-            else if (e.key === "Escape" && onDone) {
+            if (isEnter(e)) submit();
+            else if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && value.trim()) {
+              // Tab makes the item and opens its next cell's editor, as Tab does from a name in the table.
+              e.preventDefault();
+              const near = input.current?.closest("section.group") ?? null;
+              submit({ then: (row) => editNewRow(row.id, near) });
+            } else if (e.key === "Escape" && onDone) {
               cancelled.current = true;
               onDone();
             }

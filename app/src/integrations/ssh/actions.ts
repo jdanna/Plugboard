@@ -15,13 +15,17 @@ export class SendCommand extends RemoteAction {
   static settings = [
     { key: "connection_id", type: "integration", label: "Host", provider: "ssh", required: true },
     { key: "command", type: "template_long", label: "Command", required: true, placeholder: "sudo systemctl restart app",
-      help: "Run as written by the user's shell once {tokens} are filled in: a column may hold a whole command or part of one." },
+      help: "The user's shell runs this text after it fills in the {tokens}. Cell values go into the command unquoted, so a value " +
+        "can add commands of its own: everyone who can change the cells (members, API keys, inbound hooks, imports) can then " +
+        "run commands as the SSH user. Put a token in single quotes ('{Branch}') to pass its value as one word. A value that " +
+        "holds a single quote can still end the quotes: use only columns that people you trust change." },
   ];
   static outputs = { "$ssh.output": "What the last SSH command printed (stdout)", "$ssh.error": "What the last SSH command wrote to stderr" };
 
   async run(a: ActionContext): Promise<Record<string, unknown>> {
     const [conn, provider] = this.connection(a);
-    // Values go in as they are: the text is a command line, built from columns as the person setting it up chose.
+    // Values go in as they are: the text is a command line, built from columns as the person setting it up chose. The
+    // help text says so, and how to quote a value (INTG-7).
     const command = String(a.tokens.render(this.config.command || "")).trim();
     if (!command) throw new Invalid("Command: empty for this item");
     if (command.length > MAX_COMMAND) throw new Invalid(`Command: longer than ${MAX_COMMAND.toLocaleString("en-US")} characters for this item`);

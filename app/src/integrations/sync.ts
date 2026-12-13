@@ -12,7 +12,7 @@
 import type { Ctx } from "../ctx";
 import { checkConditions } from "../automations/conditions";
 import { automationZone } from "../automations/schedule";
-import { ids, nowIso, uuid } from "../db/sql";
+import { type Db, ids, nowIso, uuid } from "../db/sql";
 import { typesWith } from "../fields/base";
 import type { Automation, Board, ExternalRecord, Field, IntegrationConnection, Row } from "../models";
 import { integrationOn } from "../services/entitlements";
@@ -24,7 +24,7 @@ import { RowService } from "../services/rows";
 import { RecordNamedTrigger, createsWith, firstRecordItem, hasMentions, itemFor, relatedWanted, wantsItem, whereOf } from "./automations";
 import { type CursorHints, IntegrationError, type Provider, type RecordData, type RemoteChange, type Snapshot, type SyncHints, recordData } from "./base";
 import { SYNC_CURSOR_KEYS, canonical, providerCursor } from "./connections";
-import { Api } from "./http";
+import { Api, WaitLater } from "./http";
 import * as records from "./records";
 import { PROVIDERS, getProvider } from "./registry";
 
@@ -90,12 +90,17 @@ function path(fieldId: string): string {
   return `$."${fieldId}"`;
 }
 
-/** Queue a sync unless one is waiting already (a running one may have read before the latest change, so it doesn't count). */
-export function requestSync(ctx: Ctx, conn: IntegrationConnection): boolean {
+/** Seconds a webhook's sync waits before it runs (`requestSync` `delay`): the webhooks of a burst then share one sync,
+ *  because their hints merge in the cursor (`addHints`) while the job waits. */
+export const WEBHOOK_SYNC_DELAY = 5;
+
+/** Queue a sync unless one is waiting already (a running one may have read before the latest change, so it doesn't count).
+ *  `delay`: seconds before the sync runs (a webhook: `WEBHOOK_SYNC_DELAY`). */
+export function requestSync(ctx: Ctx, conn: IntegrationConnection, opts: { delay?: number } = {}): boolean {
   if (!integrationOn(ctx, conn.provider)) return false; // the plan does not include the provider: the connection is paused
   const waiting = ctx.db.value("SELECT id FROM job WHERE kind = 'integration_sync' AND ref = ? AND status = 'pending' LIMIT 1", conn.id);
   if (waiting !== undefined) return false;
-  enqueue(ctx, "integration_sync", { connection_id: conn.id }, { maxAttempts: 2 });
+  enqueue(ctx, "integration_sync", { connection_id: conn.id }, { maxAttempts: 2, delay: opts.delay });
   return true;
 }
 
@@ -226,12 +231,29 @@ export function duePass(ctx: Ctx): number {
         ORDER BY next_sync_at LIMIT ?`, now.toISOString(), DUE_BATCH);
     for (const conn of due) {
       const provider = PROVIDERS.get(conn.provider);
-      if (provider && Object.keys(provider.entities).length) requestSync(ctx, conn); // a provider without records has nothing to sync
-      const minutes = pollMinutes(conn);
+      let minutes = pollMinutes(conn);
+      if (provider && Object.keys(provider.entities).length) { // a provider without records has nothing to sync
+        // Nothing uses the connection: no job, and the next look in a day. A new use brings it to now (`wakeNamed`).
+        if (unused(ctx, conn)) minutes = Math.max(minutes, UNUSED_MINUTES);
+        else requestSync(ctx, conn);
+      }
       ctx.db.run("UPDATE integration_connection SET next_sync_at = ? WHERE id = ?", new Date(now.getTime() + minutes * 60_000).toISOString(), conn.id);
     }
     return due.length;
   });
+}
+
+/** Minutes to the next look at a connection that nothing uses (`duePass`). */
+export const UNUSED_MINUTES = 1440;
+
+/** No column links the connection's records, and no enabled automation of a live board names it (a trigger such as
+ *  "a pull request names the item", or a step). A webhook still queues its sync (`requestSync`). */
+function unused(ctx: Ctx, conn: IntegrationConnection): boolean {
+  if (ctx.db.value(`SELECT 1 FROM field JOIN board ON board.id = field.board_id WHERE field.type IN (SELECT value FROM json_each(?))
+      AND json_extract(field.config, '$.connection_id') = ? AND board.deleted_at IS NULL LIMIT 1`, ids(typesWith("linksRecords")), conn.id) !== undefined) return false;
+  return ctx.db.value(`SELECT 1 FROM automation JOIN board ON board.id = automation.board_id WHERE automation.enabled = 1
+      AND board.deleted_at IS NULL AND board.workspace_id = ? AND (instr(automation.trigger, ?) > 0 OR instr(automation.actions, ?) > 0) LIMIT 1`,
+    conn.workspace_id, conn.id, conn.id) === undefined;
 }
 
 export function usage(ctx: Ctx, conn: IntegrationConnection): Usage {
@@ -262,19 +284,48 @@ export function usage(ctx: Ctx, conn: IntegrationConnection): Usage {
   return out;
 }
 
+/** The ids that each record column links, kept in memory while the database has no new write (`Db.writes`): a sync
+ *  then reads a board's rows only after a write. Key: the column id. */
+const LINKED = new WeakMap<Db, Map<string, { writes: number; board: string; ids: string[] }>>();
+
 function linkedIds(ctx: Ctx, use: Usage): Map<string, Set<string>> {
+  let kept = LINKED.get(ctx.db);
+  if (!kept) LINKED.set(ctx.db, (kept = new Map()));
   const out = new Map<string, Set<string>>();
   for (const [entity, cols] of use.columns) {
     const set = out.get(entity) ?? new Set<string>();
     out.set(entity, set);
     for (const f of cols) {
+      const hit = kept.get(f.id);
+      if (hit && hit.writes === ctx.db.writes && hit.board === f.board_id) {
+        for (const v of hit.ids) set.add(v);
+        continue;
+      }
+      const list: string[] = [];
       for (const r of ctx.db.raw<{ v: unknown }>(
         `SELECT DISTINCT json_extract(data, ?) AS v FROM "row" WHERE board_id = ? AND json_type(data, ?) IS NOT NULL`, path(f.id), f.board_id, path(f.id))) {
-        if (r.v !== null && r.v !== undefined && r.v !== "") set.add(String(r.v));
+        if (r.v !== null && r.v !== undefined && r.v !== "") list.push(String(r.v));
       }
+      kept.set(f.id, { writes: ctx.db.writes, board: f.board_id, ids: list });
+      for (const v of list) set.add(v);
     }
   }
   return out;
+}
+
+/** After a sync's own writes, which change no row (records, the connection, jobs), the kept ids of `stamp` stay valid. */
+function keepLinked(ctx: Ctx, stamp: number): void {
+  const kept = LINKED.get(ctx.db);
+  if (!kept) return;
+  for (const [id, hit] of kept) {
+    if (hit.writes === stamp) kept.set(id, { ...hit, writes: ctx.db.writes });
+    else kept.delete(id);
+  }
+}
+
+/** The newest rowid of "row": a sync that added an item changes it. */
+function lastRow(ctx: Ctx): number {
+  return Number(ctx.db.value('SELECT MAX(rowid) FROM "row"') ?? 0);
 }
 
 /** Field changes in the shape automations' `$change.*` tokens read. */
@@ -301,7 +352,24 @@ function pyStr(v: unknown): string {
 /** The `integration_sync` job. Provider failures are kept on the connection, not retried. The next sync waits longer
  *  after each failure in a row (`backoffMinutes`), so a connection that fails for days does not poll at full rate. A
  *  refused sign-in stops the polls (`Api.refused` sets `needs_reauth`). */
-export async function run(ctx: Ctx, connectionId: string): Promise<void> {
+/** The network time of one sync: after it the sync waits no more (`Api.deadline`). */
+export const SYNC_BUDGET_MS = 90_000;
+/** The longest wait between two attempts in a sync (`Api.maxWait`, seconds). A longer `Retry-After` ends the sync with
+ *  `WaitLater`, and the job comes back later (`Defer`), so the object's other jobs run meanwhile. */
+export const SYNC_MAX_WAIT = 5;
+/** Attempts of each request in a sync: the next sync asks again. */
+export const SYNC_ATTEMPTS = 2;
+
+/** Give an Api the limits of a job (`SYNC_BUDGET_MS`, `SYNC_MAX_WAIT`, `SYNC_ATTEMPTS`). */
+export function jobLimits(api: Api): Api {
+  api.deadline = Date.now() + SYNC_BUDGET_MS;
+  api.maxWait = SYNC_MAX_WAIT;
+  api.attempts = SYNC_ATTEMPTS;
+  return api;
+}
+
+/** `opts.wait`: a `WaitLater` is thrown again, for the job to defer, and not stored as a failure. */
+export async function run(ctx: Ctx, connectionId: string, opts: { wait?: boolean } = {}): Promise<void> {
   const conn = ctx.db.get<IntegrationConnection>("integration_connection", connectionId);
   if (!conn || conn.status !== "connected") return;
   // A job queued before the plan paused the connection: it reads nothing (`requestSync` and the due pass check it too).
@@ -311,6 +379,7 @@ export async function run(ctx: Ctx, connectionId: string): Promise<void> {
   try {
     await sync(ctx, conn, provider);
   } catch (e) {
+    if (opts.wait && e instanceof WaitLater) throw e;
     // A provider's bug shows on the connection too, not only in the logs.
     const known = e instanceof IntegrationError;
     const message = known ? e.message : `Sync failed (${e instanceof Error ? e.name : "Error"}); see the server log`;
@@ -349,8 +418,9 @@ async function syncOnce(ctx: Ctx, conn: IntegrationConnection, provider: Provide
   const given = provider.readsHints ? (cursor.hints as CursorHints | undefined) : undefined;
   if (!provider.readsHints) delete cursor.hints;
   const linked = use.entities.size ? linkedIds(ctx, use) : new Map<string, Set<string>>();
+  const stamp = ctx.db.writes;
   const missing = missingRecords(ctx, conn, provider, linked);
-  const api = await Api.open(ctx, conn, provider);
+  const api = jobLimits(await Api.open(ctx, conn, provider));
   if (!Object.keys(cursor).filter((k) => k !== "hints").length) cursor = { ...(await provider.startCursor(api)), ...(given ? { hints: given } : {}) };
   const from = position(cursor);
   // Also the kinds linked records name (an invoice's customer): their renames show in the records rows link (`naming`).
@@ -378,7 +448,10 @@ async function syncOnce(ctx: Ctx, conn: IntegrationConnection, provider: Provide
   }
   const related = await relatedMissing(ctx, conn, provider, api, use, cs.changes, carried);
 
-  return ctx.db.tx(() => {
+  // Nothing wrote during the awaits: the sync's own writes below keep the linked ids valid, unless it adds an item.
+  const quiet = ctx.db.writes === stamp;
+  const rowsBefore = quiet ? lastRow(ctx) : 0;
+  const out = ctx.db.tx(() => {
     const stored = ctx.db.get<IntegrationConnection>("integration_connection", conn.id);
     if (!stored) return []; // removed while the service answered
     for (const [entity, recs] of related) records.store(ctx, conn.id, entity, recs);
@@ -393,7 +466,7 @@ async function syncOnce(ctx: Ctx, conn: IntegrationConnection, provider: Provide
     if (cursor.restatus !== today) changed.push(...restatus(ctx, conn, provider, use, today));
     const refresh = new Set<string>();
     for (const e of missing.keys()) for (const f of use.columns.get(e) ?? []) refresh.add(f.board_id);
-    dispatch(ctx, conn, provider, use, changed, { refresh });
+    dispatch(ctx, conn, provider, use, changed, { refresh, ...(quiet ? { linked } : {}) });
     const poll = pollMinutes(conn, provider);
     const next = providerCursor(cs.cursor);
     // More to read: the next sync at once, but only when the cursor moved and not for ever. A provider that says
@@ -409,12 +482,15 @@ async function syncOnce(ctx: Ctx, conn: IntegrationConnection, provider: Provide
     conn.last_error = stuck ? `${provider.label} said it had more changes but did not move on: the next sync is at the usual time`
       : tooMany ? `${provider.label} has many changes to send: syncs go on at the usual interval until they are all read` : null;
     conn.next_sync_at = fast ? now.toISOString() : new Date(now.getTime() + provider.syncMinutes(api, next, poll, now) * 60_000).toISOString();
-    // Only what a sync owns: the tokens may have been refreshed, and an admin may have saved settings, meanwhile.
-    ctx.db.update("integration_connection", { cursor: conn.cursor, last_sync_at: conn.last_sync_at, next_sync_at: conn.next_sync_at,
-      updated_at: nowIso() }, "id = ?", conn.id);
-    ctx.db.run("UPDATE integration_connection SET last_error = ? WHERE id = ? AND status = 'connected'", conn.last_error, conn.id);
+    // Only what a sync owns: the tokens may have been refreshed, and an admin may have saved settings, meanwhile. One
+    // statement; the error only while the connection is connected (a refusal during the awaits keeps its reason).
+    ctx.db.run(`UPDATE integration_connection SET cursor = ?, last_sync_at = ?, next_sync_at = ?, updated_at = ?,
+        last_error = CASE WHEN status = 'connected' THEN ? ELSE last_error END WHERE id = ?`,
+      JSON.stringify(conn.cursor), conn.last_sync_at, conn.next_sync_at, nowIso(), conn.last_error, conn.id);
     return changed;
   });
+  if (quiet && lastRow(ctx) === rowsBefore) keepLinked(ctx, stamp);
+  return out;
 }
 
 /** A record an automation step wrote (`RemoteAction.remember`), told like a change the sync found: rows linking it hear
@@ -607,7 +683,7 @@ function restatus(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use
  *  `refresh`: boards whose records changed with no event to tell (filled into the cache). `actor`: who changed them (the
  *  provider's system actor unless a step did). Returns the number of row events. Synchronous: call it inside `ctx.db.tx`. */
 export function dispatch(ctx: Ctx, conn: IntegrationConnection, provider: Provider, use: Usage, changed: Changed[],
-  opts: { refresh?: Set<string>; actor?: Actor | null; addItems?: boolean } = {}): number {
+  opts: { refresh?: Set<string>; actor?: Actor | null; addItems?: boolean; linked?: Map<string, Set<string>> } = {}): number {
   const actor = opts.actor ?? makeActor({ type: "system", label: provider.label });
   const addItems = opts.addItems ?? true;
   const refresh = opts.refresh ?? new Set<string>();
@@ -625,7 +701,12 @@ export function dispatch(ctx: Ctx, conn: IntegrationConnection, provider: Provid
   // The rows linking each changed record, one query per column.
   const linking = new Map<string, string[]>();
   for (const entity of new Set(changed.map((c) => c.entity))) {
-    const list = [...new Set(changed.filter((c) => c.entity === entity).map((c) => c.rec.external_id))];
+    let list = [...new Set(changed.filter((c) => c.entity === entity).map((c) => c.rec.external_id))];
+    // `linked`: the ids that a row (live or trashed) linked when the sync started, valid now (no row write since).
+    // A changed record that no row links needs no read of the boards.
+    const known = opts.linked?.get(entity);
+    if (opts.linked) list = list.filter((x) => known?.has(String(x)));
+    if (!list.length) continue;
     for (const f of use.columns.get(entity) ?? []) {
       for (const r of ctx.db.raw<{ id: string; v: unknown }>(
         `SELECT id, json_extract(data, ?) AS v FROM "row" WHERE board_id = ? AND deleted_at IS NULL
@@ -822,27 +903,40 @@ function createItem(ctx: Ctx, conn: IntegrationConnection, provider: Provider, a
 }
 
 /** Cached records no row (live or trashed) links to and nobody has looked at for `days` (retention, hourly). The linked
- *  ids are read once, one pass over each record column: a check of each old record against the rows read a board once
- *  for each record (a minute for 10,000 linked records). */
+ *  ids are read once, one pass over each record column of a connection and kind that has an old record: a check of each
+ *  old record against the rows read a board once for each record (a minute for 10,000 linked records). An old record
+ *  that a row links gets a new `fetched_at`, so the next passes skip it for `days` and read no row for it. */
 export function prune(ctx: Ctx, days = 30): number {
   const before = new Date(Date.now() - days * 86_400_000).toISOString();
   if (ctx.db.value("SELECT 1 FROM external_record WHERE fetched_at < ? LIMIT 1", before) === undefined) return 0;
-  const linked = new Set<string>();
   const key = (connectionId: unknown, entity: unknown, externalId: unknown) => JSON.stringify([connectionId, entity, externalId]);
+  const kinds = new Set(ctx.db.raw<{ c: string; e: string }>("SELECT DISTINCT connection_id AS c, entity AS e FROM external_record WHERE fetched_at < ?", before)
+    .map((k) => JSON.stringify([k.c, k.e])));
+  const linked = new Set<string>();
   for (const f of ctx.db.raw<{ id: string; board_id: string; c: unknown; e: unknown }>(
     `SELECT id, board_id, json_extract(config, '$.connection_id') AS c, json_extract(config, '$.entity') AS e
        FROM field WHERE type IN (SELECT value FROM json_each(?))`, ids(typesWith("linksRecords")))) {
+    if (!kinds.has(JSON.stringify([f.c, f.e]))) continue;
     for (const r of ctx.db.raw<{ v: string | null }>(
       `SELECT DISTINCT CAST(json_extract(data, ?) AS TEXT) AS v FROM "row" WHERE board_id = ? AND json_type(data, ?) IS NOT NULL`, path(f.id), f.board_id, path(f.id))) {
       if (r.v !== null) linked.add(key(f.c, f.e, r.v));
     }
   }
   const gone: number[] = [];
+  const kept: number[] = [];
   for (const r of ctx.db.raw<{ id: number; c: string; e: string; x: string }>(
     "SELECT id, connection_id AS c, entity AS e, external_id AS x FROM external_record WHERE fetched_at < ?", before)) {
-    if (linked.has(key(r.c, r.e, r.x))) continue;
+    if (linked.has(key(r.c, r.e, r.x))) {
+      kept.push(r.id);
+      continue;
+    }
     gone.push(r.id);
     if (gone.length >= PRUNE_BATCH) break;
   }
-  return gone.length ? ctx.db.run("DELETE FROM external_record WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(gone)) : 0;
+  return ctx.db.tx(() => {
+    for (let i = 0; i < kept.length; i += PRUNE_BATCH) {
+      ctx.db.run("UPDATE external_record SET fetched_at = ? WHERE id IN (SELECT value FROM json_each(?))", nowIso(), JSON.stringify(kept.slice(i, i + PRUNE_BATCH)));
+    }
+    return gone.length ? ctx.db.run("DELETE FROM external_record WHERE id IN (SELECT value FROM json_each(?))", JSON.stringify(gone)) : 0;
+  });
 }

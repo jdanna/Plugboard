@@ -8,7 +8,11 @@
  *  In place: the board goes back to the snapshot, an item at a time. An item of the snapshot is put back or changed back
  *  (so its activity and the links other boards hold to it stay). An item made since goes to the trash, where it can be
  *  taken back out. Columns, groups, views, presets and automations made since are deleted. Comments made since are
- *  deleted. A board that was deleted for good comes back with the ids it had.
+ *  deleted. A board that was deleted for good comes back with the ids it had, with the history of its items, its inbound
+ *  hooks and its public links (when the snapshot holds them). Its board-level webhooks and column widths do not come back. An item that was moved to another board
+ *  since the snapshot stays there with its values, subitems, comments and links: it is left out and counted
+ *  (`items_elsewhere`). The copy saved before the restore holds only this board, so taking the item back would lose what
+ *  it got on the other board.
  *
  *  Both: a user that no longer exists is left out of "created by". A link to an item that no longer exists is dropped.
  *  A column that connects to a board that no longer exists is dropped. A file is kept only while its record still exists:
@@ -16,14 +20,17 @@
  *  longer than the file retention) cannot come back; its reference is removed and counted (`files_missing`). */
 import { dropBoardCache } from "../boardCache/index";
 import type { Ctx } from "../ctx";
+import { BOOL_COLUMNS, JSON_COLUMNS } from "../db/schema";
 import { nowIso, uuid } from "../db/sql";
 import { type ConfigContext, fieldType, typesWith } from "../fields";
 import type { Board, Field } from "../models";
 import { PRIVATE, SHARED, isPrivate } from "../models";
+import { wakeBoards } from "../integrations/wake";
 import { forgetBoard } from "../services/access";
 import type { Actor } from "../services/actor";
 import { subitemsName } from "../services/boards";
 import { invalidateBoards } from "../services/computed";
+import { checkDbRoom } from "../services/entitlements";
 import { Invalid, NotFound } from "../services/errors";
 import { BOARD_CREATED, WORKSPACE_RESTORED, domainEvent, publish, publishBoardEvent } from "../services/events";
 import { boardFields } from "../services/fields";
@@ -44,6 +51,9 @@ export interface BoardFile {
   items: Rec[];
   links: Rec[];
   comments: Rec[];
+  /** Since the export of history, hooks and links. An older archive has none. */
+  inbound_hooks?: Rec[];
+  public_links?: Rec[];
 }
 
 export interface BoardSnapshot {
@@ -51,6 +61,8 @@ export interface BoardSnapshot {
   time: string;
   main: BoardFile;
   sub: BoardFile | null;
+  /** The history of the items of both boards (`row_activity`), when `readBoard` was asked for it and the archive has it. */
+  activity?: Rec[];
 }
 
 /** A board as a snapshot lists it (`workspace.json` `boards`; format version 1: read from each board's file). */
@@ -74,6 +86,8 @@ export interface RestoreResult {
   counts: { items: number; subitems: number; columns: number; comments: number; links: number };
   /** In place: items made since the snapshot, now in the trash. */
   items_trashed: number;
+  /** In place: items of the snapshot that are on another board now (moved). They stay where they are. */
+  items_elsewhere: number;
   links_dropped: number;
   columns_dropped: number;
   files_missing: number;
@@ -103,15 +117,25 @@ export async function listBoards(archive: ArchiveReader, workspaceId: string): P
   return out;
 }
 
-/** One board and its subitems board, read from a snapshot. Await it before the transaction. */
-export async function readBoard(archive: ArchiveReader, workspaceId: string, boardId: string): Promise<BoardSnapshot> {
+/** One board and its subitems board, read from a snapshot. Await it before the transaction. `history`: also the history
+ *  of their items, which only a board that was deleted for good gets back (it can be large). */
+export async function readBoard(archive: ArchiveReader, workspaceId: string, boardId: string, opts: { history?: boolean } = {}): Promise<BoardSnapshot> {
   const base = `workspaces/${workspaceId}/boards/`;
   const main = await archive.json<BoardFile>(`${base}${boardId}.json`);
   if (!main || main.board.kind !== "board") throw new NotFound("That board isn't in this backup");
   const listed = await listBoards(archive, workspaceId);
   const subId = listed.find((b) => b.parent_board_id === boardId)?.id;
   const sub = subId ? await archive.json<BoardFile>(`${base}${subId}.json`) : null;
-  return { time: archive.manifest.created_at, main, sub };
+  const out: BoardSnapshot = { time: archive.manifest.created_at, main, sub };
+  if (opts.history) {
+    out.activity = [];
+    for (const id of [boardId, ...(subId ? [subId] : [])]) {
+      const pages = archive.names(`workspaces/${workspaceId}/activity/${id}/`)
+        .sort((a, b) => Number(a.split("/").pop()!.replace(".json", "")) - Number(b.split("/").pop()!.replace(".json", "")));
+      for (const name of pages) out.activity.push(...((await archive.json<Rec[]>(name)) ?? []));
+    }
+  }
+  return out;
 }
 
 /** The columns of a table, to leave out what a snapshot of another schema version names. */
@@ -183,14 +207,15 @@ function rowRecord(w: Work, item: Rec, boardId: string, data: Rec): Rec {
   });
 }
 
-/** Insert the snapshot's links whose column was kept and whose two items exist. */
-function putLinks(w: Work, files: BoardFile[], fieldIds: Set<string>, newIds: boolean): void {
+/** Insert the snapshot's links whose column was kept and whose two items exist. A link to an item in `skip` (moved to
+ *  another board since the snapshot) is dropped. */
+function putLinks(w: Work, files: BoardFile[], fieldIds: Set<string>, newIds: boolean, skip: Set<string> = new Set()): void {
   const db = w.ctx.db;
   const seen = new Set<string>();
   for (const file of files) {
     for (const l of file.links) {
       const key = `${l.field_id}|${l.source_row_id}|${l.target_row_id}`;
-      const ok = fieldIds.has(l.field_id) && !seen.has(key)
+      const ok = fieldIds.has(l.field_id) && !seen.has(key) && !skip.has(l.source_row_id) && !skip.has(l.target_row_id)
         && db.value('SELECT COUNT(*) FROM "row" WHERE id IN (?, ?)', l.source_row_id, l.target_row_id) === (l.source_row_id === l.target_row_id ? 1 : 2);
       if (!ok) {
         w.result.links_dropped++;
@@ -200,6 +225,43 @@ function putLinks(w: Work, files: BoardFile[], fieldIds: Set<string>, newIds: bo
       db.insert("row_link", { id: newIds || !l.id ? uuid() : l.id, field_id: l.field_id, source_row_id: l.source_row_id, target_row_id: l.target_row_id,
         position: l.position ?? 0, created_at: l.created_at ?? nowIso() });
       w.result.counts.links++;
+    }
+  }
+}
+
+/** A row as it was, unless a row with its key exists (a token that another hook took since, an id that is in use). */
+function insertKept(w: Work, table: string, rec: Rec): boolean {
+  const row = fit(w.ctx, table, rec);
+  const keys = Object.keys(row);
+  const json = new Set(JSON_COLUMNS[table] ?? []);
+  const bools = new Set(BOOL_COLUMNS[table] ?? []);
+  const params = keys.map((k) => {
+    const v = row[k];
+    if (v === null || v === undefined) return null;
+    // The archive holds decoded values: a JSON column's text value (a history entry's "before") is encoded too.
+    if (json.has(k)) return JSON.stringify(v);
+    if (bools.has(k) || typeof v === "boolean") return v ? 1 : 0;
+    return typeof v === "object" ? JSON.stringify(v) : (v as string | number);
+  });
+  return w.ctx.db.run(`INSERT OR IGNORE INTO "${table}" (${keys.map((k) => `"${k}"`).join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`, ...params) > 0;
+}
+
+/** What a board that was deleted for good gets back besides its content: the history of its items, its inbound hooks and
+ *  its public links (an archive made before they were exported has none). A row that names something gone is left out. */
+function putBack(w: Work, files: BoardFile[], activity: Rec[], rowIds: Set<string>): void {
+  const db = w.ctx.db;
+  // The history: the rows of the items that came back. `id` keeps its old value; no new row takes an old id.
+  for (const a of activity) {
+    if (!rowIds.has(a.row_id)) continue;
+    insertKept(w, "row_activity", a);
+  }
+  for (const file of files) {
+    for (const h of file.inbound_hooks ?? []) insertKept(w, "inbound_hook", { ...h, board_id: file.board.id, created_by: user(w, h.created_by) });
+    for (const l of file.public_links ?? []) {
+      // A link belongs to who made it: without that account it has no owner, and it stays gone.
+      if (!user(w, l.created_by)) continue;
+      if (l.view_id && !db.value("SELECT 1 FROM board_view WHERE id = ?", String(l.view_id))) continue;
+      insertKept(w, "public_link", { ...l, board_id: file.board.id, pane_id: null, notebook_id: null });
     }
   }
 }
@@ -298,9 +360,11 @@ function replace(w: Work, workspaceId: string, snap: BoardSnapshot, fileIds: Set
   const files = [snap.main, ...(snap.sub ? [snap.sub] : [])];
 
   // The boards: changed back, taken out of the trash, or put back with the ids they had.
+  const wasLive = new Set<string>();
   const boards: Board[] = files.map((file) => {
     const b = file.board;
     const live = db.get<Board>("board", b.id);
+    if (live) wasLive.add(b.id);
     if (live && live.workspace_id !== workspaceId) throw new Invalid("That board is in another workspace now: restore it as a copy");
     if (live) {
       db.update("board", { name: b.name, description: b.description, color: b.color, icon: b.icon, summary: b.summary, default_view_id: b.default_view_id,
@@ -313,12 +377,16 @@ function replace(w: Work, workspaceId: string, snap: BoardSnapshot, fileIds: Set
     forgetBoard(w.ctx, b.id);
     return db.get<Board>("board", b.id)!;
   });
+  /** The boards that were deleted for good: they get back their history, hooks and links. */
+  const gone = new Set(files.filter((f) => !wasLive.has(f.board.id)).map((f) => f.board.id));
   // A subitems board made since the snapshot stays, and its items go to the trash with the others.
   const boardIds = new Set(boards.map((b) => b.id));
   for (const b of db.all<Board>("board", "SELECT * FROM board WHERE parent_board_id = ?", snap.main.board.id)) boardIds.add(b.id);
 
   const fieldIds = new Set<string>();
   const rowIds = new Set<string>();
+  /** Items of the snapshot that are on another board now. */
+  const elsewhere = new Set<string>();
   files.forEach((file, i) => {
     const board = boards[i];
     const kept = keptFields(w, file);
@@ -368,7 +436,14 @@ function replace(w: Work, workspaceId: string, snap: BoardSnapshot, fileIds: Set
       const rec = rowRecord(w, { ...item, group_id: groups.has(item.group_id) ? item.group_id : null }, board.id, values(w, item, kept, dropped, fileIds, used));
       // A subitem whose parent the snapshot does not hold has no place.
       if (rec.parent_row_id && !rowIds.has(rec.parent_row_id)) continue;
-      if (db.value('SELECT 1 FROM "row" WHERE id = ?', item.id)) db.update("row", rec, "id = ?", item.id);
+      const at = db.value<string>('SELECT board_id FROM "row" WHERE id = ?', item.id);
+      // Moved to another board since the snapshot (a move keeps the id): it stays there, with what it got there.
+      if (at !== undefined && !boardIds.has(at)) {
+        elsewhere.add(item.id);
+        if (!item.deleted_at) w.result.items_elsewhere++;
+        continue;
+      }
+      if (at !== undefined) db.update("row", rec, "id = ?", item.id);
       else {
         const free = Number.isInteger(item.number) && !db.value('SELECT 1 FROM "row" WHERE number = ?', item.number);
         db.insert("row", { ...rec, number: free ? item.number : db.next("row_number") });
@@ -384,9 +459,10 @@ function replace(w: Work, workspaceId: string, snap: BoardSnapshot, fileIds: Set
        AND id NOT IN (SELECT value FROM json_each(?))`, now, w.actor.user_id, json(boardIds), json(rowIds));
 
   db.run("DELETE FROM row_link WHERE field_id IN (SELECT value FROM json_each(?))", json(fieldIds));
-  putLinks(w, files, fieldIds, false);
+  putLinks(w, files, fieldIds, false, elsewhere);
   db.run(`DELETE FROM row_comment WHERE created_at > ? AND row_id IN (SELECT value FROM json_each(?))`, snap.time, json(rowIds));
   for (const file of files) putComments(w, file, rowIds);
+  if (gone.size) putBack(w, files.filter((f) => gone.has(f.board.id)), snap.activity ?? [], rowIds);
   return boards[0];
 }
 
@@ -394,8 +470,9 @@ function replace(w: Work, workspaceId: string, snap: BoardSnapshot, fileIds: Set
  *  `mode` "copy": a new board; "replace": the board itself, as it was. */
 export function applyBoard(ctx: Ctx, actor: Actor, workspaceId: string, snap: BoardSnapshot, mode: "copy" | "replace", opts: { name?: string } = {}): RestoreResult {
   if (!ctx.db.value("SELECT 1 FROM workspace WHERE id = ?", workspaceId)) throw new NotFound("Workspace not found");
+  if (mode === "copy") checkDbRoom(ctx); // a copy adds a whole board; in place the board takes its old place again
   const result: RestoreResult = { board_id: "", name: "", copy: mode === "copy", snapshot_time: snap.time,
-    counts: { items: 0, subitems: 0, columns: 0, comments: 0, links: 0 }, items_trashed: 0, links_dropped: 0, columns_dropped: 0, files_missing: 0 };
+    counts: { items: 0, subitems: 0, columns: 0, comments: 0, links: 0 }, items_trashed: 0, items_elsewhere: 0, links_dropped: 0, columns_dropped: 0, files_missing: 0 };
   const w: Work = { ctx, actor, result, users: idsOf(ctx, 'SELECT id FROM "user"'), linking: new Set(typesWith("linksBoards")),
     fileTypes: new Set(typesWith("acceptsUploads")) };
   const fileIds = idsOf(ctx, "SELECT id FROM stored_file WHERE workspace_id = ?", workspaceId);
@@ -407,6 +484,8 @@ export function applyBoard(ctx: Ctx, actor: Actor, workspaceId: string, snap: Bo
   for (const id of touched) forgetBoard(ctx, id);
   invalidateBoards(ctx, touched);
   dropBoardCache(ctx, touched);
+  // A record column or an enabled automation that came back uses its connection again (`wake.ts`).
+  wakeBoards(ctx, touched);
   const saved = ctx.db.get<Board>("board", board.id)!;
   result.board_id = saved.id;
   result.name = saved.name;

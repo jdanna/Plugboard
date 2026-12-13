@@ -15,7 +15,7 @@ import { useApiAction, useBoard, useBoards, useDebounced, useMeta } from "../lib
 import { useFilePicker } from "../integrations/GooglePicker";
 import { MAX_IMPORT_PICK, type PickedFile, addPicked, fileCount } from "../integrations/picker";
 import { ImportChoiceFilter } from "../integrations/ImportChoiceFilter";
-import { canPick, chosenFilters, filterContext, importFilters, limitedAccess, limitedFolderHint, providerOf, readableFields, statusColor } from "../lib/integrations";
+import { canPick, chosenFilters, filterContext, importFilters, limitedAccess, limitedFolderHint, providerOf, readableFields, sinceFilter, statusColor } from "../lib/integrations";
 import type {
   Connection, EntityMeta, ImportSpecMeta, IntegrationImportEvent, IntegrationImportPreview, IntegrationImportResult, ProviderMeta, RemoteFieldMeta,
 } from "../lib/types";
@@ -114,7 +114,7 @@ function IntegrationSetup({ workspaceId, connection, provider, spec, onDone }: {
   const where = useMemo(() => ({
     import: spec.key,
     ...(has("statuses") ? { statuses: entity.statuses.map((s) => s.label).filter((s) => statuses.has(s)) } : {}),
-    ...(has("since") && since ? { since } : {}),
+    ...(has("since") && since ? sinceFilter(since) : {}),
     ...(has("active") ? { active } : {}),
     ...(byIds ? { ids: chosen.map((f) => f.id) } : has("folder") ? { folder: dir.trim(), recursive } : {}),
     ...(chosenFilters(extraFilters, extra) ? { extra_filters: chosenFilters(extraFilters, extra) } : {}),

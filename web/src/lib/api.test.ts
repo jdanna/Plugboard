@@ -85,3 +85,39 @@ describe("uploads", () => {
     expect(sent).toHaveLength(1);
   });
 });
+
+describe("the workspace hint", () => {
+  it("names the workspace that this tab shows", async () => {
+    const { api, WORKSPACE_HEADER } = await import("./api");
+    const { setShownWorkspace } = await import("./storage");
+    const W = "0b6f3d1e-6a0f-4c47-9f7e-2d3c4b5a6978";
+    const seen: Record<string, string>[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      seen.push(init.headers as Record<string, string>);
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    });
+    try {
+      setShownWorkspace(W);
+      await api.get("/me");
+      expect(seen[0][WORKSPACE_HEADER]).toBe(W);
+    } finally {
+      setShownWorkspace(null);
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("signedInHeaders", () => {
+  it("names the tab and the shown workspace for every kind of request", async () => {
+    const { signedInHeaders, WORKSPACE_HEADER, CLIENT_ID, setPublicLink } = await import("./api");
+    const { setShownWorkspace } = await import("./storage");
+    setShownWorkspace("11111111-2222-4333-8444-555555555555");
+    expect(signedInHeaders()).toEqual({ "X-Client-Id": CLIENT_ID, [WORKSPACE_HEADER]: "11111111-2222-4333-8444-555555555555" });
+    setPublicLink({ token: "t", access: null });
+    expect(signedInHeaders()).toEqual({ "X-Client-Id": CLIENT_ID });
+    setPublicLink(null);
+    setShownWorkspace("not-an-id");
+    expect(signedInHeaders()).toEqual({ "X-Client-Id": CLIENT_ID });
+    setShownWorkspace(null);
+  });
+});

@@ -23,6 +23,16 @@ export const RETRIES = 4;
 /** A write refused because the connection is read-only. */
 export class ReadOnlyError extends IntegrationError {}
 
+/** A wait that the caller does not allow (`Api.maxWait`, `Api.deadline`). A job turns it into a `Defer`, so the other
+ *  jobs of the object run meanwhile. `seconds`: the wait before the next try. `outOfTime`: the network time of the job
+ *  (`Api.deadline`) is used up, so the message does not say that the service asked for the wait. */
+export class WaitLater extends IntegrationError {
+  constructor(label: string, readonly seconds: number, readonly outOfTime = false) {
+    super(outOfTime ? `The sync with ${label} ran out of time; it tries again later`
+      : `${label} asked Plugboard to wait ${Math.ceil(seconds)} seconds; it tries again later`);
+  }
+}
+
 /** A response read whole: its status, headers and body (the provider reads its errors). */
 export class ApiResponse {
   constructor(readonly status: number, readonly headers: Headers, readonly content: Uint8Array) {}
@@ -142,6 +152,12 @@ export class Api {
   /** Attempts of each request of this Api (`RequestOpts.attempts`), when the request names none. A provider sets 1
    *  for a read that a person waits for (a picker, a list of a step). */
   attempts: number | null = null;
+  /** The time (ms since the epoch) after which this Api waits no more: a request then gets only the time that is left,
+   *  and a wait that ends later throws `WaitLater`. null: no limit. A job sets it, so that one slow service does not
+   *  hold the object's job loop for minutes. */
+  deadline: number | null = null;
+  /** The longest wait (seconds) between two attempts; a longer `Retry-After` throws `WaitLater`. null: no limit. */
+  maxWait: number | null = null;
   sleeper: (seconds: number) => Promise<unknown> = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
 
   private constructor(readonly ctx: Ctx, conn: IntegrationConnection, readonly provider: Provider, sealed: Record<string, any>, tokens: Record<string, any>) {
@@ -225,16 +241,19 @@ export class Api {
       let r: ApiResponse;
       try {
         r = await slot.run(async () => {
-          const res = await fetch(target, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT) });
+          const left = this.deadline === null ? TIMEOUT : this.deadline - Date.now();
+          if (left < 1000) throw new WaitLater(label, 30, true);
+          const res = await fetch(target, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(Math.min(TIMEOUT, left)) });
           return new ApiResponse(res.status, res.headers, new Uint8Array(await res.arrayBuffer()));
         });
       } catch (e) {
+        if (e instanceof WaitLater) throw e; // nothing was sent
         const kind = e instanceof Error ? e.name : "Error";
         if (write) {
           throw new IntegrationError(`${label} didn't answer (${kind}), so the change may or may not have been made: check ${label} before running it again`);
         }
         if (attempt === attempts - 1) throw new IntegrationError(`Couldn't reach ${label}: ${kind}`);
-        await this.sleep(2 ** attempt);
+        await this.pause(2 ** attempt);
         continue;
       }
       if (r.status === 401 && auth && !refreshed && refreshable(this.provider)) {
@@ -245,7 +264,7 @@ export class Api {
       }
       if (r.status === 429 || (r.status >= 500 && !write)) {
         if (attempt === attempts - 1) return r;
-        await this.sleep(retryAfter(r, attempt));
+        await this.pause(retryAfter(r, attempt));
         continue;
       }
       return r;
@@ -259,6 +278,13 @@ export class Api {
     if (this.detached) return;
     this.ctx.db.run("UPDATE integration_connection SET status = 'needs_reauth', last_error = ?, updated_at = ? WHERE id = ? AND status = 'connected'",
       message, nowIso(), this.connId);
+  }
+
+  /** The wait between two attempts, within `maxWait` and `deadline`; else `WaitLater`. */
+  private async pause(seconds: number): Promise<void> {
+    if (this.maxWait !== null && seconds > this.maxWait) throw new WaitLater(this.provider.label, seconds);
+    if (this.deadline !== null && Date.now() + seconds * 1000 > this.deadline) throw new WaitLater(this.provider.label, seconds, true);
+    await this.sleep(seconds);
   }
 
   /** Waiting between attempts (tests replace `sleeper`, so they don't wait). */

@@ -69,6 +69,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/openapi.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * API description
+         * @description This document: the OpenAPI description of the API. Public: it needs no session or key and holds no data.
+         */
+        get: operations["openapi_api_openapi_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/api-keys": {
         parameters: {
             query?: never;
@@ -118,7 +138,10 @@ export interface paths {
         delete: operations["delete_automation_api_v1_automations__automation_id__delete"];
         options?: never;
         head?: never;
-        /** Update Automation */
+        /**
+         * Update Automation
+         * @description Limits: a board holds at most 100 automations and 10 enabled scheduled automations (hosted: the plan's `automations_per_board` and `schedules_per_board`). A save over a count limit answers 402 with `details.limit`. A name has at most 200 characters, and a text in a step at most 20,000 (422). An automation saved before keeps working: only a save that adds an automation, turns on one more schedule, or brings a new text over a limit is refused.
+         */
         patch: operations["update_automation_api_v1_automations__automation_id__patch"];
         trace?: never;
     };
@@ -211,7 +234,10 @@ export interface paths {
         /** List Automations */
         get: operations["list_automations_api_v1_boards__board_id__automations_get"];
         put?: never;
-        /** Create Automation */
+        /**
+         * Create Automation
+         * @description Limits: a board holds at most 100 automations and 10 enabled scheduled automations (hosted: the plan's `automations_per_board` and `schedules_per_board`). A save over a count limit answers 402 with `details.limit`. A name has at most 200 characters, and a text in a step at most 20,000 (422). An automation saved before keeps working: only a save that adds an automation, turns on one more schedule, or brings a new text over a limit is refused.
+         */
         post: operations["create_automation_api_v1_boards__board_id__automations_post"];
         delete?: never;
         options?: never;
@@ -449,6 +475,52 @@ export interface paths {
         put?: never;
         /** Create Row */
         post: operations["create_row_api_v1_boards__board_id__rows_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{board_id}/rows/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Batch
+         * @description Several rows of the board, each as `GET /rows/{row_id}` gives it (rows in the trash too, with `deleted`). The live
+         *     feed of the web app reads the rows of one batch of changes with one request. Ids of rows that the reader cannot see,
+         *     that do not exist or that are on another board are left out. The rows come in the order of `ids`.
+         */
+        post: operations["batch_api_v1_boards__board_id__rows_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/boards/{board_id}/rows/tally": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tally
+         * @description Each distinct set of values of `fields` among the rows that the filters, the search `q` and the reader's
+         *     access let through, with the number of rows that hold it. Each entry of `tallies` is `[n, value of fields[0], value of
+         *     fields[1], ...]`, each value as `rows/query` gives it in `values` (null for an empty cell). `$group` names the row's
+         *     group id; an id that is not a column of the board gives null. A summary or a chart widget counts and adds up these in
+         *     place of every row. Rows read through it count as one item for each entry.
+         */
+        post: operations["tally_api_v1_boards__board_id__rows_tally_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1138,6 +1210,8 @@ export interface paths {
         /**
          * Request Download
          * @description Prepare a download of the whole server, encrypted with `passphrase` (never stored past the run).
+         *
+         *     Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
          */
         post: operations["request_download_api_v1_instance_backups_downloads_post"];
         delete?: never;
@@ -1153,7 +1227,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Download File */
+        /**
+         * Download File
+         * @description Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
+         */
         get: operations["download_file_api_v1_instance_backups_downloads__run_id__file_get"];
         put?: never;
         post?: never;
@@ -1268,6 +1345,8 @@ export interface paths {
         /**
          * Cancel Run
          * @description Cancel a run that hasn't started; a download that's ready is deleted.
+         *
+         *     Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
          */
         delete: operations["cancel_run_api_v1_instance_backups_runs__run_id__delete"];
         options?: never;
@@ -1371,6 +1450,32 @@ export interface paths {
         patch: operations["patch_settings_api_v1_instance_settings_patch"];
         trace?: never;
     };
+    "/api/v1/instance/security": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Security
+         * @description The owners' sign-in rules of the hosted service: "Require two-step verification". Owners only.
+         */
+        get: operations["get_security_api_v1_instance_security_get"];
+        /**
+         * Set Security
+         * @description Turn the rule "Require two-step verification" on or off (body `{"require_totp": true|false}`). Owners only.
+         *
+         *     Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
+         */
+        put: operations["set_security_api_v1_instance_security_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/instance/users": {
         parameters: {
             query?: never;
@@ -1409,6 +1514,8 @@ export interface paths {
          * Delete User
          * @description Delete an account for good. What it owned (public links, forms, hooks, webhooks, automations, pages and folders)
          *     becomes yours; its rows, comments and history stay, without an author.
+         *
+         *     Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
          */
         delete: operations["delete_user_api_v1_instance_users__user_id__delete"];
         options?: never;
@@ -1428,6 +1535,8 @@ export interface paths {
          * Set User Deactivated
          * @description Deactivate an account (signed out everywhere, sign-in and API keys refused; everything it made stays and keeps
          *     working) or reactivate it.
+         *
+         *     Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
          */
         put: operations["set_user_deactivated_api_v1_instance_users__user_id__deactivated_put"];
         post?: never;
@@ -1467,7 +1576,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Set Password */
+        /**
+         * Set Password
+         * @description Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
+         */
         post: operations["set_password_api_v1_instance_users__user_id__password_post"];
         delete?: never;
         options?: never;
@@ -1506,10 +1618,34 @@ export interface paths {
         /**
          * Set User Superadmin
          * @description Grant or revoke superadmin. The server always keeps at least one.
+         *
+         *     Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
          */
         put: operations["set_user_superadmin_api_v1_instance_users__user_id__superadmin_put"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/instance/users/{user_id}/two-factor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Reset Two Factor
+         * @description Turn off another person's two-step verification and remove their passkeys. It signs them out everywhere.
+         *
+         *     Only a person signed in in a browser: an API key gets 403 with the code `session_required`.
+         */
+        delete: operations["reset_two_factor_api_v1_instance_users__user_id__two_factor_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1593,6 +1729,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/invites/accept/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Invite Details
+         * @description The invite of a token (the invite page has it after `#`): its email, workspace, who sent it, and whether the account exists. It changes nothing.
+         */
+        post: operations["invite_details_api_v1_invites_accept_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/invites/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept Invite
+         * @description Accept the invite of a token: a new account gets the name and the password; an existing account joins the workspace.
+         */
+        post: operations["accept_invite_api_v1_invites_accept_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/invites/accept/{token}": {
         parameters: {
             query?: never;
@@ -1600,10 +1776,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Invite Details */
+        /**
+         * Invite Details
+         * @deprecated
+         * @description Older form with the token in the path. Use the route with the token in the body: an address with a token can end up in an access log.
+         */
         get: operations["invite_details_api_v1_invites_accept__token__get"];
         put?: never;
-        /** Accept Invite */
+        /**
+         * Accept Invite
+         * @deprecated
+         * @description Older form with the token in the path. Use the route with the token in the body: an address with a token can end up in an access log.
+         */
         post: operations["accept_invite_api_v1_invites_accept__token__post"];
         delete?: never;
         options?: never;
@@ -2396,6 +2580,23 @@ export interface paths {
         head?: never;
         /** Update Row */
         patch: operations["update_row_api_v1_rows__row_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/rows/{row_id}/history-limit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Row History Limit */
+        get: operations["row_history_limit_api_v1_rows__row_id__history_limit_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/rows/{row_id}/activity": {
@@ -3298,7 +3499,14 @@ export interface paths {
         get: operations["list_trash_api_v1_workspaces__workspace_id__trash_get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Empty Trash
+         * @description Empty the trash now (workspace admins): what the trash shows the caller goes for good, as the retention pass would
+         *     remove it later, the oldest first. Private pages of other members stay. One call deletes at most 50 boards, 10,000
+         *     items, 200 notebooks and 200 panes, and answers the counts of what went with `more: true` when the trash holds more:
+         *     call again until it is false. Writes the audit event `trash.emptied` for a call that deleted something.
+         */
+        delete: operations["empty_trash_api_v1_workspaces__workspace_id__trash_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3576,6 +3784,29 @@ export interface paths {
         put?: never;
         /** Refresh Records */
         post: operations["refresh_records_api_v1_fields__field_id__records_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fields/{field_id}/type-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Field Type
+         * @description What a change of the column's type would lose, before the change: `values` items hold a value now (trashed ones
+         *     too), `lost` of these values the new type cannot hold (`lost_in_trash` of them on trashed items), and `changed`
+         *     values it keeps only in part. Changes nothing. Send the `type` and `config` that the PATCH will send. A change that
+         *     the PATCH would refuse answers the same error here.
+         */
+        post: operations["check_field_type_api_v1_fields__field_id__type_check_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5315,6 +5546,13 @@ export interface components {
             /** Position */
             position?: number | null;
         };
+        /** HistoryLimit */
+        HistoryLimit: {
+            /** Edits */
+            edits: number | null;
+            /** Reduced */
+            reduced: boolean;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -5671,6 +5909,11 @@ export interface components {
                     [key: string]: number | null;
                 };
             } | null;
+            /**
+             * Webhooks Private
+             * @description Self-hosted only: webhooks and the step "Send a webhook" may reach private addresses. Another server answers 422 (unknown setting).
+             */
+            webhooks_private?: boolean | null;
         };
         /**
          * IntegrationImportEvent
@@ -5757,6 +6000,11 @@ export interface components {
             related: string[];
             /** Since */
             since?: string | null;
+            /**
+             * Since At
+             * @description When the day `since` starts where the reader is: their local midnight, an ISO time with its zone, within 14 hours of the UTC midnight of `since`. Providers that read times (Paddle, GitHub) use it; without it the day starts at UTC midnight. QuickBooks and Scope compare calendar days.
+             */
+            since_at?: string | null;
             /** Statuses */
             statuses?: string[] | null;
             /**
@@ -7047,6 +7295,26 @@ export interface components {
             row_ids: string[];
         };
         /**
+         * RowBatch
+         * @description The rows that the reader can see, in the order of `ids`.
+         */
+        RowBatch: {
+            /** Rows */
+            rows: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** RowBatchIn */
+        RowBatchIn: {
+            /**
+             * Format
+             * @default values
+             */
+            format: string;
+            /** Ids */
+            ids: string[];
+        };
+        /**
          * RowOrder
          * @description The ids of the matching rows in order (the page at `offset`, at most `limit`), without their values: a client that
          *     holds the whole board shows a sort, filter or search from this. `total` counts every match.
@@ -7082,6 +7350,11 @@ export interface components {
             filters?: {
                 [key: string]: unknown;
             }[];
+            /**
+             * Fields
+             * @description Only these column ids in each row's values. The rows, their order and the other keys stay the same. Never from the board's cached copy
+             */
+            fields?: string[];
             /**
              * Format
              * @default values
@@ -8133,6 +8406,110 @@ export interface components {
             /** Gap Seconds */
             gap_seconds: number;
         };
+        /** InviteTokenIn */
+        InviteTokenIn: {
+            /** Token */
+            token: string;
+        };
+        /** AcceptTokenIn */
+        AcceptTokenIn: {
+            /** Name */
+            name: string;
+            /** Password */
+            password: string;
+            /** Token */
+            token: string;
+        };
+        /** EmptiedTrash */
+        EmptiedTrash: {
+            /** Boards */
+            boards: number;
+            /** Notebooks */
+            notebooks: number;
+            /** Panes */
+            panes: number;
+            /**
+             * Items
+             * @description Items trashed on their own, with the subitems trashed with them (those of a purged board are not counted here).
+             */
+            items: number;
+            /**
+             * More
+             * @description True when the trash still holds more after this call: one call deletes at most 50 boards, 10,000 items and
+             *     200 notebooks and 200 panes. Call again until it is false.
+             */
+            more: boolean;
+        };
+        /** TypeCheckIn */
+        TypeCheckIn: {
+            /** Type */
+            type: string;
+            /** Config */
+            config?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** TypeChangeLoss */
+        TypeChangeLoss: {
+            /** Type */
+            type: string;
+            /**
+             * Values
+             * @description Items (trashed ones included) that hold a value of the column now.
+             */
+            values: number;
+            /**
+             * Lost
+             * @description Of these, the values that the change would delete: the new type cannot hold them.
+             */
+            lost: number;
+            /**
+             * Lost In Trash
+             * @description Of the lost values, those on items in the trash.
+             */
+            lost_in_trash: number;
+            /**
+             * Changed
+             * @description Values that the change keeps only in part (options past the first, decimals, a time, people past the first,
+             *     text past a limit): read back into the old type, the new value is not the old one.
+             */
+            changed: number;
+        };
+        /** RowTallyIn */
+        RowTallyIn: {
+            /**
+             * Filters
+             * @description [{field_id|field, op, value, join?: "and"|"or"}]; AND binds tighter than OR
+             */
+            filters?: {
+                [key: string]: unknown;
+            }[];
+            /** Q */
+            q?: string | null;
+            /**
+             * Tz
+             * @description IANA timezone (e.g. Europe/Paris) days are read in: a filter asking about a day matches times on that day there. Default UTC
+             */
+            tz?: string | null;
+            /**
+             * Fields
+             * @description The board's columns to count by (at most 200), and `$group` for the row's group.
+             */
+            fields: string[];
+        };
+        /** RowTally */
+        RowTally: {
+            /**
+             * Total
+             * @description The rows counted.
+             */
+            total: number;
+            /**
+             * Tallies
+             * @description `[n, value of fields[0], ...]` for each distinct set of values.
+             */
+            tallies: unknown[][];
+        };
     };
     responses: never;
     parameters: never;
@@ -8259,6 +8636,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    openapi_api_openapi_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -8400,6 +8797,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Automation"];
+                };
+            };
+            /** @description A limit of the plan or of the board is reached */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
                 };
             };
             /** @description Validation Error */
@@ -8660,6 +9066,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Automation"];
+                };
+            };
+            /** @description A limit of the plan or of the board is reached */
+            402: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
                 };
             };
             /** @description Validation Error */
@@ -9182,6 +9597,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Row"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    batch_api_v1_boards__board_id__rows_batch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RowBatchIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RowBatch"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    tally_api_v1_boards__board_id__rows_tally_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RowTallyIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RowTally"];
                 };
             };
             /** @description Validation Error */
@@ -10493,6 +10978,15 @@ export interface operations {
                     "application/json": components["schemas"]["BackupRun"];
                 };
             };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -10517,6 +11011,15 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10717,6 +11220,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Validation Error */
             422: {
@@ -10921,6 +11433,71 @@ export interface operations {
             };
         };
     };
+    get_security_api_v1_instance_security_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    set_security_api_v1_instance_security_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Require Totp */
+                    require_totp: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     all_users_api_v1_instance_users_get: {
         parameters: {
             query?: never;
@@ -10994,6 +11571,15 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -11022,6 +11608,15 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11095,6 +11690,15 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -11154,6 +11758,55 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_two_factor_api_v1_instance_users__user_id__two_factor_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -11311,6 +11964,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Connection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    invite_details_api_v1_invites_accept_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InviteTokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_invite_api_v1_invites_accept_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptTokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -13063,6 +13782,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Row"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    row_history_limit_api_v1_rows__row_id__history_limit_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                row_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryLimit"];
                 };
             };
             /** @description Validation Error */
@@ -15151,6 +15901,37 @@ export interface operations {
             };
         };
     };
+    empty_trash_api_v1_workspaces__workspace_id__trash_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmptiedTrash"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_webhooks_api_v1_workspaces__workspace_id__webhooks_get: {
         parameters: {
             query?: never;
@@ -15557,6 +16338,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RecordRefreshOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_field_type_api_v1_fields__field_id__type_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                field_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TypeCheckIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TypeChangeLoss"];
                 };
             };
             /** @description Validation Error */

@@ -18,6 +18,7 @@ import type { Automation, Board, Field, Group, IntegrationConnection, Row } from
 import type { Actor } from "../services/actor";
 import { BoardService, subitemsBoardOf } from "../services/boards";
 import * as audit from "../services/audit";
+import { boardAutomationLimits } from "../services/entitlements";
 import { Invalid } from "../services/errors";
 import { FieldService, boardFields } from "../services/fields";
 import { MAX_PROBLEMS } from "../services/imports";
@@ -25,7 +26,7 @@ import { MAX_BOARD_ROWS } from "../services/limits";
 import { GROUP_COLORS } from "../services/monday/mapping";
 import { RowService } from "../services/rows";
 import { freeName } from "../services/validation";
-import { type EntitySpec, type ImportChild, type ImportRelated, type ImportSpec, NAME_KINDS, type Provider, type RecordData, type RemoteField, cleanPath } from "./base";
+import { type EntitySpec, type ImportChild, type ImportRelated, type ImportSpec, NAME_KINDS, type Provider, type RecordData, type RemoteField, cleanPath, sinceAt } from "./base";
 import * as connections from "./connections";
 import type { Api } from "./http";
 import { getProvider } from "./registry";
@@ -52,6 +53,8 @@ export interface Choice {
   statuses: string[] | null;
   /** An ISO date. */
   since: string | null;
+  /** When `since` starts where the reader is (`sinceAt` in base.ts); null: at UTC midnight. */
+  sinceAt: string | null;
   active: boolean;
   fields: string[];
   groupBy: string | null;
@@ -83,6 +86,7 @@ export function whereOfChoice(c: Choice): Record<string, any> {
   const out: Record<string, any> = {};
   if (c.statuses?.length) out.statuses = c.statuses;
   if (c.since) out.since = c.since;
+  if (c.since && c.sinceAt) out.since_at = c.sinceAt;
   if (c.active) out.active = true;
   if (c.folder !== null) Object.assign(out, { folder: c.folder, recursive: c.recursive });
   Object.assign(out, c.extra ?? {});
@@ -118,7 +122,7 @@ export function itemName(r: RecordData, nameField: string | null | undefined): s
   return !isBlank(v) ? String(v).trim().slice(0, 1000) : r.display;
 }
 
-export function choose(provider: Provider, kind: string, opts: { statuses?: string[] | null; since?: string | null; active?: boolean;
+export function choose(provider: Provider, kind: string, opts: { statuses?: string[] | null; since?: string | null; sinceAt?: string | null; active?: boolean;
   fields?: string[] | null; groupBy?: string | null; child?: string | null; childFields?: string[] | null; related?: string[] | null;
   addNew?: boolean; keepGroups?: boolean; nameField?: string | null; folder?: string | null; recursive?: boolean; ids?: string[] | null;
   extra?: Record<string, unknown> | null } = {}): Choice {
@@ -149,8 +153,11 @@ export function choose(provider: Provider, kind: string, opts: { statuses?: stri
     if (chosen.length > MAX_IDS) throw new Invalid(`Choose up to ${MAX_IDS} at a time`);
   }
   const extra = extraFilters(spec, opts.extra);
+  const since = spec.filters.includes("since") ? opts.since ?? null : null;
+  const at = since && opts.sinceAt ? sinceAt({ since, since_at: opts.sinceAt }) : null;
+  if (since && opts.sinceAt && !at) throw new Invalid("since_at: give the start of the day “since” as an ISO time with its zone");
   return {
-    spec, statuses: spec.filters.includes("statuses") ? statuses : null, since: spec.filters.includes("since") ? opts.since ?? null : null,
+    spec, statuses: spec.filters.includes("statuses") ? statuses : null, since, sinceAt: at,
     active: Boolean(opts.active) && spec.filters.includes("active"), fields: [...new Set(opts.fields ?? [])], groupBy: opts.groupBy || null,
     child: kid, childFields: kid ? [...new Set(opts.childFields ?? [])] : [], related: rels,
     addNew: Boolean(opts.addNew) && chosen === null, // "new ones" has no meaning for a list of chosen records
@@ -508,7 +515,7 @@ export function write(ctx: Ctx, actor: Actor, conn: IntegrationConnection, choic
       actions: [{ type: "move_to_group", group_id: gid }] })).slice(0, MAX_PATHS);
     const name = `Keep ${spec.label.toLowerCase()} in their status's group`;
     const kept = automation(ctx, actor, board, name, { type: `${provider.key}.record_changed`, field_id: main.id, event: "any" }, [{ type: "branch", paths }]);
-    notes.push(kept ? keptNote(kept) : `An automation moves an item to its status's group when the ${entity.label.toLowerCase()} changes`);
+    notes.push(typeof kept === "number" ? fullNote(kept, name) : kept ? keptNote(kept) : `An automation moves an item to its status's group when the ${entity.label.toLowerCase()} changes`);
   }
   if (choice.addNew) {
     // The import's choices, as the step making each new record's item (the sync builds the item with it).
@@ -525,8 +532,9 @@ export function write(ctx: Ctx, actor: Actor, conn: IntegrationConnection, choic
     const statused = Boolean(spec.newStatuses && choice.statuses?.length);
     if (statused) trigger.statuses = choice.statuses;
     const kept = Object.fromEntries(Object.entries(step).filter(([, v]) => v && !(typeof v === "object" && !Object.keys(v as object).length)));
-    const own = automation(ctx, actor, board, `Add new ${spec.label.toLowerCase()}`, trigger, [kept]);
-    notes.push(own ? keptNote(own) : `An automation adds an item for each new ${entity.label.toLowerCase()}` + (filtered ? " that matches the import's filters" : "") +
+    const ownName = `Add new ${spec.label.toLowerCase()}`;
+    const own = automation(ctx, actor, board, ownName, trigger, [kept]);
+    notes.push(typeof own === "number" ? fullNote(own, ownName) : own ? keptNote(own) : `An automation adds an item for each new ${entity.label.toLowerCase()}` + (filtered ? " that matches the import's filters" : "") +
       (choice.folder !== null ? ` in ${choice.folder || "the top folder"}` : statused ? ` with the status ${choice.statuses!.join(" or ")}` : ", whatever its status"));
   }
   rs.announceBulk();
@@ -535,8 +543,9 @@ export function write(ctx: Ctx, actor: Actor, conn: IntegrationConnection, choic
 
 /** The board's automation on this trigger and column: made, or (importing into the board again) found. A found one
  *  keeps its steps when a person changed them (it is returned, for the note), and it is never turned on again. When
- *  its steps are the import's, only its trigger takes the import's choices. Created or changed: an audit event. */
-function automation(ctx: Ctx, actor: Actor, board: Board, name: string, trigger: Record<string, any>, actions: Record<string, any>[]): Automation | null {
+ *  its steps are the import's, only its trigger takes the import's choices. Created or changed: an audit event.
+ *  A board that holds the most automations (`boardAutomationLimits`) gets none: the answer is the limit, for the note. */
+function automation(ctx: Ctx, actor: Actor, board: Board, name: string, trigger: Record<string, any>, actions: Record<string, any>[]): Automation | null | number {
   trigger = validateDefinition(trigger, actions, []);
   const autos = ctx.db.all<Automation>("automation", "SELECT * FROM automation WHERE board_id = ?", board.id);
   const same = autos.find((a) => (a.trigger ?? {}).type === trigger.type && (a.trigger ?? {}).field_id === trigger.field_id && !(a.conditions ?? []).length);
@@ -550,12 +559,19 @@ function automation(ctx: Ctx, actor: Actor, board: Board, name: string, trigger:
     }
     return null;
   }
+  const limit = boardAutomationLimits(ctx.db).automations;
+  if (limit !== null && autos.length >= limit) return limit;
   const id = uuid();
   ctx.db.insert("automation", { id, board_id: board.id, name: name.slice(0, 200), enabled: true, trigger, conditions: [], actions,
     created_by: actor.user_id, run_count: 0, last_run_at: null, next_run_at: null, created_at: now, updated_at: now });
   audit.record(ctx, actor, "automation.created", { kind: "automation", id, label: name.slice(0, 200), workspace_id: board.workspace_id },
     { board: board.name, enabled: true, via: "import" });
   return null;
+}
+
+/** The note for an automation that the import did not make, because the board holds the most automations. */
+function fullNote(limit: number, name: string): string {
+  return `The board holds ${limit} automations, the most it can hold, so the import did not add the automation “${name}”. Delete an automation and import again to add it`;
 }
 
 /** The note for an automation that the import found with other steps, and left as it is. */

@@ -1,8 +1,10 @@
 /** Forgotten passwords (services/password_resets.py): an emailed link to choose a new one.
  *
  *  Anyone may ask by address, and the answer never says whether an account has it. An account with a password gets a link
- *  (single use, `TTL_MINUTES`; a newer link replaces it); one that signs in only with GitHub or Google gets a note saying
- *  so, since it has no password to reset; unknown and deactivated addresses get nothing. Superadmins can send the link too
+ *  (single use, `TTL_MINUTES`); one that signs in only with GitHub or Google gets a note saying so, since it has no
+ *  password to reset; unknown and deactivated addresses get nothing. A request never makes a valid link useless: an
+ *  account keeps up to `MAX_LINKS` valid links, a link younger than `KEEP_MINUTES` or an activation link means "nothing
+ *  new to send", and an account gets at most `DAILY_EMAILS` emails a day from requests. Using any link spends them all. Superadmins can send the link too
  *  (Server → Users). The new password is set through Better Auth, and the account is signed out everywhere.
  *
  *  Hashing a token and setting a password await; the database work around them is synchronous. */
@@ -12,12 +14,20 @@ import type { User } from "../models";
 import { setUserPassword } from "./authAdmin";
 import { Invalid, NotFound } from "./errors";
 import * as mail from "./mail";
+import { hitKept } from "./ratelimit";
 import { EMAIL_RE, sha256Hex, tokenUrlsafe } from "./validation";
+import * as audit from "./audit";
 
 /** How long a link works (the original's `password_reset_ttl_minutes`). */
 export const TTL_MINUTES = 60;
 /** At most one email per account this often, whoever asks (a spent row marks a note sent to a GitHub or Google account). */
 export const THROTTLE_SECONDS = 60;
+/** A request sends nothing while a link younger than this works: the person has a link already. */
+export const KEEP_MINUTES = 10;
+/** The most valid links an account holds at one time. A new one replaces the oldest reset link, never an activation link. */
+export const MAX_LINKS = 3;
+/** The most emails that requests by address send to one account in a day (kept in `_meta`). */
+export const DAILY_EMAILS = 5;
 export const INVALID = "This reset link is invalid, has expired or was already used. Ask for a new one.";
 const PROVIDER_NAMES: Record<string, string> = { github: "GitHub", google: "Google" };
 
@@ -50,14 +60,38 @@ function addRow(ctx: Ctx, userId: string, tokenHash: string, expiresAt: string, 
   ctx.db.insert("password_reset", { id: uuid(), user_id: userId, token_hash: tokenHash, created_at: nowIso(), expires_at: expiresAt, used_at: usedAt });
 }
 
-/** Replace the account's link with a new one and queue the email. `first`: the account has no password yet (it signs
- *  in with emailed links, as a hosted workspace's owner does), so the email offers to set one. */
+interface LinkRow { id: string; created_at: string; expires_at: string }
+
+/** The account's links that still work, the oldest first. */
+function validLinks(ctx: Ctx, userId: string): LinkRow[] {
+  return ctx.db.raw<LinkRow>("SELECT id, created_at, expires_at FROM password_reset WHERE user_id = ? AND used_at IS NULL AND expires_at > ? ORDER BY created_at, id",
+    userId, nowIso());
+}
+
+/** An activation link (`createActivation`) lives longer than a reset link. */
+function isActivation(r: LinkRow): boolean {
+  return Date.parse(r.expires_at) - Date.parse(r.created_at) > TTL_MINUTES * 60_000 + 1000;
+}
+
+/** Add a link to the account's valid ones. Spent and expired rows go; the oldest reset links go when there are
+ *  `MAX_LINKS`. An activation link stays until it is used or expires. */
+function keepRoom(ctx: Ctx, userId: string): void {
+  ctx.db.run("DELETE FROM password_reset WHERE user_id = ? AND (used_at IS NOT NULL OR expires_at <= ?) AND created_at <= ?",
+    userId, nowIso(), new Date(Date.now() - THROTTLE_SECONDS * 1000).toISOString());
+  const live = validLinks(ctx, userId);
+  const resets = live.filter((r) => !isActivation(r));
+  for (const r of resets.slice(0, Math.max(0, live.length - (MAX_LINKS - 1)))) ctx.db.run("DELETE FROM password_reset WHERE id = ?", r.id);
+}
+
+/** Add a new link for the account and queue the email. `first`: the account has no password yet (it signs in with
+ *  emailed links, as a hosted workspace's owner does), so the email offers to set one. The account's other valid links
+ *  keep working (`keepRoom`) until one of them is used. */
 export async function sendLink(ctx: Ctx, user: Pick<User, "id" | "email">, opts: { first?: boolean } = {}): Promise<void> {
   if (!mail.configured(ctx)) throw new Invalid("Email isn't set up for this workspace, so reset links can't be sent.");
   const token = tokenUrlsafe(32);
   const hash = await sha256Hex(token);
   ctx.db.tx(() => {
-    ctx.db.run("DELETE FROM password_reset WHERE user_id = ?", user.id);
+    keepRoom(ctx, user.id);
     addRow(ctx, user.id, hash, new Date(Date.now() + TTL_MINUTES * 60_000).toISOString(), null);
     const heading = opts.first ? "Set your Plugboard password" : "Reset your Plugboard password";
     const [text, page] = mail.render(ctx, {
@@ -115,6 +149,12 @@ export async function request(ctx: Ctx, email: string): Promise<void> {
   const recent = ctx.db.value("SELECT 1 FROM password_reset WHERE user_id = ? AND created_at > ? LIMIT 1",
     user.id, new Date(Date.now() - THROTTLE_SECONDS * 1000).toISOString());
   if (recent !== undefined) return;
+  // A link that works and is young, or an activation link: the person has one. Another person's request must not
+  // replace it, so nothing is sent.
+  const young = new Date(Date.now() - KEEP_MINUTES * 60_000).toISOString();
+  if (validLinks(ctx, user.id).some((r) => isActivation(r) || r.created_at > young)) return;
+  // At most DAILY_EMAILS a day for each account, whoever asks.
+  if (hitKept(ctx.db, `reset-mail:${user.id}`, DAILY_EMAILS, 86_400) !== null) return;
   const [password, providers] = signInMethods(ctx, user.id);
   if (password) await sendLink(ctx, user);
   // No password and no other provider: the account signs in with emailed links, so the link sets a first password.
@@ -162,6 +202,7 @@ export async function complete(ctx: Ctx, token: string, password: string, opts: 
       ctx.db.run('UPDATE "user" SET name = ?, "updatedAt" = ? WHERE id = ?', name, nowIso(), user.id);
       user = { ...user, name };
     }
+    audit.record(ctx, audit.byUser(user), first ? "user.password_set_by_link" : "user.password_reset", audit.userTarget(ctx, user.id));
     if (first) return;
     const heading = "Your Plugboard password was changed";
     const [text, page] = mail.render(ctx, {

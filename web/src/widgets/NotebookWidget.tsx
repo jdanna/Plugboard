@@ -5,9 +5,11 @@ import { useRowParam } from "../board/context";
 import { nativeContextMenu } from "../components/ui/menu";
 import { Skeleton } from "../components/ui/primitives";
 import { useWorkspace } from "../layout/workspace";
+import { errorMessage } from "../lib/api";
 import { useNotebook } from "../lib/hooks";
+import { loadErrorKind } from "../lib/loadErrors";
 import { canEditRole, type Notebook } from "../lib/types";
-import { ConflictBanner } from "../notebooks/Conflict";
+import { ConflictBanner, UnsavedBanner } from "../notebooks/Conflict";
 import { NotebookEditor, type NotebookEditorHandle } from "../notebooks/Editor";
 import { useNotebookSync } from "../notebooks/sync";
 import { useFrame, WidgetFrame } from "./frame";
@@ -19,8 +21,10 @@ export function NotebookWidgetView({ widget }: { widget: NotebookWidget }) {
   const nb = useNotebook(widget.notebook_id);
   if (!nb.data) {
     return (
-      <WidgetFrame title={nb.error ? "Notebook not found" : "…"} className="notebook-widget">
-        {nb.error ? <p className="hint">It may have been deleted, or you no longer have access.</p> : <Skeleton rows={Math.max(2, widget.h - 4)} />}
+      <WidgetFrame title={!nb.error ? "…" : loadErrorKind(nb.error) === "missing" ? "Notebook not found" : "Couldn't load the notebook"} className="notebook-widget">
+        {!nb.error ? <Skeleton rows={Math.max(2, widget.h - 4)} /> : loadErrorKind(nb.error) === "missing"
+          ? <p className="hint">It may have been deleted, or you no longer have access.</p>
+          : <p className="hint">{errorMessage(nb.error).replace(/\.$/, "")}. <button className="link-btn" onClick={() => void nb.refetch()}>Retry</button></p>}
       </WidgetFrame>
     );
   }
@@ -38,13 +42,19 @@ function Body({ notebook, widget }: { notebook: Notebook; widget: NotebookWidget
   const openBoard = useCallback((id: string) => navigate(`/boards/${id}`), [navigate]);
   return (
     <WidgetFrame title={notebook.name} href={`/notebooks/${notebook.id}`} color={notebook.color} className="notebook-widget"
-      hint={sync.state === "saved" ? undefined : <span className={`notebook-status ${sync.state}`}>{sync.status}</span>}
+      hint={sync.state === "saved" ? undefined : (
+        <>
+          <span className={`notebook-status ${sync.state}`}>{sync.status}</span>
+          {sync.state === "error" && <button className="btn ghost sm" onClick={sync.retry}>Retry</button>}
+        </>
+      )}
       menu={[
         { label: "Open notebook", icon: <EnterFullScreenIcon />, onSelect: () => navigate(`/notebooks/${notebook.id}`) },
         editable && canEdit && { kind: "check", label: "Show toolbar", checked: !!widget.show_toolbar, onChange: (v) => onChange({ show_toolbar: v }, true) },
         { kind: "separator" },
       ]}>
       {sync.state === "conflict" && <ConflictBanner who={sync.editorName} onTheirs={sync.loadTheirs} onMine={sync.keepMine} />}
+      {canEdit && sync.unsaved && <UnsavedBanner at={sync.unsaved.at} onRestore={sync.restoreUnsaved} onDiscard={sync.discardUnsaved} />}
       {ws && (
         // Inside the text, right-click is the browser's own menu (copy, paste, spelling).
         <div {...nativeContextMenu}>

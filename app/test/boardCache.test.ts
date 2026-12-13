@@ -1,124 +1,16 @@
 /** The board cache (src/boardCache/): the change log triggers, when a copy is served, the builder, the clean-up, the
- *  lifecycle, and the Worker merge. The main test runs random writes and checks after each one that the copy plus the
- *  delta, merged as the Worker merges them, equals what `rowsPayload` computes. */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { rowQuery, rowsPayload } from "../src/api/routes/rows";
+ *  lifecycle, and the Worker merge. The random-write checks (the copy plus the delta, merged as the Worker merges them,
+ *  equals what `rowsPayload` computes after each write) are in boardCache.random.*.test.ts. */
+import { describe, expect, it } from "vitest";
 import {
-  CACHE_HEADER, CLEANUP_JOB, FORMAT, copyText, SOURCE_HEADER, SWEEP_KEY, buildBoardCache, cacheOn, currentSeq, dropBoardCache, finishBuild,
-  forgetAllCopies, limits, prepareBuild, queueBuild, serveWholeBoard, sweep, type Prepared,
+  CACHE_HEADER, CLEANUP_JOB, FORMAT, copyText, SOURCE_HEADER, SWEEP_KEY, cacheOn, currentSeq, dropBoardCache, finishBuild,
+  forgetAllCopies, limits, prepareBuild, queueBuild, serveWholeBoard, sweep,
 } from "../src/boardCache/index";
 import { mergeAnswer, mergeStream, mergeable } from "../src/boardCache/merge";
 import { MIGRATIONS } from "../src/db/schema";
-import type { Board } from "../src/models";
-import { backfill, settle } from "../src/services/computed";
-import { T0, addRow, board, ctx, db, field, rng, seed, uid, type World } from "./rowQueryWorld";
-
-// ── a files bucket in memory, with what the cache uses ──
-
-interface Stored { text: string; meta: Record<string, string>; uploaded: Date }
-
-function fakeFiles() {
-  const objects = new Map<string, Stored>();
-  const files = {
-    objects,
-    gets: 0,
-    async put(key: string, value: string, opts?: { customMetadata?: Record<string, string> }) {
-      objects.set(key, { text: value, meta: opts?.customMetadata ?? {}, uploaded: new Date() });
-      return { key };
-    },
-    async get(key: string) {
-      files.gets++;
-      const o = objects.get(key);
-      if (!o) return null;
-      return { key, customMetadata: o.meta, body: new Blob([o.text]).stream(), text: async () => o.text };
-    },
-    async delete(keys: string | string[]) {
-      for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
-    },
-    async list(opts: { prefix?: string; cursor?: string }) {
-      const all = [...objects].filter(([k]) => k.startsWith(opts.prefix ?? "")).map(([key, o]) => ({ key, uploaded: o.uploaded }));
-      const start = Number(opts.cursor ?? 0);
-      const page = all.slice(start, start + 2);
-      const truncated = start + 2 < all.length;
-      return { objects: page, truncated, cursor: truncated ? String(start + 2) : undefined, delimitedPrefixes: [] };
-    },
-  };
-  return files;
-}
-
-let files: ReturnType<typeof fakeFiles>;
-const saved = { ...limits };
-
-beforeEach(() => {
-  files = fakeFiles();
-  Object.assign(ctx.env, { FILES: files });
-  Object.assign(limits, { minRows: 50, rebuildAt: 40, maxChanges: 80, rebuildGapMs: 0 });
-});
-afterEach(() => {
-  Object.assign(limits, saved);
-});
-
-// ── helpers ──
-
-function fresh(b: Board): Board {
-  return db.get<Board>("board", b.id)!;
-}
-
-function reference(b: Board): Record<string, unknown>[] {
-  const [rows, , g, total] = rowQuery(ctx, fresh(b), {});
-  return rowsPayload(ctx, fresh(b), rows, "values", g, [total, total, 0]).rows as Record<string, unknown>[];
-}
-
-const byId = (rows: Record<string, unknown>[]) => [...rows].sort((a, b) => String(a.id).localeCompare(String(b.id)));
-
-/** What the browser gets for a whole-board load, the way the Worker makes it. */
-async function load(b: Board, refuse = false): Promise<{ source: "cache" | "rows" | "computed"; rows: Record<string, unknown>[]; total: number }> {
-  const a = serveWholeBoard(ctx, fresh(b), { refuse });
-  if (!a) {
-    const rows = reference(b);
-    return { source: "computed", rows, total: rows.length };
-  }
-  if (a.kind === "rows") return { source: "rows", rows: a.rows, total: a.rows.length };
-  const obj = await files.get(a.key);
-  if (!obj) return load(b, true);
-  const text = await new Response(mergeStream(obj.body, { skip: a.skip, rows: a.rows, total: a.total, limit: 10_000, offset: 0 })).text();
-  const out = JSON.parse(text) as { rows: Record<string, unknown>[]; total: number; limit: number; offset: number };
-  expect(out.limit).toBe(10_000);
-  expect(out.offset).toBe(0);
-  return { source: "cache", rows: out.rows, total: out.total };
-}
-
-/** Run the build jobs that wait, as the alarm would. */
-async function runBuilds(): Promise<number> {
-  const jobs = db.raw<{ id: number; payload: string }>("SELECT id, payload FROM job WHERE kind = 'board_cache' AND status = 'pending'");
-  for (const j of jobs) {
-    db.run("DELETE FROM job WHERE id = ?", j.id);
-    await buildBoardCache(ctx, JSON.parse(j.payload).board_id);
-  }
-  return jobs.length;
-}
-
-async function check(b: Board, why = ""): Promise<string> {
-  const got = await load(b);
-  const want = reference(b);
-  expect(got.total, why).toBe(want.length);
-  expect(byId(got.rows), why).toEqual(byId(want));
-  return got.source;
-}
-
-function changes(boardId: string): string[] {
-  return db.raw<{ row_id: string }>("SELECT row_id FROM board_change WHERE board_id = ? ORDER BY row_id", boardId).map((r) => r.row_id);
-}
-
-function liveRows(b: Board): string[] {
-  return db.raw<{ id: string }>('SELECT id FROM "row" WHERE board_id = ? AND deleted_at IS NULL', b.id).map((r) => r.id);
-}
-
-async function cached(w: World): Promise<void> {
-  queueBuild(ctx, w.main.id);
-  await runBuilds();
-  expect(db.value("SELECT object_key FROM board_cache WHERE board_id = ?", w.main.id)).toBeTruthy();
-}
+import { backfill } from "../src/services/computed";
+import { T0, addRow, board, ctx, db, field, seed, uid } from "./rowQueryWorld";
+import { cached, changes, check, files, fresh, liveRows, runBuilds } from "./boardCacheWorld";
 
 // ── tests ──
 
@@ -406,6 +298,30 @@ describe("the builder", () => {
     expect(db.value("SELECT count(*) FROM board_cache")).toBe(0);
     expect(db.value("SELECT count(*) FROM board_change")).toBe(0);
   });
+
+  it("a purged board leaves no change rows, and a clean-up job names its copy (DATA-4)", async () => {
+    const { pruneTrash } = await import("../src/services/retention");
+    const w = seed(120);
+    await cached(w);
+    const key = db.value<string>("SELECT object_key FROM board_cache WHERE board_id = ?", w.main.id)!;
+    db.run("DELETE FROM job WHERE kind = ?", CLEANUP_JOB);
+    db.run("UPDATE board SET deleted_at = ? WHERE id = ? OR parent_board_id = ?", "2020-01-01T00:00:00.000Z", w.main.id, w.main.id);
+    expect(pruneTrash(ctx, 30)).toBeGreaterThan(0);
+    expect(db.value("SELECT count(*) FROM board_change")).toBe(0);
+    const jobs = db.raw<{ payload: string }>("SELECT payload FROM job WHERE kind = ?", CLEANUP_JOB);
+    expect(jobs.map((j) => JSON.parse(j.payload).key)).toEqual([key]);
+  });
+
+  it("the sweep deletes change rows of a board without a copy row", async () => {
+    const w = seed(120);
+    await cached(w);
+    db.update("row", { position: 1 }, "id = ?", w.rows[0]);
+    expect(changes(w.main.id).length).toBe(1);
+    db.run("INSERT INTO board_change (board_id, row_id, seq) VALUES ('gone-board', 'r1', 1)");
+    await sweep(ctx);
+    expect(db.value("SELECT count(*) FROM board_change WHERE board_id = 'gone-board'")).toBe(0);
+    expect(changes(w.main.id).length).toBe(1);
+  });
 });
 
 describe("the Worker merge", () => {
@@ -511,130 +427,4 @@ describe("the Worker merge", () => {
     await mergeAnswer(answer("t/t/board-cache/b/v2.ndjson"), bucket, "t/t/board-cache/", retry);
     expect(retries).toBe(2);
   });
-});
-
-describe("equivalence under random writes", () => {
-  /** Random writes of every kind that changes a row's answer; after each one, the merged answer must equal
-   *  `rowsPayload`. Builds run when queued, and some builds race with writes. */
-  async function fuzz(seedNo: number, n: number, ops: number): Promise<Record<string, number>> {
-    const w = seed(n);
-    const r = rng(seedNo);
-    const pick = <T>(xs: T[]): T => xs[Math.floor(r() * xs.length)];
-    const other = board(w.ws, "Other");
-    field(other, "Name", "text", {}, true);
-    const groups = db.raw<{ id: string }>("SELECT id FROM board_group WHERE board_id = ?", w.main.id).map((g) => g.id);
-    const sources: Record<string, number> = { cache: 0, rows: 0, computed: 0 };
-    const rowOf = (id: string) => db.get<{ id: string; data: Record<string, unknown>; board_id: string; deleted_at: string | null }>("row", id);
-    const anyRow = () => pick(db.raw<{ id: string }>('SELECT id FROM "row" WHERE board_id = ?', w.main.id)).id;
-    const setData = (id: string, patch: Record<string, unknown>) => {
-      const row = rowOf(id);
-      if (row) db.update("row", { data: { ...row.data, ...patch }, updated_at: new Date(Date.now() + r() * 1e9).toISOString() }, "id = ?", id);
-    };
-    const subs = () => db.raw<{ id: string }>('SELECT id FROM "row" WHERE board_id = ?', w.sub.id).map((x) => x.id);
-    const comments = () => db.raw<{ id: string }>("SELECT id FROM row_comment").map((x) => x.id);
-    const links = () => db.raw<{ id: string }>("SELECT id FROM row_link").map((x) => x.id);
-    let racing = null as Prepared | null;
-
-    const actions: [string, () => void][] = [
-      ["edit name", () => setData(anyRow(), { [w.f.name]: pick(["A", "b", "", "Zed", "Ünï"]) })],
-      ["edit number", () => setData(anyRow(), { [w.f.value]: pick([0, 5, -1, 1e6, null]) })],
-      ["edit status", () => setData(anyRow(), { [w.f.status]: pick([...w.opts.status.map((o) => o.id), null]) })],
-      ["edit people", () => setData(anyRow(), { [w.f.owner]: w.users.filter(() => r() < 0.4) })],
-      ["move group", () => db.update("row", { group_id: pick([...groups, null]) }, "id = ?", anyRow())],
-      ["move position", () => db.update("row", { position: r() * 1000 }, "id = ?", anyRow())],
-      ["trash", () => db.run('UPDATE "row" SET deleted_at = ? WHERE id = ?', T0, anyRow())],
-      ["restore", () => db.run('UPDATE "row" SET deleted_at = NULL WHERE id = ?', anyRow())],
-      ["delete", () => db.run('DELETE FROM "row" WHERE id = ?', anyRow())],
-      ["add", () => addRow(w.main, { [w.f.name]: "New", [w.f.value]: 3 }, { group_id: pick([...groups, null]) })],
-      ["to other board", () => db.run('UPDATE "row" SET board_id = ? WHERE id = ?', other.id, anyRow())],
-      ["back from other board", () => {
-        const id = db.value<string>('SELECT id FROM "row" WHERE board_id = ?', other.id);
-        if (id) db.run('UPDATE "row" SET board_id = ? WHERE id = ?', w.main.id, id);
-      }],
-      ["add subitem", () => addRow(w.sub, {}, { parent_row_id: anyRow() })],
-      ["edit subitem hours", () => {
-        const s = subs();
-        if (s.length) setData(pick(s), { [db.value<string>("SELECT id FROM field WHERE board_id = ? AND type = 'number'", w.sub.id)!]: pick([1, 2, 7, null]) });
-      }],
-      ["trash subitem", () => {
-        const s = subs();
-        if (s.length) db.run('UPDATE "row" SET deleted_at = CASE WHEN deleted_at IS NULL THEN ? END WHERE id = ?', T0, pick(s));
-      }],
-      ["move subitem", () => {
-        const s = subs();
-        if (s.length) db.update("row", { parent_row_id: anyRow() }, "id = ?", pick(s));
-      }],
-      ["delete subitem", () => {
-        const s = subs();
-        if (s.length) db.run('DELETE FROM "row" WHERE id = ?', pick(s));
-      }],
-      ["comment", () => db.insert("row_comment", { id: uid(), row_id: anyRow(), body: "c", created_at: T0, updated_at: T0 })],
-      ["trash comment", () => {
-        const c = comments();
-        if (c.length) db.run("UPDATE row_comment SET deleted_at = CASE WHEN deleted_at IS NULL THEN ? END WHERE id = ?", T0, pick(c));
-      }],
-      ["delete comment", () => {
-        const c = comments();
-        if (c.length) db.run("DELETE FROM row_comment WHERE id = ?", pick(c));
-      }],
-      ["link", () => db.run("INSERT OR IGNORE INTO row_link (id, field_id, source_row_id, target_row_id, position, created_at) VALUES (?, ?, ?, ?, 0, ?)",
-        uid(), w.f.client, anyRow(), pick(w.clientRows), T0)],
-      ["unlink", () => {
-        const l = links();
-        if (l.length) db.run("DELETE FROM row_link WHERE id = ?", pick(l));
-      }],
-      ["edit client", () => {
-        const c = pick(w.clientRows);
-        const row = rowOf(c)!;
-        db.update("row", { data: { ...row.data, [w.cf.name]: pick(["Acme X", "Bolt", ""]), [w.cf.size]: pick([1, 50, null]),
-          [w.cf.industry]: pick(w.opts.industry).id } }, "id = ?", c);
-      }],
-      ["trash client", () => db.run('UPDATE "row" SET deleted_at = CASE WHEN deleted_at IS NULL THEN ? END WHERE id = ?', T0, pick(w.clientRows))],
-      ["delete group", () => {
-        if (groups.length > 1) db.run("DELETE FROM board_group WHERE id = ?", groups.splice(Math.floor(r() * groups.length), 1)[0]);
-      }],
-      ["rename user", () => {
-        db.run('UPDATE "user" SET name = ? WHERE id = ?', `U${Math.floor(r() * 100)}`, pick(w.users));
-        db.run("UPDATE board SET computed_version = computed_version + 1 WHERE workspace_id = ?", w.ws);
-      }],
-      ["add column", () => field(w.main, `Col ${uid()}`, pick(["text", "number"]))],
-      ["settle", () => settle(ctx)],
-      ["start a racing build", () => {
-        if (!racing) racing = prepareBuild(ctx, w.main.id);
-      }],
-    ];
-
-    for (let i = 0; i < ops; i++) {
-      const [name, act] = pick(actions);
-      act();
-      if (racing && r() < 0.3) {
-        const p = racing;
-        racing = null;
-        const key = `t/t/board-cache/${w.main.id}/race-${i}.ndjson`;
-        await files.put(key, copyText(p.lines), { customMetadata: { format: FORMAT } });
-        finishBuild(ctx, p, key);
-      }
-      if (r() < 0.7) {
-        backfill(ctx, 100_000);
-        await runBuilds();
-      }
-      const source = await check(w.main, `seed ${seedNo}, op ${i}: ${name}`);
-      sources[source]++;
-    }
-    return sources;
-  }
-
-  for (const s of [1, 2, 3, 4, 5]) {
-    it(`gives rowsPayload's rows after each of 500 random writes (seed ${s})`, async () => {
-      const sources = await fuzz(s, 90, 500);
-      // The copy is really used, most of the time.
-      expect(sources.cache).toBeGreaterThan(200);
-    }, 120_000);
-  }
-
-  it("gives the same rows on a board of 1,100 items with the production limits", async () => {
-    Object.assign(limits, saved, { rebuildGapMs: 0 });
-    const sources = await fuzz(9, 1100, 60);
-    expect(sources.cache).toBeGreaterThan(20);
-  }, 300_000);
 });

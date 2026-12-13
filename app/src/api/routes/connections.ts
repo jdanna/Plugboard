@@ -9,7 +9,7 @@ import type { Ctx } from "../../ctx";
 import { fieldType } from "../../fields/base";
 import { type EntitySpec, IntegrationError, type Provider } from "../../integrations/base";
 import * as connections from "../../integrations/connections";
-import * as crypto from "../../integrations/crypto";
+import * as hooks from "../../integrations/hooks";
 import * as picker from "../../integrations/picker";
 import * as records from "../../integrations/records";
 import * as refresh from "../../integrations/refresh";
@@ -31,7 +31,6 @@ export const router = new Hono<HonoEnv>();
 export const publicRouter = new Hono<HonoEnv>();
 type C = Context<HonoEnv>;
 
-const MAX_HOOK_BYTES = 1_000_000;
 
 const Dict = z.record(z.string(), z.any());
 const ConnectionIn = z.object({ provider: z.string(), name: z.string().default(""), credentials: Dict.default({}), settings: Dict.default({}) });
@@ -276,68 +275,15 @@ router.post("/connections/:connection_id/picker", async (c) => {
   return c.json(await picker.pickerGrant(ctx, conn, act));
 });
 
-async function readBody(req: Request): Promise<Uint8Array> {
-  const tooBig = () => new Invalid(`Payload larger than ${Math.trunc(MAX_HOOK_BYTES / 1_000_000)} MB`);
-  if (Number(req.headers.get("content-length") ?? "0") > MAX_HOOK_BYTES) throw tooBig();
-  if (!req.body) return new Uint8Array();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const reader = req.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_HOOK_BYTES) {
-      await reader.cancel();
-      throw tooBig();
-    }
-    chunks.push(value);
-  }
-  return crypto.concatBytes(...chunks);
-}
-
-function hookConn(ctx: Ctx, token: string): IntegrationConnection {
-  const conn = ctx.db.one<IntegrationConnection>("integration_connection", "SELECT * FROM integration_connection WHERE webhook_token = ?", token);
-  if (!conn || !PROVIDERS.has(conn.provider)) throw new NotFound("Unknown hook");
-  return conn;
-}
-
-/** A provider's webhook (signed with the connection's verifier). It's never trusted for content: it only queues a sync. */
-publicRouter.post("/integrations/hooks/:token", async (c) => {
-  const ctx = c.get("ctx");
-  const token = c.req.param("token");
-  ratelimit.check(ctx, `ihook-ip:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.hookIp);
-  ratelimit.check(ctx, `ihook:${token.slice(0, 100)}`, ratelimit.LIMITS.integrationHook);
-  const raw = await readBody(c.req.raw);
-  const conn = hookConn(ctx, token);
-  const provider = getProvider(conn.provider);
-  const creds = await connections.webhookCreds(ctx, conn, provider);
-  const headers: Record<string, string> = {};
-  c.req.raw.headers.forEach((v, k) => (headers[k.toLowerCase()] = v));
-  if (!provider.webhooks || !(await provider.verifyWebhook(creds, headers, raw))) throw new Forbidden("Bad signature");
-  // What the webhook says changed, for the next sync to read first (the same cursor as the hosted platform's hints).
-  let hints: unknown = null;
-  try {
-    hints = provider.readsHints ? provider.webhookHints(headers, raw) : null;
-  } catch (e) {
-    console.warn(`webhook hints of ${provider.key} could not be read: ${e instanceof Error ? e.name : "Error"}`); // the sync polls
-  }
-  const queued = ctx.db.tx(() => {
-    const now = connections.getConnection(ctx, conn.id);
-    // Hints that do not concern the connection (`Provider.hintsWanted`: a workflow run nobody watches) queue nothing.
-    const clean = hints ? sync.cleanHints(hints) : null;
-    if (now && clean && !provider.hintsWanted(ctx, now, clean)) return false;
-    if (now && now.status === "connected" && hints) sync.addHints(ctx, now, hints);
-    return Boolean(now && now.status === "connected" && sync.requestSync(ctx, now));
-  });
-  return c.json({ ok: true, queued });
-});
+/** A provider's webhook (signed with the connection's verifier). It's never trusted for content: it only queues a sync
+ *  (integrations/hooks.ts `receiveHook`). */
+publicRouter.post("/integrations/hooks/:token", async (c) => c.json(await hooks.receiveHook(c.get("ctx"), c.req.param("token"), c.req.raw)));
 
 /** A service checking the connection's webhook URL before it sends events there (Dropbox echoes a `challenge`). */
 publicRouter.get("/integrations/hooks/:token", (c) => {
   const ctx = c.get("ctx");
   ratelimit.check(ctx, `ihook-ip:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.hookIp);
-  const conn = hookConn(ctx, c.req.param("token"));
+  const conn = hooks.hookConnection(ctx, c.req.param("token"));
   const answer = getProvider(conn.provider).hookChallenge(Object.fromEntries(new URL(c.req.url).searchParams));
   if (answer === null) throw new NotFound("Unknown hook");
   return c.body(answer, 200, { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff" });

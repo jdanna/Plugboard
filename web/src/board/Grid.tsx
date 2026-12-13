@@ -1,7 +1,8 @@
 import { PlusIcon } from "@radix-ui/react-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { nativeContextMenu } from "../components/ui/menu";
+import { nativeContextMenu, type MenuEntry } from "../components/ui/menu";
+import { rowMoveEntries } from "./rowMoves";
 import { Spinner } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
 import { fitWidth } from "../fields/measure";
@@ -11,7 +12,7 @@ import { api } from "../lib/api";
 import { useApiAction, useCreateRow, useMoveSubitem, useSubitems, useUpdateRow } from "../lib/hooks";
 import { useOpenedOnce } from "../lib/lazy";
 import type { Board, Field, Group, Row, TableConfig } from "../lib/types";
-import { cx, spread } from "../lib/util";
+import { cx, isEnter, spread } from "../lib/util";
 import { BulkBar } from "./BulkBar";
 import { BoardContext, findField, useBoardCtx, type BoardCtx } from "./context";
 import { useRowActions } from "./actions";
@@ -276,10 +277,12 @@ export function BoardGrid({ board, rows, parentRowId, hidden = NO_HIDDEN, depth 
       },
       hover: (key, after) => drag.set((s) => (s.over?.key === key && s.over.after === after ? s : { ...s, over: { key, after } })),
       end: stop,
-      dropOnRow: async (target, after, groupId) => {
+      dropOnRow: (target, after, groupId) => {
         const { dragId, dragIds, dragParent } = drag.state;
         stop();
-        const ids = dragIds ?? (dragId ? [dragId] : []);
+        self.moveRows(dragIds ?? (dragId ? [dragId] : []), target, after, groupId, dragParent);
+      },
+      moveRows: async (ids, target, after, groupId, dragParent) => {
         if (!ids.length || ids.includes(target.id)) return;
         const { byGroup, board, run } = L();
         const moving = new Set(ids);
@@ -369,7 +372,15 @@ export function BoardGrid({ board, rows, parentRowId, hidden = NO_HIDDEN, depth 
   const rowActions = useRowActions(board, { openRow: ctx.openRow, full: ctx.full });
   const toggleFn = useStableFn(toggleExpanded);
   const rowsIn = useStableFn((groupId: string | null) => byGroup.get(groupId) ?? []);
-  const rowMenu = useStableFn(rowActions.menu);
+  // The item menu also moves an item up or down in its group: the keyboard's way to change the order (drag needs a
+  // pointer). Only where the order is the manual one: a sorted table would put it back.
+  const rowMenu = useStableFn((row: Row, canEdit: boolean): MenuEntry[] => {
+    const entries = rowActions.menu(row, canEdit);
+    if (!canEdit || !manualOrder) return entries;
+    const moves = rowMoveEntries(row, byGroup, (target, after, groupId) => dnd.moveRows([row.id], target, after, groupId, parentRowId ?? null));
+    const at = entries.findLastIndex((e) => !!e && "kind" in e && e.kind === "separator");
+    return at < 0 ? [...entries, ...moves] : [...entries.slice(0, at), ...moves, ...entries.slice(at)];
+  });
   const gridActions = useMemo(() => ({ toggleExpanded: toggleFn, rowsIn, rowMenu }), [toggleFn, rowsIn, rowMenu]);
 
   // Top-level grid owns the selection: reset it on board change, and drop rows that left this list.
@@ -423,7 +434,7 @@ function AddGroupButton({ board }: { board: Board }) {
     onError: (e) => toast.error("Couldn't add group", e),
   });
   if (!canEdit) return null;
-  return <button className="btn add-group" onClick={() => add.mutate()}><PlusIcon /> Add group</button>;
+  return <button className="btn add-group" disabled={add.isPending} onClick={() => add.mutate()}><PlusIcon /> Add group</button>;
 }
 
 /** A top-level grid's subitem order for the subitem tables in it; subitem grids leave their parent's in place. */
@@ -467,10 +478,10 @@ export function FirstSubitem({ row, parentBoard }: { row: Row; parentBoard: Boar
     <div className="row" style={{ maxWidth: 420 }}>
       <input className="input" placeholder="Add the first subitem…" value={draft} onChange={(e) => setDraft(e.target.value)} {...nativeContextMenu}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && draft.trim()) {
+          if (isEnter(e) && draft.trim() && !create.isPending) {
             focusAddOnMount(row.id);
-            create.mutate({ values: { Name: draft.trim() } }, { onError: () => focusAddOnMount(null) });
-            setDraft("");
+            // The draft stays until the subitem exists: a refused create (the item limit, offline) keeps the typed name.
+            create.mutate({ values: { Name: draft.trim() } }, { onSuccess: () => setDraft(""), onError: () => focusAddOnMount(null) });
           }
         }} />
     </div>

@@ -141,3 +141,11 @@ export function csv(ctx: Pick<Ctx, "db">, o: AuditQuery = {}, max = 20_000): str
   }
   return lines.join("\r\n") + "\r\n";
 }
+
+/** A page or a folder that is private now and was shared before, or the other way: `<kind>.visibility_changed`. Call it
+ *  after the change, in its transaction. */
+export function visibilityChanged(ctx: Pick<Ctx, "db">, by: Pick<Actor, "type" | "user_id" | "label"> | null, kind: "board" | "notebook" | "pane" | "folder",
+  page: { id: string; name: string; workspace_id: string; visibility: string }, from: string): void {
+  if (page.visibility === from) return;
+  record(ctx, by, `${kind}.visibility_changed`, { kind, id: page.id, label: page.name, workspace_id: page.workspace_id }, { from, to: page.visibility });
+}

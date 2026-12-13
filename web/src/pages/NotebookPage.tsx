@@ -19,9 +19,10 @@ import { readLocal, writeLocal } from "../lib/storage";
 import { colorStyle, copy, cx } from "../lib/util";
 import { usePageActions } from "../layout/pageActions";
 import { PageTitle } from "../components/ui/PageTitle";
-import { ConflictBanner } from "../notebooks/Conflict";
+import { ConflictBanner, UnsavedBanner } from "../notebooks/Conflict";
 import { NotebookEditor, type NotebookEditorHandle } from "../notebooks/Editor";
 import { useNotebookSync } from "../notebooks/sync";
+import { LoadError } from "../components/LoadError";
 
 /** A notebook page while it loads: NotebookView's frame, so the title stays where it shows. `bare`: on a public link. */
 export function NotebookLoading({ bare = false }: { bare?: boolean }) {
@@ -38,7 +39,7 @@ export function NotebookPage() {
   const switching = useFollowWorkspace(nb.data?.workspace_id);
   // The editor keeps its own document, so it starts over only when another notebook opens.
   if (nb.isLoading || switching) return <NotebookLoading />;
-  if (nb.error || !nb.data) return <div className="page"><div className="page-inner"><div className="empty">Notebook not found.</div></div></div>;
+  if (nb.error || !nb.data) return <LoadError page what="notebook" error={nb.error} retry={() => void nb.refetch()} />;
   return <NotebookView key={nb.data.id} notebook={nb.data} />;
 }
 
@@ -111,6 +112,7 @@ export function NotebookView({ notebook, bare = false }: { notebook: Notebook; b
             </div>
           </NotebookMenus>
           {sync.state === "conflict" && <ConflictBanner who={sync.editorName} onTheirs={sync.loadTheirs} onMine={sync.keepMine} />}
+          {canEdit && sync.unsaved && <UnsavedBanner at={sync.unsaved.at} onRestore={sync.restoreUnsaved} onDiscard={sync.discardUnsaved} />}
           <div ref={setToolbarSlot} hidden={mode === "markdown"} />
         </div>
         {ws && (

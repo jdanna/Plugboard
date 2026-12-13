@@ -145,6 +145,25 @@ describe("the poll of runs and releases", () => {
     expect(after.filter((l) => l.op === "Nodes")).toEqual([]);
   });
 
+  it("a long run's end is read when more runs started since than the poll's pages hold (GAPE-15)", async () => {
+    const { gh, web } = world;
+    const c = await ready();
+    const B = board("Runs");
+    const col = recordColumn(B, c, "WorkflowRun", "Run").id;
+    const long = gh.addRun(web, { status: "in_progress", conclusion: null, title: "Deploy" });
+    row(B, { [B.name_id]: "Deploy", [col]: long.node_id }, { group_id: B.group_id });
+    await sync.sync(ctx(), reload(c), github());
+    expect(cached(c, long.node_id)?.status).toBe("In progress");
+    for (let n = 0; n < 520; n++) gh.addRun(web, { status: "completed", conclusion: "success" });
+    gh.editRun(long, { status: "completed", conclusion: "failure" });
+    s3PolledLongAgo(c);
+    const before = gh.log.length;
+    const changed = await sync.sync(ctx(), reload(c), github());
+    expect(changed.find((x) => x.rec.external_id === long.node_id)?.events).toContain("failed");
+    expect(gh.log.slice(before).filter((l) => l.path.startsWith(`/repos/${web}/actions/runs?`)).length).toBe(5);
+    expect(reload(c).cursor.s3.runs[web].more).toBe(true);
+  });
+
   it("the run window moves on to the oldest run that is not done", async () => {
     const { gh, web } = world;
     const c = await ready();

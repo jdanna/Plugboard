@@ -56,6 +56,7 @@ export const GridRow = memo(function GridRow({ row, fields, widths, colWindow, c
           const id = (e.target as HTMLElement).closest<HTMLElement>("[data-field-id]")?.dataset.fieldId;
           menuCell.current = fields.find((f) => f.id === id);
         }}
+        data-row-id={row.id}
         className={cx("grid-row body", dragClass, dropInto && "drop-into", selected && "row-selected", alt && "alt")}
         onDragOver={(e) => {
           if (takesSubitem()) {

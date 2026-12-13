@@ -33,10 +33,11 @@ export const numbersOf = (value: unknown): number[] => {
 
 const textKey = (label: string) => `t:${label.trim().toLowerCase()}`;
 
-/** The start of the period holding `d` (weeks start on Monday). */
-export function bucketStart(d: Date, bucket: Bucket): Date {
+/** The start of the period holding `d`. Weeks start on `weekStart` (0 = Sunday; the reader's, `localWeekStart`, as the
+ *  calendar and the Gantt chart count them), Monday by default. */
+export function bucketStart(d: Date, bucket: Bucket, weekStart = 1): Date {
   const out = new Date(d.getFullYear(), d.getMonth(), d.getDate());
-  if (bucket === "week") out.setDate(out.getDate() - ((out.getDay() + 6) % 7));
+  if (bucket === "week") out.setDate(out.getDate() - ((out.getDay() - weekStart + 7) % 7));
   if (bucket === "month" || bucket === "quarter" || bucket === "year") out.setDate(1);
   if (bucket === "quarter") out.setMonth(out.getMonth() - (out.getMonth() % 3));
   if (bucket === "year") out.setMonth(0);
@@ -58,8 +59,8 @@ const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d
 // A chart asks for every row's bucket: the labels are made once per bucket (Intl formatting is the cost), not per row.
 const bucketCategories = new Map<string, Category>();
 
-export function bucketCategory(d: Date, bucket: Bucket): Category {
-  const start = bucketStart(d, bucket);
+export function bucketCategory(d: Date, bucket: Bucket, weekStart = 1): Category {
+  const start = bucketStart(d, bucket, weekStart);
   const id = `${bucket}:${start.getTime()}`;
   const known = bucketCategories.get(id);
   if (known) return known;
@@ -90,7 +91,7 @@ function makeCategory(start: Date, bucket: Bucket): Category {
 
 /** The categories each row falls in (several for tags, people and links). */
 export function categorizer(field: Field, rows: Row[], members: User[], lookup: (id: string) => Field | undefined,
-  bucket: Bucket): (row: Row) => Category[] {
+  bucket: Bucket, weekStart = 1): (row: Row) => Category[] {
   const value = (r: Row) => r.values?.[field.id];
   // A Reference listing values: each item falls in its own column's category (statuses keep their colors, dates their periods).
   const element = field.type === "reference" && LISTING.includes(field.config.aggregate ?? "list") ? referenceElement(field, lookup) : undefined;
@@ -100,7 +101,7 @@ export function categorizer(field: Field, rows: Row[], members: User[], lookup: 
       const list = v === null || v === undefined ? [] : field.config.aggregate === "first" || !Array.isArray(v) ? [v] : v;
       return list.map((i) => ({ ...r, values: { [element.id]: isMultiValued(element.type) && !Array.isArray(i) ? [i] : i } }));
     };
-    const inner = categorizer(element, rows.flatMap(items), members, lookup, bucket);
+    const inner = categorizer(element, rows.flatMap(items), members, lookup, bucket, weekStart);
     return (r) => {
       const found = new Map(items(r).flatMap(inner).map((c) => [c.key, c]));
       return found.size ? [...found.values()] : [NO_VALUE];
@@ -109,7 +110,7 @@ export function categorizer(field: Field, rows: Row[], members: User[], lookup: 
   if (holdsDates(field)) {
     return (r) => {
       const span = dateSpan(field, value(r));
-      return [span ? bucketCategory(span.start, bucket) : NO_VALUE];
+      return [span ? bucketCategory(span.start, bucket, weekStart) : NO_VALUE];
     };
   }
   if (isGroupable(field.type, "table")) {

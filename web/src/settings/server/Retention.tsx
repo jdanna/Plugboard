@@ -1,20 +1,23 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Spinner } from "../../components/ui/primitives";
+import { Spinner, SwitchRow } from "../../components/ui/primitives";
 import { api } from "../../lib/api";
 import { useApiAction } from "../../lib/hooks";
 import { SettingsCard, SettingsSection } from "../Section";
 import { useInstanceSettings, type InstanceSettings } from "./shared";
+import { isEnter } from "../../lib/util";
 
-const RETENTION: { kind: string; label: string; unit?: string; hint?: string }[] = [
-  { kind: "row_activity", label: "Row history", unit: "per row" },
-  { kind: "notifications", label: "Notifications", unit: "per person" },
+/** `countMax`: the most a count may be (the server's RETENTION_KIND_MAX); an empty box goes back to the default. */
+const RETENTION: { kind: string; label: string; unit?: string; hint?: string; countMax?: number; countDefault?: number }[] = [
+  { kind: "row_activity", label: "Item history", unit: "edits per item", countMax: 10, countDefault: 10,
+    hint: "Each item keeps its last edits, whole. Saves of the same column by the same person within 5 minutes count as one edit. At most 10." },
+  { kind: "notifications", label: "Notifications", unit: "per person", countMax: 100, countDefault: 100, hint: "At most 100." },
   { kind: "automation_runs", label: "Automation runs", unit: "per automation" },
   { kind: "webhook_deliveries", label: "Webhook deliveries", unit: "per webhook" },
   { kind: "failed_jobs", label: "Failed background jobs", unit: "in total" },
   { kind: "orphaned_files", label: "Unattached files", hint: "Deleted once no row has held them for this many days." },
   { kind: "trash", label: "Trash", hint: "Deleted rows, boards, notebooks and panes are removed for good after this many days." },
-  { kind: "audit_events", label: "Audit log", hint: "Events older than this many days are removed." },
+  { kind: "audit_events", label: "Audit log", unit: "events in total", hint: "Events older than this many days are removed." },
 ];
 
 export function RetentionSection() {
@@ -40,7 +43,7 @@ export function RetentionSection() {
       description={"The worker prunes these every hour. Leave a box empty for no limit. Entries a pending job still needs are kept."
         + (max !== null ? ` Your plan keeps the trash and unattached files for up to ${max} days: leave those boxes empty to follow your plan.` : "")}>
       <SettingsCard>
-        {!r ? <Spinner /> : RETENTION.map(({ kind, label, unit, hint }) => (
+        {!r ? <Spinner /> : RETENTION.map(({ kind, label, unit, hint, countMax, countDefault }) => (
           <div key={kind} className="list-row retention-row">
             <div className="retention-label">
               <div className="strong">{label}</div>
@@ -57,13 +60,26 @@ export function RetentionSection() {
             {unit && (
               <div className="row">
                 <span className="muted">newest</span>
-                <LimitInput value={r[kind]?.count ?? null} onSave={(v) => save(kind, "count", v)} label={`${label}: how many`} />
+                {countMax ? (
+                  <LimitInput value={r[kind]?.count ?? null} placeholder={`${countDefault} (default)`}
+                    onSave={(v) => save(kind, "count", v === null ? "plan" : Math.min(v, countMax))} label={`${label}: how many`} />
+                ) : <LimitInput value={r[kind]?.count ?? null} onSave={(v) => save(kind, "count", v)} label={`${label}: how many`} />}
                 <span className="muted">{unit}</span>
               </div>
             )}
           </div>
         ))}
       </SettingsCard>
+      {settings.data?.webhooks_private !== undefined && (
+        <SettingsCard title="Webhooks">
+          <SwitchRow checked={settings.data.webhooks_private} label="Allow webhooks to private addresses"
+            hint="Off: webhooks and the step “Send a webhook” reach only the internet. On: they can also reach addresses of your own network, such as 192.168.1.20. The containers of this server (app, mailer, garage, web, caddy, migrate-files), localhost and loopback addresses stay blocked."
+            onChange={(v) => {
+              qc.setQueryData<InstanceSettings>(["instance", "settings"], (s) => s && { ...s, webhooks_private: v });
+              void run(() => api.patch("/instance/settings", { webhooks_private: v }), { failed: "Couldn't save", invalidate: [["instance", "settings"]] });
+            }} />
+        </SettingsCard>
+      )}
     </SettingsSection>
   );
 }
@@ -86,6 +102,6 @@ function LimitInput({ value, onSave, label, max, placeholder = "No limit" }: {
   };
   return (
     <input className="input limit-input" inputMode="numeric" aria-label={label} placeholder={placeholder} value={text}
-      onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => isEnter(e) && e.currentTarget.blur()} />
   );
 }

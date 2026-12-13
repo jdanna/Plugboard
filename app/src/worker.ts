@@ -43,6 +43,11 @@ const CRAWLER = /(slackbot|slack-imgproxy|discordbot|twitterbot|facebookexternal
 /** Public links and forms may be framed by any site; nothing else but by this server itself. */
 const PUBLIC_PAGE = /^\/p\/[A-Za-z0-9_-]{16,64}\/?$/;
 
+/** The API's description (`shared-cases/openapi.json`), which the web build copies into its files
+ *  (`web/vite.config.ts` `openapi()`). It is public and holds no data. It is a static file, so a TenantDO never runs
+ *  for it, and it works the same in both editions and with cells. The "API reference" links of the web app open it. */
+export const OPENAPI_PATH = "/api/openapi.json";
+
 /** Paths that belong to the runtime (Cloudflare's /cdn-cgi/, and /__cf_local/ of `wrangler dev`). A self-hosted server
  *  serves none of them. */
 export const RUNTIME_PATH = /^\/+(cdn-cgi|__cf_local)(\/|$)/i;
@@ -72,13 +77,18 @@ export function spaCsp(frameAncestors: string, extra?: Router["csp"]): string {
  *  missing rather than the SPA's page, so a tab open across a deploy can tell and reload. */
 async function staticFile(env: Env, request: Request, path: string, extra?: Router["csp"]): Promise<Response> {
   const res = await env.ASSETS.fetch(request);
-  const mustExist = /^\/(assets|mdi|pdfjs)\//.test(path) || /^\/integrations\/[a-z0-9-]+\.svg$/.test(path);
+  const mustExist = /^\/(assets|mdi|pdfjs)\//.test(path) || /^\/integrations\/[a-z0-9-]+\.svg$/.test(path) || path === OPENAPI_PATH;
   if (mustExist && (res.status === 404 || (res.headers.get("content-type") ?? "").startsWith("text/html"))) {
     return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
   }
   const out = new Response(res.body, res);
   const h = out.headers;
-  if (path.startsWith("/mdi/") || /^\/integrations\/[a-z0-9-]+\.svg$/.test(path)) {
+  if (path === OPENAPI_PATH) {
+    h.set("Content-Security-Policy", "default-src 'none'");
+    h.set("Cache-Control", "no-cache");
+    // Public and without data: an API tool on another site may read it.
+    h.set("Access-Control-Allow-Origin", "*");
+  } else if (path.startsWith("/mdi/") || /^\/integrations\/[a-z0-9-]+\.svg$/.test(path)) {
     h.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'");
     h.set("Cache-Control", "public, max-age=604800");
   } else if (path.startsWith("/pdfjs/")) {
@@ -123,6 +133,10 @@ export function makeWorker(router: Router): ExportedHandler<Env> {
 
       const early = await router.before?.(request, env, url, found, origin);
       if (early) return early;
+
+      if (url.pathname === OPENAPI_PATH && (request.method === "GET" || request.method === "HEAD")) {
+        return staticFile(env, request, url.pathname, router.csp);
+      }
 
       const unfurl = UNFURL_PATH.test(url.pathname) && CRAWLER.test(request.headers.get("user-agent") ?? "");
       if (!unfurl && !url.pathname.startsWith("/api/")) return router.staticGate?.(found) ?? staticFile(env, request, url.pathname, router.csp);

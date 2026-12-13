@@ -6,15 +6,22 @@ import { runs } from "../src/backups/runs";
 import { JOB_HANDLERS } from "../src/jobs";
 import { createDestination, destination, destinationSources, testDestination } from "../src/selfhost/backups/destinations";
 import { SNAPSHOT_JOB, queueSnapshot } from "../src/selfhost/backups/runner";
-import { applyDump, readDump } from "../src/selfhost/backups/server";
+import { applyDump, readDump, resealFor } from "../src/selfhost/backups/server";
 import { applyWorkspace as applyWorkspaceRaw } from "../src/selfhost/backups/workspace";
-import { CHUNK, encryptedStore, plainSize } from "../src/selfhost/backups/encrypt";
+import { CHUNK, PassphraseError, encryptedStore, plainSize } from "../src/selfhost/backups/encrypt";
 import { s3Store, type WritableStore } from "../src/selfhost/backups/s3";
 import { actor } from "../src/services/actor";
 import { dataTables } from "../src/backups/tables";
 import { DEFAULTS, due, keep, localParts, merge, nextRun, zonedInstant } from "../src/selfhost/backups/settings";
 import { type FakeBucket, bucket } from "./bucket";
 import { ctx, db, seed } from "./rowQueryWorld";
+import { registerKept } from "../src/kept";
+
+/** How often the answers kept in memory for the test database were forgotten (a restore must forget them). */
+let forgotten = 0;
+registerKept((d) => {
+  if (d === db) forgotten++;
+});
 
 /** The part of the S3 API that src/selfhost/backups/s3.ts uses, in memory. `deny`: every request answers 403. */
 function fakeS3() {
@@ -229,6 +236,31 @@ describe("a snapshot", () => {
     expect((ctx.env.FILES as unknown as FakeBucket).objects.size).toBe(0);
   });
 
+  it("deletes what an earlier snapshot and a stopped download left in the files bucket, and keeps what a run needs", async () => {
+    world();
+    await add();
+    const files = ctx.env.FILES as unknown as FakeBucket;
+    const t = `t/${ctx.tenant.id}/`;
+    const put = async (key: string, hoursOld: number) => {
+      await files.put(t + key, "x");
+      files.objects.get(t + key)!.uploaded = new Date(Date.now() - hoursOld * 3_600_000);
+    };
+    await put("exports/snapshots/20200101T000000-0000abcd/plugboard.tar", 1);
+    await put("exports/20200101T000000-0000dead/plugboard.tar", 30); // a download that no run names
+    await put("exports/20200101T000000-0000dead/export-state.json", 30);
+    await put("exports/20200102T000000-0000beef/plugboard.tar", 30); // a download that a run names
+    await put("exports/20200103T000000-0000cafe/export-state.json", 1); // a download that runs now
+    await put("exports/restore/20200101T000000-00001234/board.tar", 1);
+    db.setMeta("backup_runs", [{ id: 99, kind: "download", status: "done", result: { key: "exports/20200102T000000-0000beef/plugboard.tar" }, params: {} }]);
+    const run = await snapshot();
+    expect(run.status).toBe("done");
+    expect([...files.objects.keys()].map((k) => k.slice(t.length)).sort()).toEqual([
+      "exports/20200102T000000-0000beef/plugboard.tar",
+      "exports/20200103T000000-0000cafe/export-state.json",
+      "exports/restore/20200101T000000-00001234/board.tar",
+    ]);
+  });
+
   it("fails when no destination is on", async () => {
     world();
     const run = await snapshot();
@@ -264,7 +296,9 @@ describe("a restore of the whole server", () => {
     const archive = (await sources.find((s) => s.name === source)!.open(name))!;
     expect(archive.manifest.database).toMatchObject({ rows: expect.any(Number) });
     const dump = await readDump(archive);
+    const forgot = forgotten;
     const rows = applyDump(ctx, dump);
+    expect(forgotten).toBe(forgot + 1);
 
     expect(rows).toBe(archive.manifest.database!.rows);
     expect(everything()).toEqual(before);
@@ -276,6 +310,28 @@ describe("a restore of the whole server", () => {
     // The triggers are back, and note a write again.
     expect(db.value("SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger'")).toBeGreaterThan(0);
     expect(db.meta("kept_values_quiet")).toBeUndefined();
+  });
+
+  it("seals the destinations with the snapshot's secret in the same transaction, so each one opens after the restore", async () => {
+    world();
+    // A server with a secret of its own (`_meta.secret`), as a real one has.
+    Object.assign(ctx.owner, { secret: () => db.meta<string>("secret") ?? null });
+    db.setMeta("secret", "a".repeat(64));
+    const d = await add();
+    expect((await snapshot()).status).toBe("done");
+    const sources = destinationSources(ctx, destination(ctx, d.id));
+    const listed = (await Promise.all(sources.map((x) => x.list()))).flat()[0];
+    const dump = await readDump((await sources.find((x) => x.name === listed.source)!.open(listed.id.split(".")[1]))!);
+    // The snapshot came from another server: it brings another secret.
+    dump.info.meta.secret = JSON.stringify("b".repeat(64));
+    const before = destination(ctx, d.id).secrets;
+
+    const sealed = await resealFor(ctx, dump);
+    expect(destination(ctx, d.id).secrets).toBe(before); // nothing is written before the dump goes in
+    applyDump(ctx, dump, sealed);
+    expect(db.meta("secret")).toBe("b".repeat(64));
+    expect(destination(ctx, d.id).secrets).not.toBe(before);
+    expect(await testDestination(ctx, d.id)).toEqual({ ok: true, error: null });
   });
 
   it("refuses a snapshot without a database, and one of a newer version", async () => {
@@ -326,6 +382,90 @@ describe("encrypted snapshots", () => {
     await expect(encryptedStore(base(), "correct horse battery").range("manual/x/a.tar", CHUNK, 10)).rejects.toThrow(/damaged/);
   });
 
+  /** An object in the PBENC1 format that servers wrote before PBENC2, sealed with the destination's key file. */
+  async function pbenc1(objects: Map<string, Uint8Array>, key: string, plain: Uint8Array, passphrase: string) {
+    const file = JSON.parse(new TextDecoder().decode(objects.get("plugboard-key.json")!)) as { salt: string };
+    const salt = Uint8Array.from(file.salt.match(/../g)!, (x) => parseInt(x, 16));
+    const pass = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 100_000 }, pass, 256);
+    const master = await crypto.subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+    const own = crypto.getRandomValues(new Uint8Array(16));
+    const k = await crypto.subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: own, info: new TextEncoder().encode("plugboard snapshot object") }, master, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+    const head = new Uint8Array(32);
+    head.set(new TextEncoder().encode("PBENC1\0\0"), 0);
+    head.set(own, 8);
+    new DataView(head.buffer).setUint32(24, CHUNK);
+    const parts: Uint8Array[] = [head];
+    for (let i = 0; i * CHUNK < plain.length; i++) {
+      const iv = new Uint8Array(12);
+      new DataView(iv.buffer).setUint32(8, i);
+      parts.push(new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, plain.subarray(i * CHUNK, (i + 1) * CHUNK))));
+    }
+    const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) { all.set(p, at); at += p.length; }
+    objects.set(key, all);
+  }
+
+  it("refuse an object that was cut, swapped, or had a chunk moved, and still read the PBENC1 format", async () => {
+    const { store: raw, objects } = strictStore();
+    const pass = "correct horse battery";
+    const store = encryptedStore(raw, pass);
+    const plain = new Uint8Array(3 * CHUNK).map((_, i) => (i * 13) & 255);
+    await store.put("manual/x/a.tar", plain);
+    await store.put("manual/x/b.tar", plain);
+    expect([...(await store.range("manual/x/a.tar", 0, plain.length))]).toEqual([...plain]);
+    const fresh = () => encryptedStore(raw, pass);
+
+    // Cut after a whole chunk: the size says the object ends there, and its last chunk was not sealed as the last.
+    const whole = objects.get("manual/x/a.tar")!;
+    objects.set("manual/x/a.tar", whole.slice(0, whole.length - (CHUNK + 16)));
+    await expect(fresh().range("manual/x/a.tar", CHUNK, 10)).rejects.toThrow(PassphraseError);
+    // A range past the end is refused.
+    await expect(fresh().range("manual/x/a.tar", 2 * CHUNK + 5, 10)).rejects.toThrow(/shorter/);
+    objects.set("manual/x/a.tar", whole);
+    // An object under another object's name.
+    objects.set("manual/x/b.tar", whole);
+    await expect(fresh().range("manual/x/b.tar", 0, 10)).rejects.toThrow(PassphraseError);
+    // A chunk in another place of the same object.
+    const moved = whole.slice();
+    moved.set(whole.subarray(32, 32 + CHUNK + 16), 32 + CHUNK + 16);
+    objects.set("manual/x/a.tar", moved);
+    await expect(fresh().range("manual/x/a.tar", CHUNK, 10)).rejects.toThrow(PassphraseError);
+    objects.set("manual/x/a.tar", whole);
+    // An empty object still has a chunk, so it cannot be cut to its header.
+    await store.put("manual/x/empty.json", "");
+    expect(objects.get("manual/x/empty.json")!.length).toBe(32 + 16);
+
+    await pbenc1(objects, "manual/y/old.tar", plain, pass);
+    expect([...(await fresh().range("manual/y/old.tar", CHUNK - 3, CHUNK + 6))]).toEqual([...plain.subarray(CHUNK - 3, 2 * CHUNK + 3)]);
+  });
+
+  it("open the snapshots when the key file is lost: from a header, or from the server's copy, and write the file again", async () => {
+    const { store: raw, objects } = strictStore();
+    const pass = "correct horse battery";
+    let copy: string | null = null;
+    const keep = { get text() { return copy; }, save: (t: string) => void (copy = t) };
+    const plain = new Uint8Array(CHUNK + 10).map((_, i) => i & 255);
+    await encryptedStore(raw, pass, keep).put("manual/x/a.tar", plain);
+    const file = objects.get("plugboard-key.json")!;
+    expect(copy).toBe(new TextDecoder().decode(file));
+
+    // PBENC2: the salt is in the header. No copy is needed.
+    objects.delete("plugboard-key.json");
+    await expect(encryptedStore(raw, "wrong passphrase!").list("")).rejects.toThrow(/passphrase is not the one/);
+    expect([...(await encryptedStore(raw, pass).range("manual/x/a.tar", 0, plain.length))]).toEqual([...plain]);
+    expect(JSON.parse(new TextDecoder().decode(objects.get("plugboard-key.json")!))).toEqual(JSON.parse(new TextDecoder().decode(file)));
+
+    // PBENC1 only: the header has no salt. Without the copy the message names the missing file; with it, it reads.
+    objects.delete("manual/x/a.tar");
+    await pbenc1(objects, "manual/y/old.tar", plain, pass);
+    objects.delete("plugboard-key.json");
+    await expect(encryptedStore(raw, pass).list("")).rejects.toThrow(/encrypted snapshots, but its key file plugboard-key.json is missing/);
+    expect([...(await encryptedStore(raw, pass, keep).range("manual/y/old.tar", 0, 10))]).toEqual([...plain.subarray(0, 10)]);
+    expect(objects.has("plugboard-key.json")).toBe(true);
+  });
+
   /** A store that keeps the rule of Cloudflare R2 for an upload in parts: every part but the last has the same
    *  size, and the last is not larger. `sizes` lists the parts of each finished upload. */
   function strictStore() {
@@ -374,10 +514,10 @@ describe("encrypted snapshots", () => {
     const lengths = sizes.get("manual/x/a.tar")!;
     expect(lengths.slice(0, -1)).toEqual([sealedPart, sealedPart, sealedPart, sealedPart]);
     expect(lengths[lengths.length - 1]).toBe(32 + 4321 + 16);
-    // The object has the layout of every snapshot written before: the header, then the sealed chunks.
+    // The object is the header, then the sealed chunks.
     const sealed = objects.get("manual/x/a.tar")!;
     expect(sealed.length).toBe(32 + plain.length + Math.ceil(plain.length / CHUNK) * 16);
-    expect(new TextDecoder().decode(sealed.subarray(0, 6))).toBe("PBENC1");
+    expect(new TextDecoder().decode(sealed.subarray(0, 6))).toBe("PBENC2");
     expect(plainSize(sealed.length)).toBe(plain.length);
     const back = await store.range("manual/x/a.tar", 0, plain.length);
     expect(back.length).toBe(plain.length);
@@ -421,7 +561,7 @@ describe("encrypted snapshots", () => {
       secrets: { access_key_id: "a", secret_access_key: "b", passphrase: "correct horse battery" } });
     expect((await snapshot()).status).toBe("done");
     const tar = [...s3.objects.keys()].find((k) => k.endsWith(".tar"))!;
-    expect(new TextDecoder().decode(s3.objects.get(tar)!.subarray(0, 6))).toBe("PBENC1");
+    expect(new TextDecoder().decode(s3.objects.get(tar)!.subarray(0, 6))).toBe("PBENC2");
     expect(new TextDecoder("latin1").decode(s3.objects.get(tar)!)).not.toContain("manifest.json");
     const sources = destinationSources(ctx, destination(ctx, d.id));
     const listed = (await Promise.all(sources.map((x) => x.list()))).flat()[0];
@@ -478,7 +618,9 @@ describe("a workspace restored from a snapshot", () => {
     db.run('DELETE FROM "row" WHERE board_id = ?', w.clients.id);
     db.run("DELETE FROM board WHERE id = ?", w.sub.id);
     db.run("UPDATE board SET name = 'Theirs, renamed' WHERE id = '0b000000-0000-4000-8000-000000000002'");
+    const forgot = forgotten;
     const r = applyWorkspace(ctx, me(w), dump, w.ws, "replace");
+    expect(forgotten).toBe(forgot + 1);
 
     expect(r).toMatchObject({ workspace_id: w.ws, copy: false, dropped: 0 });
     const after = everything();
@@ -542,5 +684,48 @@ describe("a workspace restored from a snapshot", () => {
     const after = everything();
     for (const t of tables()) expect(after[t], t).toBe(before[t]);
     db.run("PRAGMA foreign_keys = OFF");
+  });
+
+  it("as a copy: names nothing of the original's connections, keeps no file of a connected service, and leaves out what names them", async () => {
+    const { w } = world();
+    const d = await add();
+    const T = "2026-01-01T00:00:00.000Z";
+    const conn = "0d000000-0000-4000-8000-000000000001";
+    const recordCol = "0d000000-0000-4000-8000-000000000002";
+    const fileCol = "0d000000-0000-4000-8000-000000000003";
+    const remoteFile = "0d000000-0000-4000-8000-000000000004";
+    const localFile = "0d000000-0000-4000-8000-000000000005";
+    db.insert("integration_connection", { id: conn, workspace_id: w.ws, provider: "quickbooks", name: "QB", status: "connected", webhook_token: "hook-1", created_at: T, updated_at: T });
+    db.insert("field", { id: recordCol, board_id: w.main.id, name: "Invoice", type: "record", position: 90, config: { connection_id: conn, entity: "Invoice" }, created_at: T, updated_at: T });
+    db.insert("field", { id: fileCol, board_id: w.main.id, name: "Files", type: "file", position: 91, config: { storage: { connection_id: conn, folder: "/x" } }, created_at: T, updated_at: T });
+    db.insert("automation", { id: "0d000000-0000-4000-8000-000000000006", board_id: w.main.id, name: "On change", enabled: true,
+      trigger: { type: "quickbooks.record_changed", config: { connection_id: conn } }, conditions: [], actions: [], created_at: T, updated_at: T });
+    db.insert("automation", { id: "0d000000-0000-4000-8000-000000000007", board_id: w.main.id, name: "Plain", enabled: true,
+      trigger: { type: "item.created", config: {} }, conditions: [], actions: [], created_at: T, updated_at: T });
+    for (const [id, remote] of [[remoteFile, JSON.stringify({ connection_id: conn, path: "/x/a.pdf" })], [localFile, null]] as const) {
+      db.insert("stored_file", { id, workspace_id: w.ws, storage_key: `files/${id}`, filename: "a.pdf", content_type: "application/pdf", size: 1, remote, created_at: T, updated_at: T });
+    }
+    db.run(`UPDATE "row" SET data = json_set(data, '$."${fileCol}"', json(?)) WHERE id = ?`, JSON.stringify([{ id: remoteFile, name: "a.pdf" }, { id: localFile, name: "a.pdf" }]), w.rows[0]);
+    const dump = await taken(d);
+    const r = applyWorkspace(ctx, me(w), dump, w.ws, "copy", { name: "Copy" });
+
+    const copyIds = new Set([...db.raw<{ id: string }>("SELECT id FROM field WHERE board_id IN (SELECT id FROM board WHERE workspace_id = ?)", r.workspace_id).map((f) => f.id)]);
+    const fields = db.all<{ name: string; config: Record<string, unknown> }>("field", "SELECT * FROM field WHERE board_id IN (SELECT id FROM board WHERE workspace_id = ?) AND name IN ('Invoice', 'Files')", r.workspace_id);
+    expect(fields.find((f) => f.name === "Invoice")!.config).toMatchObject({ connection_id: null, entity: "Invoice" });
+    expect(fields.find((f) => f.name === "Files")!.config.storage).toBeUndefined();
+    const autos = db.raw<{ name: string }>("SELECT name FROM automation WHERE board_id IN (SELECT id FROM board WHERE workspace_id = ?)", r.workspace_id).map((a) => a.name);
+    expect(autos).toContain("Plain");
+    expect(autos).not.toContain("On change");
+    expect(db.value("SELECT COUNT(*) FROM stored_file WHERE workspace_id = ? AND remote IS NOT NULL", r.workspace_id)).toBe(0);
+    expect(db.value("SELECT COUNT(*) FROM stored_file WHERE workspace_id = ?", r.workspace_id)).toBe(1);
+    // Nothing in the copy names the original's connection or its remote file.
+    const text = JSON.stringify(db.raw('SELECT r.data FROM "row" r JOIN board b ON b.id = r.board_id WHERE b.workspace_id = ?', r.workspace_id))
+      + JSON.stringify(db.raw("SELECT config FROM field WHERE board_id IN (SELECT id FROM board WHERE workspace_id = ?)", r.workspace_id))
+      + JSON.stringify(db.raw("SELECT * FROM automation WHERE board_id IN (SELECT id FROM board WHERE workspace_id = ?)", r.workspace_id));
+    expect(text).not.toContain(conn);
+    expect(text).not.toContain(remoteFile);
+    expect(text).not.toContain(localFile); // the local file is copied with a new id
+    expect(copyIds.size).toBeGreaterThan(0);
+    expect(r.dropped).toBe(2); // the automation and the remote file
   });
 });

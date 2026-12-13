@@ -124,12 +124,17 @@ describe("board rows from an order", () => {
     const qc = setup();
     qc.setQueryData(["order", "b", { sort: [{ field_id: "f", dir: "asc" }] }], { ids: ["a"], total: 1 });
     qc.setQueryData(["order", "other", { q: "x" }], { ids: [], total: 0 });
+    qc.setQueryData(["tally", "b", { filters: [], fields: ["f"] }], { total: 1, tallies: [[1, null]] });
+    qc.setQueryData(["tally", "other", { filters: [], fields: ["f"] }], { total: 0, tallies: [] });
     refetchOrderedLists(qc, "b");
     const stale = (key: unknown[]) => qc.getQueryCache().find({ queryKey: key, exact: true })!.state.isInvalidated;
     expect(stale(["order", "b", { sort: [{ field_id: "f", dir: "asc" }] }])).toBe(true);
     expect(stale(["rows", "b", { q: "x" }])).toBe(true);
     expect(stale(["rows", "b", {}])).toBe(false);
     expect(stale(["order", "other", { q: "x" }])).toBe(false);
+    // A tally counts every row's values: any change can change it.
+    expect(stale(["tally", "b", { filters: [], fields: ["f"] }])).toBe(true);
+    expect(stale(["tally", "other", { filters: [], fields: ["f"] }])).toBe(false);
   });
 
   it("fetches a whole list once more after the fetch under way, however often it's asked to", async () => {

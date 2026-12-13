@@ -10,7 +10,7 @@ import { useToast } from "../../components/ui/toast";
 import { api } from "../../lib/api";
 import { useApiAction, useMe } from "../../lib/hooks";
 import { ADD_ROLE_OPTIONS, addRole, roleLabel } from "../../lib/types";
-import { colorStyle, formatDate } from "../../lib/util";
+import { colorStyle, formatDate, isEnter, MIN_PASSWORD } from "../../lib/util";
 import { passkeyCount, resetTwoStepText } from "../../lib/twoStep";
 import { SettingsCard, SettingsSection } from "../Section";
 import { ACCESS_KEYS, useEmailStatus, useInstanceInvites, useInstanceUsers, useInstanceWorkspaces, type InstanceUser } from "./shared";
@@ -61,7 +61,8 @@ function UserList() {
       { failed: "Couldn't change the owners", ok: on ? `${u.name} is now an owner` : undefined, invalidate: ACCESS_KEYS });
   };
   const setPassword = async (u: InstanceUser) => {
-    const pw = await prompt({ title: `Set password for ${u.name}`, label: "New password (8+ characters)", confirm: "Set password" });
+    const pw = await prompt({ title: `Set password for ${u.name}`, label: `New password (${MIN_PASSWORD}+ characters)`, confirm: "Set password",
+      secret: true, minLength: MIN_PASSWORD });
     if (pw) run(() => api.post(`/instance/users/${u.id}/password`, { password: pw }), { failed: "Couldn't set password", ok: "Password updated" });
   };
   const sendResetLink = async (u: InstanceUser) => {
@@ -76,7 +77,7 @@ function UserList() {
   };
   const setDeactivated = async (u: InstanceUser, on: boolean) => {
     if (on && !(await confirm({ title: `Deactivate ${u.name}?`, confirm: "Deactivate", danger: true,
-      description: "They're signed out everywhere and can't sign in or use their API keys until you reactivate them. Their links, forms and webhooks keep working, and everything they made stays as it is." }))) return;
+      description: "They're signed out everywhere and can't sign in or use their API keys until you reactivate them. Their public links, forms, calendar feeds, inbound hooks, webhooks, automations and running imports pass to you and keep working. You become admin where one of these needs it. Where their access is limited, their pane and notebook links are deleted, and so is any other link that would show you more than they could see. An import from a workspace where their access is limited stops, and what it copied is removed. Their pages and items stay as they are, and nothing comes back to them if you reactivate them. After a reactivation, the links and hooks on their private pages that passed to you stop working again." }))) return;
     run(() => api.put(`/instance/users/${u.id}/deactivated`, { deactivated: on }),
       { failed: on ? "Couldn't deactivate" : "Couldn't reactivate", ok: on ? `${u.name} is deactivated` : `${u.name} can sign in again`, invalidate: ACCESS_KEYS });
   };
@@ -174,7 +175,7 @@ function DeleteUser({ user, onClose }: { user: InstanceUser; onClose: () => void
           <label className="stack" style={{ gap: 6 }}>
             <span className="hint">Type <strong>{user.email}</strong> to confirm</span>
             <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" aria-label="Email to confirm"
-              onKeyDown={(e) => e.key === "Enter" && ready && remove()} />
+              onKeyDown={(e) => isEnter(e) && ready && remove()} />
           </label>
         </div>
       )}
@@ -204,6 +205,13 @@ function PendingInvites() {
   );
 }
 
+/** What follows an invite: null after a failure, so the form and its values stay (the toast of `run` names the
+ *  reason: the member limit, an address). Else the message and if an email went out. */
+export function inviteOutcome(email: string, r: { added?: boolean } | undefined): { message: string; sent: boolean } | null {
+  if (!r) return null;
+  return { message: r.added ? `${email} already had an account and was added` : `Invite sent to ${email}`, sent: !r.added };
+}
+
 /** Email someone a link to activate an account in a workspace (existing accounts are just added). */
 function InviteUser({ onDone }: { onDone: (sent: boolean) => void }) {
   const run = useApiAction();
@@ -220,8 +228,10 @@ function InviteUser({ onDone }: { onDone: (sent: boolean) => void }) {
         const r = await run(() => api.post<{ invited?: boolean; added?: boolean }>("/instance/invites", { ...form, ...addRole(form.role) }),
           { failed: "Couldn't invite", invalidate: ACCESS_KEYS });
         setBusy(false);
-        if (r) toast.info(r.added ? `${form.email} already had an account and was added` : `Invite sent to ${form.email}`);
-        onDone(!!r && !r.added);
+        const next = inviteOutcome(form.email, r);
+        if (!next) return;
+        toast.info(next.message);
+        onDone(next.sent);
       }}>
         <div className="settings-form-row wrap">
           <input className="input grow" type="email" placeholder="email@company.com" aria-label="Email" autoFocus

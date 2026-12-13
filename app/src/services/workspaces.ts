@@ -2,14 +2,12 @@
 import type { Ctx } from "../ctx";
 import { nowIso, uuid } from "../db/sql";
 import type { User, Workspace, WorkspaceMember } from "../models";
-import { actor } from "./actor";
-import { BoardService } from "./boards";
 import { Conflict, Invalid, NotFound } from "./errors";
 import { enqueue } from "./events";
 import { ROLES, ensureUserSetting, setSuperadmin, superadminIds } from "./instance";
 import { addMembership, getMembership } from "./memberships";
 
-/** The job that builds the "Startup Templates" workspace for the first account (app/starter.py). */
+/** The job that fills the first account's workspace with the tutorial content (src/starter.ts). */
 export const STARTER_JOB = "starter_templates";
 
 /** Runs once per account: the first user gets a fresh workspace and runs the installation. "First" means that the
@@ -34,9 +32,10 @@ function placeNewUser(ctx: Ctx, user: Pick<User, "id" | "name">, workspaceName?:
     const ws = insertWorkspace(ctx, workspaceName?.trim() || "Plugboard", user.id);
     addMembership(ctx, ws, user.id, "admin");
     setSuperadmin(ctx, user.id, true); // the first account runs the installation
-    new BoardService(ctx, actor({ type: "user", user_id: user.id, label: user.name })).create(ws.id, "My first board", { template: "project" });
-    // Built by the job runner once this request is done; once only, since a retry would build on half of it.
-    enqueue(ctx, STARTER_JOB, { user_id: user.id }, { maxAttempts: 1 });
+    // The tutorial content goes into this workspace, so a new customer has one workspace (one object, hosted: no cell
+    // until a person adds a second workspace). Built by the job runner once this request is done; once only, since a
+    // retry would build on half of it.
+    enqueue(ctx, STARTER_JOB, { user_id: user.id, workspace_id: ws.id }, { maxAttempts: 1 });
   }
 }
 

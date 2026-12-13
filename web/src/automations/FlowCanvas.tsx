@@ -165,7 +165,7 @@ function Branch({ at, step, ctx }: { at: Addr; step: Step; ctx: LaneCtx }) {
       <Node id={addrKey(at)} ctx={ctx} kind="Branch" tone="branch" icon={<MdiIcon name="arrow-decision-outline" />} title="Split into paths"
         detail={`${paths.length} path${paths.length === 1 ? "" : "s"} + otherwise`} menu={ctx.menuFor(at)}
         extra={paths.length < MAX_PATHS && (
-          <button className="btn ghost sm flow-node-add" onClick={(e) => { e.stopPropagation(); ctx.onAddPath(at); }}><PlusIcon /> Path</button>
+          <button className="btn ghost sm flow-node-add" aria-label="Add a path" onClick={(e) => { e.stopPropagation(); ctx.onAddPath(at); }}><PlusIcon /> Path</button>
         )} />
       <span className="flow-fork" />
       <div className="flow-paths">
@@ -195,7 +195,7 @@ function Node({ id, ctx, kind, icon, title, detail, tone, muted, menu, extra }: 
   const select = () => ctx.onSelect(id === "trigger" || id === "conditions" ? id : id.split(".").map(Number));
   const node = (
     <div role="button" tabIndex={0} data-node={id} aria-pressed={ctx.key === id}
-      className={cx("flow-node", tone && `tone-${tone}`, ctx.key === id && "selected", muted && "muted", ctx.issues.has(id) && "issue")}
+      className={cx("flow-node", tone && `tone-${tone}`, ctx.key === id && "selected", muted && "muted", ctx.issues.has(id) && "issue", !!extra && "has-extra")}
       onClick={select} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); select(); } }}>
       <div className="flow-node-head">
         <span className="flow-node-icon">{icon}</span>
@@ -204,10 +204,12 @@ function Node({ id, ctx, kind, icon, title, detail, tone, muted, menu, extra }: 
       </div>
       <div className="flow-node-title" title={title}>{title}</div>
       {detail && <div className="flow-node-detail" title={detail}>{detail}</div>}
-      {extra}
     </div>
   );
-  return menu ? <WithContextMenu items={menu}>{node}</WithContextMenu> : node;
+  const shown = menu ? <WithContextMenu items={menu}>{node}</WithContextMenu> : node;
+  // `extra` (a button) sits over the card's bottom edge as a sibling: a button inside a role="button" is not reachable
+  // for some screen readers.
+  return extra ? <div className="flow-node-box">{shown}<div className="flow-node-extra">{extra}</div></div> : shown;
 }
 
 const addItems = (add: (kind: AddKind) => void, canBranch: boolean): MenuEntry[] => [

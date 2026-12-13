@@ -20,7 +20,7 @@ const writable = (f: Field) => isEditableType(f.type);
 export function GanttWidgetView({ widget }: { widget: GanttWidget }) {
   const ws = useWorkspace();
   const search = useWidgetSearch("Search items");
-  const { data, loading, missing } = useSources(widget.sources, search.q);
+  const { data, loading, missing, error: loadError, retry } = useSources(widget.sources, search.q);
   const settings = useWidgetSettings(widget, GanttSetup);
   const controls = useSourceControls(widget, data);
   const { openRow } = useRowParam();
@@ -46,7 +46,7 @@ export function GanttWidgetView({ widget }: { widget: GanttWidget }) {
       {loading ? <Skeleton rows={6} /> : (
         <Gantt sections={sections} scale={own ?? widget.scale ?? "week"} shift={widget.shift ?? "push"} openRow={openRow} legend={legend}
           collapsed={collapsed} onCollapsed={setCollapsed} onScale={(s) => (editable ? onChange({ scale: s }, true) : setOwn(s))}>
-          <MissingHint count={missing} />
+          <MissingHint count={missing} error={loadError} retry={retry} />
         </Gantt>
       )}
       {settings.dialog}

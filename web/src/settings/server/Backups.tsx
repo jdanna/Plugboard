@@ -11,10 +11,10 @@ import { FileRetentionWarning } from "../../backups/FileRetentionWarning";
 import { api, errorMessage } from "../../lib/api";
 import { useApiAction } from "../../lib/hooks";
 import type { BackupDestination, BackupKind, BackupOverview, BackupRun, BackupSettings, BackupTest } from "../../lib/types";
-import { formatBytes, formatDate, timeAgo, timeUntil } from "../../lib/util";
+import { formatBytes, formatDate, isEnter, timeAgo, timeUntil } from "../../lib/util";
 import { SettingsCard, SettingsSection } from "../Section";
 import { SnapshotsCard } from "./BackupSnapshots";
-import { BACKUPS_KEY, PasswordDialog, RUN_KINDS, snapshotsKey, TRIGGERS, useBackups } from "./backupShared";
+import { BACKUPS_KEY, failedBoardsNote, PasswordDialog, RUN_KINDS, snapshotsKey, TRIGGERS, useBackups } from "./backupShared";
 
 const active = (r: BackupRun) => r.status === "pending" || r.status === "running";
 
@@ -141,6 +141,21 @@ function DestinationRow({ dest, kinds, onEdit }: { dest: BackupDestination; kind
   );
 }
 
+/** Save a destination: a PATCH of `target`, else a POST. A new destination is tested at once, so a wrong key or bucket
+ *  shows now, not at night. The test has its own `try`: when it fails to run (a timeout), the destination exists all the
+ *  same, and the caller must not post it again. */
+export async function saveDestination(target: BackupDestination | null, body: object, kind: string): Promise<{
+  saved: BackupDestination; added: boolean; test?: BackupTest; testError?: unknown;
+}> {
+  if (target) return { saved: await api.patch<BackupDestination>(`/instance/backups/destinations/${target.id}`, body), added: false };
+  const saved = await api.post<BackupDestination>("/instance/backups/destinations", { ...body, kind });
+  try {
+    return { saved, added: true, test: await api.post<BackupTest>(`/instance/backups/destinations/${saved.id}/test`) };
+  } catch (e) {
+    return { saved, added: true, testError: e };
+  }
+}
+
 function DestinationDialog({ dest, kinds, onClose }: { dest: BackupDestination | null; kinds: BackupKind[]; onClose: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -152,23 +167,18 @@ function DestinationDialog({ dest, kinds, onClose }: { dest: BackupDestination |
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const kind = kinds.find((k) => k.key === kindKey);
+  // A destination that this dialog made already: the next Save changes it, never adds a second one.
+  const [created, setCreated] = useState<BackupDestination | null>(null);
   const save = async () => {
     setError(null);
     setBusy(true);
     try {
       const body = { name, config, secrets: Object.fromEntries(Object.entries(secrets).filter(([, v]) => v.trim())) };
-      let saved: BackupDestination;
-      if (dest) {
-        saved = await api.patch<BackupDestination>(`/instance/backups/destinations/${dest.id}`, body);
-      } else {
-        saved = await api.post<BackupDestination>("/instance/backups/destinations", { ...body, kind: kindKey });
-      }
-      // Reach it straight away: a wrong key or bucket shows now, not at night.
-      if (!dest) {
-        const t = await api.post<BackupTest>(`/instance/backups/destinations/${saved.id}/test`);
-        if (t.ok) toast.info(`${saved.name} is ready`, "Plugboard can write there.");
-        else toast.error(`${saved.name} was added, but didn't work`, t.error ?? undefined);
-      }
+      const r = await saveDestination(dest ?? created, body, kindKey);
+      if (r.added) setCreated(r.saved);
+      if (r.test?.ok) toast.info(`${r.saved.name} is ready`, "Plugboard can write there.");
+      else if (r.test) toast.error(`${r.saved.name} was added, but didn't work`, r.test.error ?? undefined);
+      else if (r.added) toast.error(`${r.saved.name} was added, but the test didn't finish`, r.testError);
       qc.invalidateQueries({ queryKey: BACKUPS_KEY });
       onClose();
     } catch (e) {
@@ -267,7 +277,7 @@ function TextSetting({ value, onSave, type = "text", list }: { value: string; on
   return (
     <input className="input" type={type} list={list} value={text} onChange={(e) => setText(e.target.value)}
       onBlur={() => { const t = text.trim(); if (t && t !== value) onSave(t); else setText(value); }}
-      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      onKeyDown={(e) => isEnter(e) && e.currentTarget.blur()} />
   );
 }
 
@@ -278,7 +288,7 @@ function NumberSetting({ value, onSave }: { value: number; onSave: (v: number) =
   return (
     <input className="input" inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)}
       onBlur={() => { const n = Number(text.trim()); if (text.trim() && Number.isInteger(n) && n !== value) onSave(n); else setText(String(value)); }}
-      onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+      onKeyDown={(e) => isEnter(e) && e.currentTarget.blur()} />
   );
 }
 
@@ -299,6 +309,7 @@ function DownloadsCard({ runs }: { runs: BackupRun[] }) {
             <div className="strong">{formatDate(r.created_at, true)}</div>
             <div className="hint">{active(r) ? (r.progress ?? "Waiting for the worker…")
               : `${formatBytes(Number(r.result.size ?? 0))}${r.params.include_files === false ? ", without files" : ""} · deleted ${timeUntil(String(r.result.expires_at))}`}</div>
+            {!active(r) && failedBoardsNote(r) && <div className="error-text">{failedBoardsNote(r)}</div>}
           </div>
           {!active(r) && (
             <div className="list-row-end">

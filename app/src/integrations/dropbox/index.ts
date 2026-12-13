@@ -266,19 +266,26 @@ export class Dropbox extends Provider {
   }
 
   /** Deleted entries name a path, not an id: the cached files at that path (or under it, a deleted folder) are the ones
-   *  gone, each in the entry's place, so a file entry later in the page (a move, a file made again) still wins. */
+   *  gone, each in the entry's place, so a file entry later in the page (a file made again) still wins. A file that the
+   *  same page names at another path moved: the deleted entry of its old path is no deletion, in either order (GAPE-8).
+   *  Dropbox's `path_lower` lowers every letter, SQLite's `lower()` only A to Z: the cached path is lowered here in
+   *  JavaScript, so a path such as "/Ärzte/a.pdf" matches its deleted entry "/ärzte" (GAPE-7). */
   settle(ctx: Ctx, connectionId: string, changes: RemoteChange[]): RemoteChange[] {
     const isPath = (c: RemoteChange) => c.op === "deleted" && c.record.id.startsWith("path:");
     const trim = (p: string) => p.replace(/\/+$/, "");
     const gone = new Set(changes.filter(isPath).map((c) => trim(c.record.id.slice(5))));
     if (!gone.size) return changes;
+    // The path at which the page names each file (the last entry wins).
+    const named = new Map<string, string>();
+    for (const c of changes) if (c.op !== "deleted" && c.record.fields?.path) named.set(c.record.id, String(c.record.fields.path).toLowerCase());
     // Each cached file is checked against its own path and the folders above it: a compare of each file with each
     // deleted path took seconds for a page of deletions.
     const hits = new Map<string, string[]>();
-    for (const h of ctx.db.raw<{ external_id: string; p: string | null }>(
-      `SELECT external_id, lower(json_extract(fields, '$.path')) AS p FROM external_record
+    for (const row of ctx.db.raw<{ external_id: string; p: string | null }>(
+      `SELECT external_id, json_extract(fields, '$.path') AS p FROM external_record
         WHERE connection_id = ? AND entity = 'file' AND deleted = 0 AND json_extract(fields, '$.path') IS NOT NULL`, connectionId)) {
-      if (h.p === null) continue;
+      if (row.p === null) continue;
+      const h = { external_id: row.external_id, p: String(row.p).toLowerCase() };
       // A deleted entry names the file's own path, or a folder above it: the path up to one of its "/".
       const add = (key: string) => {
         if (!gone.has(key)) return;
@@ -294,7 +301,12 @@ export class Dropbox extends Provider {
         out.push(c);
         continue;
       }
-      for (const id of hits.get(trim(c.record.id.slice(5))) ?? []) out.push({ entity: "file", record: recordData(id, "", { deleted: true }), op: "deleted" });
+      const key = trim(c.record.id.slice(5));
+      for (const id of hits.get(key) ?? []) {
+        const now = named.get(id);
+        if (now !== undefined && now !== key && !now.startsWith(`${key}/`)) continue; // moved out of the deleted path
+        out.push({ entity: "file", record: recordData(id, "", { deleted: true }), op: "deleted" });
+      }
     }
     return out;
   }

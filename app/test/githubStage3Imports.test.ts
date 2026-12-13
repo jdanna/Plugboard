@@ -89,6 +89,27 @@ describe("the import of releases", () => {
   });
 });
 
+describe("the day of an import where the reader is", () => {
+  it("starts at since_at: a release made before UTC midnight, but on the reader's day, comes in", async () => {
+    const { gh, api } = world;
+    const c = await ready();
+    const late = gh.addRelease(api, { tag: "v1.1.0", created_at: "2026-05-31T23:00:00Z" });
+    gh.addRelease(api, { tag: "v1.0.0", created_at: "2026-05-31T21:00:00Z" });
+    const res = await imports.run(ctx(), admin, reload(c), imports.choose(github(), "releases",
+      { since: "2026-06-01", sinceAt: "2026-06-01T00:00:00+02:00", extra: { repositories: [api] } }), { board: null, name: "Releases" });
+    const col = colOf(res.board_id, "Release");
+    expect(rowsOf(String(res.board_id)).map((r) => r.data[col])).toEqual([late.node_id]);
+  });
+
+  it("starts at UTC midnight without since_at, as before", async () => {
+    const { gh, api } = world;
+    const c = await ready();
+    gh.addRelease(api, { tag: "v1.1.0", created_at: "2026-05-31T23:00:00Z" });
+    await expect(imports.run(ctx(), admin, reload(c), imports.choose(github(), "releases", { since: "2026-06-01", extra: { repositories: [api] } }),
+      { board: null, name: "Releases" })).rejects.toThrow(/No releases match/);
+  });
+});
+
 describe("the import of issues with their sub-issues", () => {
   /** P has sub-issues K1 (open) and K2 (closed); K1 has the sub-issue G; I has none. */
   function tree() {

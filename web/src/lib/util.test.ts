@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { between, crowded, spread, webHref } from "./util";
+import { between, crowded, latestRun, MOD_KEY, modShortcut, spread, webHref } from "./util";
 
 describe("between", () => {
   it("starts at 1", () => expect(between(undefined, undefined)).toBe(1));
@@ -39,5 +39,26 @@ describe("webHref", () => {
     expect(webHref("//evil.example")).toBeUndefined();
     expect(webHref(null)).toBeUndefined();
     expect(webHref(42)).toBeUndefined();
+  });
+});
+
+describe("latestRun", () => {
+  it("lets only the run that started last set its answer (a large file read after a small one)", async () => {
+    const runs = latestRun();
+    let shown = "";
+    const read = async (name: string, ms: number) => {
+      const t = runs.start();
+      await new Promise((r) => setTimeout(r, ms));
+      if (runs.current(t)) shown = name;
+    };
+    await Promise.all([read("clients.xlsx", 20), read("orders.csv", 1)]);
+    expect(shown).toBe("orders.csv");
+  });
+});
+
+describe("modShortcut", () => {
+  it("names the shortcut as this device does", () => {
+    expect(modShortcut("K")).toBe(MOD_KEY === "⌘" ? "⌘K" : "Ctrl+K");
+    if (MOD_KEY === "Ctrl") expect(modShortcut("S")).not.toContain("⌘");
   });
 });

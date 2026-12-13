@@ -310,12 +310,15 @@ export class RemoteAction extends Action {
     return true;
   }
 
-  values(a: ActionContext, spec: EntitySpec, creating: boolean): Record<string, any> {
+  /** The rendered values of the step's templates. `provider`: its `valueEscape` escapes the board values of a field
+   *  (GitHub: Markdown). People fields are rendered again without it (`peopleValues`). */
+  values(a: ActionContext, spec: EntitySpec, creating: boolean, provider: Provider | null = null): Record<string, any> {
     const out: Record<string, any> = {};
     for (const [k, template] of Object.entries(this.config.values ?? {})) {
       const remote = spec.field(k);
       if (!remote || !remote.writable) continue;
-      out[k] = a.tokens.render(template);
+      const escape = provider?.valueEscape(spec.key, k) ?? null;
+      out[k] = escape ? a.tokens.render(template, { escape }) : a.tokens.render(template);
     }
     if (creating) {
       for (const remote of spec.fields) {
@@ -430,7 +433,7 @@ export class CreateRecord extends RemoteAction {
   async run(a: ActionContext): Promise<Record<string, unknown>> {
     const [f, conn, provider, spec] = this.recordColumn(a);
     checkLinked(this, a, f);
-    const values = this.values(a, spec, true);
+    const values = this.values(a, spec, true, provider);
     const lines = this.lines(a, spec);
     const options: Record<string, any> = Object.fromEntries(provider.createSettings.map((s) => [s.key, Boolean(this.config[s.key] ?? s.default ?? false)]));
     options.item_id = this.target(a, f).id; // the item, or the subitem whose record it is (F12)
@@ -460,7 +463,7 @@ export class UpdateRecord extends RemoteAction {
   async run(a: ActionContext): Promise<Record<string, unknown>> {
     const [f, conn, provider, spec] = this.recordColumn(a);
     const externalId = this.linkedId(a, f);
-    const values = this.values(a, spec, false);
+    const values = this.values(a, spec, false, provider);
     const api = await connections.api(a.ctx, conn);
     const people = await this.peopleValues(a, api, provider, spec, values);
     const rec = await provider.update(api, spec.key, externalId, values);

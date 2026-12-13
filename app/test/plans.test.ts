@@ -102,7 +102,7 @@ describe("retention that follows the plan", () => {
     updateSettings(ctx, { retention: { notifications: { days: 5 } } });
     const stored = ctx.db.one<{ value: unknown }>("instance_setting", "SELECT value FROM instance_setting WHERE key = 'retention'")!.value;
     expect(stored).toEqual({ notifications: { days: 5 } });
-    expect(effectiveRetention(ctx).notifications).toEqual({ days: 5, count: 500 });
+    expect(effectiveRetention(ctx).notifications).toEqual({ days: 5, count: 100 });
   });
 
   it("without a record nothing is capped: the default, a long time and 'no limit' stay", () => {

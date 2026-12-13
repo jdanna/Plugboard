@@ -75,6 +75,16 @@ export class RecordField extends FieldType {
     return this.config.connection_id ? String(this.config.connection_id) : null;
   }
 
+  /** A connection that nothing used syncs once a day only: a new column or a changed one brings the next sync of its
+   *  connection to now. A copied board wakes its connections itself (`wakeBoards`). */
+  override onCreated(c: ConfigContext): void {
+    if (this.connId) connections.wakeNamed(c.ctx, c.board.workspace_id, this.connId);
+  }
+
+  override onUpdated(_old: Record<string, unknown>, c: ConfigContext): void {
+    this.onCreated(c);
+  }
+
   get entity(): string {
     return String(this.config.entity ?? "");
   }

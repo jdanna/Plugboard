@@ -422,6 +422,42 @@ describe("a change of the person's access while the import runs", () => {
     nothingLeft(w);
   });
 
+  it("goes on as the owner who takes over from a deactivated person (services/handOver.ts)", async () => {
+    const w = setup();
+    // Cara is an owner, admin of the target and a member of the source.
+    db.run("INSERT INTO user_setting (user_id, superadmin, updated_at) VALUES (?, 1, ?)", w.users[2], T0);
+    before = (phase) => {
+      if (phase === "rows") deactivate(w.users[0]);
+    };
+    const r = await run(w, ana(w), { boards: [w.main.id, w.clients.id], notebooks: [w.notebook] });
+    expect(r.status).toBe("done");
+    expect(r.user).toBe(w.users[2]);
+    expect(liveRows(byName(w.target, "Deals").id)).toBe(liveRows(w.main.id));
+  });
+
+  it("stops and removes the import of a deactivated person whose access to the source was limited", async () => {
+    const w = setup();
+    db.run("INSERT INTO user_setting (user_id, superadmin, updated_at) VALUES (?, 1, ?)", w.users[2], T0);
+    before = (phase) => {
+      if (phase !== "rows") return;
+      // Ana now sees one view of Deals only: the owner would copy every row, view and automation.
+      const m = db.value<string>("SELECT id FROM workspace_member WHERE workspace_id = ? AND user_id = ?", w.ws, w.users[0])!;
+      if (db.value("SELECT restricted FROM workspace_member WHERE id = ?", m) === 1) return;
+      db.run("UPDATE workspace_member SET restricted = 1 WHERE id = ?", m);
+      const view = db.value<string>("SELECT id FROM board_view WHERE board_id = ? LIMIT 1", w.main.id) ?? null;
+      db.insert("member_access", { member_id: m, page_type: "board", page_id: w.main.id, view_ids: view ? [view] : [] });
+      ctx.info.clear();
+      deactivate(w.users[0]);
+    };
+    const r = await run(w, ana(w), { boards: [w.main.id, w.clients.id], notebooks: [w.notebook] });
+    expect(r.status).toBe("failed");
+    expect(r.undone).toBe(true);
+    expect(r.user).toBe(w.users[0]);
+    nothingLeft(w);
+    const detail = JSON.parse(db.value<string>("SELECT detail FROM audit_event WHERE action = 'user.handed_over'")!);
+    expect(detail).toMatchObject({ imports_stopped: 1, imports: 0 });
+  });
+
   it("refuses a deactivated person in the source", () => {
     const w = setup(5);
     deactivate(w.users[0]);

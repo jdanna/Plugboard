@@ -8,8 +8,9 @@ import { actor } from "../services/actor";
 import { automationRunAllowed, featureOn } from "../services/entitlements";
 import { AUTOMATION_SCHEDULED, type DomainEvent, eventFromDict } from "../services/events";
 import { deliver, fanOut } from "../services/webhooks";
-import { RUN_LIMIT_TEXT, TOO_MANY_RUNS, cascadeTurn, matchingAutomations, recordSkip, runAutomation } from "./engine";
+import { RUN_LIMIT_TEXT, TOO_MANY_RUNS, cascadeTurn, matchingAutomations, recordSkip, runAutomation, stopInterruptedRuns } from "./engine";
 import * as schedule from "./schedule";
+import { automationHolder } from "../services/handOver";
 
 /** The schedules pass runs when a firing is due (`schedule.nextDue`); after a failed run it tries again this many
  *  seconds later. */
@@ -93,6 +94,8 @@ async function work(ctx: Ctx, job: JobRow, payload: Record<string, any>): Promis
     if (!a || !a.enabled || (a.trigger ?? {}).type !== schedule.TRIGGER || !board || board.deleted_at !== null) {
       return; // disabled, changed or trashed partway: the rest of the firing is off too
     }
+    // A scheduled run acts for the automation's holder: never a deactivated person (services/handOver.ts).
+    automationHolder(ctx, a, board.workspace_id);
     const event: DomainEvent = {
       id: await schedule.firingId(aid, payload.at, rowId), type: AUTOMATION_SCHEDULED, workspace_id: board.workspace_id, board_id: board.id,
       row_id: rowId, data: { scheduled_at: payload.at }, actor: actor({ type: "system", user_id: a.created_by, label: "Schedule" }),
@@ -113,11 +116,28 @@ export function handleFanOutWebhooks(ctx: Ctx, payload: Record<string, any>): vo
 }
 
 export async function handleDeliverWebhook(ctx: Ctx, payload: Record<string, any>): Promise<void> {
-  await deliver(ctx, Number(payload.delivery_id));
+  await deliver(ctx, Number(payload.delivery_id), typeof payload.depth === "number" ? payload.depth : undefined);
 }
 
-registerJob("run_automations", handleRunAutomations);
-registerJob(schedule.JOB, handleRunSchedule);
+/** The automations that an event of the board `boardId` can run: those of the board and of its item's board. */
+function automationsOf(ctx: Ctx, boardId: string | null): string[] {
+  if (!boardId) return [];
+  return ctx.db.raw<{ id: string }>(
+    `SELECT id FROM automation WHERE board_id = ? OR board_id = (SELECT parent_board_id FROM board WHERE id = ?)`, boardId, boardId).map((r) => r.id);
+}
+
+registerJob("run_automations", handleRunAutomations, {
+  // The run that the stopped Worker cut stays recorded (so the retry skips it), but as failed with its log.
+  cutShort: (ctx, payload) => {
+    const event = payload.event as Record<string, any> | undefined;
+    if (typeof event?.id === "string") stopInterruptedRuns(ctx, automationsOf(ctx, event.board_id ?? null), event.id);
+  },
+});
+registerJob(schedule.JOB, handleRunSchedule, {
+  cutShort: (ctx, payload) => {
+    if (typeof payload.automation_id === "string") stopInterruptedRuns(ctx, [payload.automation_id]);
+  },
+});
 registerJob("fan_out_webhooks", handleFanOutWebhooks);
 registerJob("deliver_webhook", handleDeliverWebhook, {
   // A delivery whose job never returned (the server stopped) must not stay "pending" for ever.

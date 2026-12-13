@@ -8,11 +8,13 @@
  *
  *  In place: the workspace is deleted with all that hangs off it, then the snapshot's rows go in. As a copy: the rows
  *  get new ids (every id of the workspace, wherever one is written: columns, values, settings), items get new
- *  numbers, and what must be one of a kind stays out (COPY_SKIP).
+ *  numbers, and what must be one of a kind stays out (COPY_SKIP), with what names it (`leaveOutOfCopy`).
  *
  *  A reference to something that is gone now (an account deleted since) is emptied, or its row left out, as the
  *  reference's own delete rule says. All of it is one transaction. */
+import { forgetKept } from "../../kept";
 import { dropBoardCache } from "../../boardCache/index";
+import { wakeWorkspace } from "../../integrations/wake";
 import { remapUuids } from "../../backups/restore";
 import { failRun, patchRun, progressOf } from "../../backups/runs";
 import { findSnapshot } from "../../backups/sources";
@@ -23,6 +25,7 @@ import { nowIso, uuid } from "../../db/sql";
 import { registerJob } from "../../jobs";
 import { type Actor, actor as makeActor } from "../../services/actor";
 import { KEPT_QUIET, invalidateBoards } from "../../services/computed";
+import { checkDbRoom } from "../../services/entitlements";
 import { WORKSPACE_RESTORED, domainEvent, publish } from "../../services/events";
 import { r2Key } from "../../storage";
 import { destination, destinationSources } from "./destinations";
@@ -48,6 +51,81 @@ export interface WorkspaceRestoreResult {
   dropped: number;
   /** Stored files of the workspace: [key in the snapshot, key now]. The caller puts back the ones the bucket lacks. */
   files: [string, string][];
+}
+
+const UUIDS = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const parsed = (v: unknown): Rec => {
+  if (v && typeof v === "object") return { ...(v as Rec) };
+  try {
+    const o = JSON.parse(String(v ?? "{}"));
+    return o && typeof o === "object" && !Array.isArray(o) ? o : {};
+  } catch {
+    return {};
+  }
+};
+const namesAny = (values: unknown[], ids: Set<string>) => values.some((v) => (typeof v === "string" ? v : JSON.stringify(v ?? null)).match(UUIDS)?.some((u) => ids.has(u.toLowerCase())));
+
+/** A copy leaves out what is one of a kind (COPY_SKIP). Before the ids are mapped, nothing may still name such a row, or
+ *  the copy would keep the original workspace's connection (rule: workspaces stay isolated). The same rules as
+ *  Import → Another workspace (services/workspaceImport/source.ts `copiedField`):
+ *  - a column loses its connection (`connection_id` null) and the connected storage of its new files (`storage`);
+ *  - an automation that names a row left out is left out;
+ *  - a file kept in a connected service (`remote`) is left out, and the items no longer list it.
+ *  Returns the rows to copy and how many rows it left out besides COPY_SKIP. */
+function leaveOutOfCopy(input: Map<string, Rec[]>): { rows: Map<string, Rec[]>; left: number } {
+  const rows = new Map(input);
+  const skipped = new Set<string>();
+  for (const t of COPY_SKIP) {
+    for (const r of rows.get(t) ?? []) if (typeof r.id === "string" && UUID.test(r.id)) skipped.add(r.id.toLowerCase());
+    rows.delete(t);
+  }
+  let left = 0;
+  const remote = new Set<string>();
+  const files = rows.get("stored_file");
+  if (files) {
+    rows.set("stored_file", files.filter((f) => {
+      if (!f.remote) return true;
+      remote.add(String(f.id).toLowerCase());
+      left++;
+      return false;
+    }));
+  }
+  const fields = rows.get("field");
+  if (fields) {
+    rows.set("field", fields.map((f) => {
+      const cfg = parsed(f.config);
+      if (!("connection_id" in cfg) && !("storage" in cfg)) return f;
+      if (cfg.connection_id) cfg.connection_id = null;
+      delete cfg.storage;
+      return { ...f, config: typeof f.config === "string" ? JSON.stringify(cfg) : cfg };
+    }));
+  }
+  const autos = rows.get("automation");
+  if (autos) {
+    const gone = new Set([...skipped, ...remote]);
+    rows.set("automation", autos.filter((a) => {
+      if (!namesAny([a.trigger, a.conditions, a.actions], gone)) return true;
+      left++;
+      return false;
+    }));
+  }
+  const items = rows.get("row");
+  if (items && remote.size) {
+    rows.set("row", items.map((r) => {
+      const data = parsed(r.data);
+      let changed = false;
+      for (const [k, v] of Object.entries(data)) {
+        if (!Array.isArray(v)) continue;
+        const kept = v.filter((x) => !(x && typeof x === "object" && typeof (x as Rec).id === "string" && remote.has(String((x as Rec).id).toLowerCase())));
+        if (kept.length !== v.length) {
+          data[k] = kept;
+          changed = true;
+        }
+      }
+      return changed ? { ...r, data: typeof r.data === "string" ? JSON.stringify(data) : data } : r;
+    }));
+  }
+  return { rows, left };
 }
 
 interface Fk { id: number; from: string; table: string; to: string | null; on_delete: string }
@@ -122,14 +200,18 @@ const mark = (v: Violation) => `${v.table}:${v.rowid}:${v.fk.id}`;
 /** Replace the workspace, or add a copy of it. Synchronous: call it once, it is one transaction. */
 export function applyWorkspace(ctx: Ctx, who: Actor, dump: Dump, workspaceId: string, mode: "copy" | "replace", opts: { name?: string } = {}): WorkspaceRestoreResult {
   const db = ctx.db;
-  return db.tx(() => {
+  const restored = db.tx(() => {
     let rows = owned(ctx, dump, workspaceId);
     let targetId = workspaceId;
     const fileKeys = new Map<string, string>(); // file id in the snapshot → its key there
     for (const f of rows.get("stored_file") ?? []) if (!f.remote) fileKeys.set(String(f.id), String(f.storage_key));
     const idMap = new Map<string, string>();
+    let left = 0; // rows a copy leaves out because they name what it does not copy
     if (mode === "copy") {
-      for (const t of COPY_SKIP) rows.delete(t);
+      checkDbRoom(ctx); // a copy adds a whole workspace
+      const cut = leaveOutOfCopy(rows);
+      rows = cut.rows;
+      left = cut.left;
       for (const list of rows.values()) for (const r of list) if (typeof r.id === "string" && UUID.test(r.id)) idMap.set(r.id.toLowerCase(), uuid());
       rows = new Map([...rows].map(([t, list]) => [t, remapUuids(list, idMap)]));
       targetId = idMap.get(workspaceId.toLowerCase())!;
@@ -195,6 +277,8 @@ export function applyWorkspace(ctx: Ctx, who: Actor, dump: Dump, workspaceId: st
     invalidateBoards(ctx, boardIds);
     // Copies of boards (src/boardCache/) that came with the snapshot name objects of another past.
     dropBoardCache(ctx, boardIds);
+    // The connections that came back, or that the workspace's columns and automations use again (`wake.ts`).
+    wakeWorkspace(ctx, targetId);
     publish(ctx, domainEvent({ type: WORKSPACE_RESTORED, workspace_id: targetId, actor: who, data: {}, visibility: true }));
     const origin = new Map([...idMap].map(([from, to]) => [to, from]));
     const files: [string, string][] = db.raw<{ id: string; storage_key: string }>("SELECT id, storage_key FROM stored_file WHERE workspace_id = ? AND remote IS NULL", targetId)
@@ -203,8 +287,11 @@ export function applyWorkspace(ctx: Ctx, who: Actor, dump: Dump, workspaceId: st
         const key = from ? fileKeys.get(from) : undefined;
         return key ? [[key, f.storage_key] as [string, string]] : [];
       });
-    return { workspace_id: targetId, name: String(db.value("SELECT name FROM workspace WHERE id = ?", targetId)), copy: mode === "copy", rows: loaded, dropped, files };
+    return { workspace_id: targetId, name: String(db.value("SELECT name FROM workspace WHERE id = ?", targetId)), copy: mode === "copy", rows: loaded, dropped: dropped + left, files };
   });
+  // The answers kept in memory (a public page's version and search text) belong to the data before.
+  forgetKept(db);
+  return restored;
 }
 
 /** Put back the files the bucket lacks: from the object the snapshot's record names (a copy has new keys), else from

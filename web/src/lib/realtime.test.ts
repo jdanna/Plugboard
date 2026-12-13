@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../edition", () => ({ noteResponse: () => {} }));
 const { CLIENT_ID } = await import("./api");
 const { registerEventTypes } = await import("./events");
-const { UPDATE_ROW_KEY, connectRealtime, feedPath, heardTooLate, ownRowEdits, reconnectDelay, rowEditEvent } = await import("./realtime");
+const { setShownWorkspace, shownWorkspaceId } = await import("./storage");
+const { MAX_ROW_FETCHES, ORDER_GAP_MS, RELOAD_FIRST_MS, UPDATE_ROW_KEY, connectRealtime, feedPath, heardTooLate, ownRowEdits, reconnectDelay,
+  rowEditEvent } = await import("./realtime");
 
 /** A WebSocket that the test opens, answers and drops by hand. */
 class FakeSocket {
@@ -287,6 +289,103 @@ describe("this tab's own live messages", () => {
   });
 });
 
+describe("a stream of live changes on a big board", () => {
+  const row = (i: number) => ({ id: `r${i}`, board_id: "b", group_id: "g", position: i, values: { f: `v${i}` }, updated_at: "2026-06-01T12:00:00.000Z" });
+  const ROWS = Array.from({ length: 150 }, (_, i) => row(i));
+  const msg = (i: number) => JSON.stringify({ t: "row.updated", w: "w", b: "b", r: `r${i}`, u: "u" });
+  let qc: QueryClient;
+  let requests: { url: string; body: unknown }[];
+  let hidden: Set<string>;
+  let spy: { mock: { calls: unknown[] }; mockClear: () => void };
+  let sock: FakeSocket;
+  let stop: () => void;
+
+  beforeEach(() => {
+    FakeSocket.all = [];
+    requests = [];
+    hidden = new Set();
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => {
+      const body = init?.body ? JSON.parse(init.body) : null;
+      requests.push({ url, body });
+      if (url.endsWith("/rows/batch")) {
+        const rows = (body.ids as string[]).filter((id) => !hidden.has(id)).map((id) => ({ ...row(Number(id.slice(1))), values: { f: "fresh" } }));
+        return new Response(JSON.stringify({ rows }), { status: 200 });
+      }
+      return new Response(JSON.stringify(row(Number(url.match(/rows\/r(\d+)/)?.[1] ?? 0))), { status: 200 });
+    });
+    registerEventTypes({ events: EVENTS } as never);
+    qc = new QueryClient();
+    qc.setQueryData(["rows", "b", {}], { rows: ROWS, total: ROWS.length, limit: 0, offset: 0 });
+    qc.setQueryData(["rows", "b", { sort: [{ field_id: "f" }] }], { rows: ROWS, total: ROWS.length, limit: 0, offset: 0 });
+    spy = vi.spyOn(qc, "invalidateQueries") as never;
+    stop = connectRealtime(qc);
+    sock = FakeSocket.all[0];
+    sock.open();
+    spy.mockClear();
+  });
+  afterEach(() => {
+    stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const calls = () => spy.mock.calls as [{ queryKey?: unknown[]; exact?: boolean }?][];
+  const orderFetches = () => calls().filter(([f]) => JSON.stringify(f?.queryKey) === '["order","b"]').length;
+  const wholeReloads = () => calls().filter(([f]) => f?.exact && JSON.stringify(f.queryKey) === '["rows","b",{}]').length;
+  const rowReads = () => requests.filter((r) => r.url.includes("/rows/"));
+  const batch = async (from: number, n: number) => {
+    for (let i = from; i < from + n; i++) sock.receive(msg(i));
+    await vi.advanceTimersByTimeAsync(600);
+  };
+
+  it("reads the changed rows of a board with one request for each batch, and its ordered lists once in ORDER_GAP_MS", async () => {
+    await batch(0, 10);
+    await batch(10, 10);
+    await batch(20, 10);
+    expect(rowReads().map((r) => r.url)).toEqual(Array(3).fill("/api/v1/boards/b/rows/batch"));
+    expect(rowReads().map((r) => (r.body as { ids: string[] }).ids.length)).toEqual([10, 10, 10]);
+    // The rows of the answer are in the caches.
+    const whole = qc.getQueryData<{ rows: { id: string; values: { f: string } }[] }>(["rows", "b", {}])!;
+    expect(whole.rows.find((r) => r.id === "r25")!.values.f).toBe("fresh");
+    // The first batch fetches the ordered lists at once; the others wait for the end of ORDER_GAP_MS, together.
+    expect(orderFetches()).toBe(1);
+    await vi.advanceTimersByTimeAsync(ORDER_GAP_MS);
+    expect(orderFetches()).toBe(2);
+    await vi.advanceTimersByTimeAsync(ORDER_GAP_MS * 3);
+    expect(orderFetches()).toBe(2);
+    expect(wholeReloads()).toBe(0);
+  });
+
+  it("reads one changed row with GET /rows/{id}", async () => {
+    await batch(7, 1);
+    expect(rowReads().map((r) => r.url)).toEqual(["/api/v1/rows/r7?format=values"]);
+  });
+
+  it("reloads the lists when the answer leaves out a row the reader cannot see", async () => {
+    hidden.add("r3");
+    await batch(0, 5);
+    expect(wholeReloads()).toBe(1);
+  });
+
+  it("reloads the whole lists for more than MAX_ROW_FETCHES rows, and waits longer while such batches keep coming", async () => {
+    await batch(0, MAX_ROW_FETCHES + 1);
+    expect(rowReads()).toEqual([]);
+    expect(wholeReloads()).toBe(1);
+    await batch(0, MAX_ROW_FETCHES + 1);
+    expect(wholeReloads()).toBe(1);
+    await vi.advanceTimersByTimeAsync(RELOAD_FIRST_MS);
+    expect(wholeReloads()).toBe(2);
+    // The next wait is twice as long.
+    await batch(0, MAX_ROW_FETCHES + 1);
+    await vi.advanceTimersByTimeAsync(RELOAD_FIRST_MS);
+    expect(wholeReloads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(RELOAD_FIRST_MS);
+    expect(wholeReloads()).toBe(3);
+  });
+});
+
 describe("rowEditEvent", () => {
   it("is true only for a change of one row's values, group or position", () => {
     const ev = (name: keyof typeof EVENTS) => EVENTS[name] as never;
@@ -355,6 +454,30 @@ describe("the socket of a workspace whose data is kept apart", () => {
     expect(FakeSocket.all[1].closed).toBe(true);
     expect(FakeSocket.all.length).toBe(2);
     stop();
+    localStorage.removeItem("plugboard:workspace");
+    vi.unstubAllGlobals();
+  });
+
+  it("follows the workspace that this tab shows, not the one that another tab stored", async () => {
+    const qc = new QueryClient();
+    qc.setQueryData(["me"], { workspaces: [{ id: "w1" }, { id: "w2" }], feeds: ["w2"] });
+    localStorage.setItem("plugboard:workspace", "w2"); // another tab switched to w2
+    setShownWorkspace("w1");
+    expect(shownWorkspaceId()).toBe("w1");
+    FakeSocket.all = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const stop = connectRealtime(qc);
+    expect(FakeSocket.all.length).toBe(1);
+    // A cache event (a burst) does not move this tab's socket to the stored workspace.
+    qc.setQueryData(["me"], { workspaces: [{ id: "w1" }, { id: "w2" }], feeds: ["w2"] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(FakeSocket.all.length).toBe(1);
+    // This tab switches to w2: its socket opens at once.
+    setShownWorkspace("w2");
+    expect(FakeSocket.all.map((s) => s.url.replace(/^.*\/api/, "/api"))).toEqual([`/api/ws?client=${CLIENT_ID}`, `/api/ws?w=w2&client=${CLIENT_ID}`]);
+    stop();
+    setShownWorkspace(null);
     localStorage.removeItem("plugboard:workspace");
     vi.unstubAllGlobals();
   });

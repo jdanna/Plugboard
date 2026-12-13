@@ -4,6 +4,7 @@
  *  This is the shared object, which a self-hosted server runs as it is (src/selfhost.ts). The hosted service runs a
  *  subclass (src/saas/tenant.ts) with the platform's RPC methods, the Tuesday import and channel moves; it overrides the
  *  protected hooks below (`schemaCap`, `holdsJobs`, `nextAt`, `specialWork`, `gate`). */
+import { forgetKept } from "./kept";
 import { DurableObject } from "cloudflare:workers";
 import { createUser, makeAuth, type Auth } from "./auth/auth";
 import { Ctx } from "./ctx";
@@ -288,6 +289,26 @@ export class TenantDO extends DurableObject<Env> {
     if (this.wiped) return;
     this.ensureSchema();
     this.hub.remove(ws);
+  }
+
+  /** Counts up at each `stopReads`: a background read that began at another count stops. */
+  private readEpoch = 0;
+
+  /** Background work that only reads the database and writes only to memory (the search text of a public page,
+   *  `api/routes/publicLinks.ts`). It keeps the object alive, but it is not in `busy()`: it writes nothing, so a delete,
+   *  a promote or a move need not wait for it. It must call `stopped()` before each slice and end when it is true:
+   *  after `stopReads` (each of those calls it first) or when the data was deleted. */
+  readInBackground(run: (stopped: () => boolean) => Promise<unknown>): void {
+    const epoch = this.readEpoch;
+    this.ctx.waitUntil(run(() => this.wiped || this.readEpoch !== epoch).catch((e) => console.error("a background read failed:", e)));
+  }
+
+  /** End every background read (`readInBackground`) at its next slice, and forget the answers kept in memory for this
+   *  database (`kept.ts`). */
+  protected stopReads(): void {
+    this.readEpoch++;
+    // What a read kept of the data before (a public page's version and search text) must not answer after it.
+    forgetKept(this.db);
   }
 
   background(p: Promise<unknown>): void {

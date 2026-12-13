@@ -18,7 +18,7 @@ import type { SourceRows } from "./chartData";
 import { FormulaTileCard, useFormulaTiles, useTilePreview } from "./FormulaTiles";
 import { PRESETS, columnToken, displayExpression, newTileId, presetTile, skippedNote, tileText, type PresetKey } from "./formulaTiles";
 import { useFrame, useWidgetSearch, WidgetFrame } from "./frame";
-import { boardsTitle, MissingHint, SourceList, SummaryColumns, useSources, useSourceControls, useWidgetSettings, type SetupProps } from "./sources";
+import { boardsTitle, MissingHint, SourceList, sourceColumns, SummaryColumns, useSources, useSourceControls, useWidgetSettings, type SetupProps } from "./sources";
 import { COUNT, readsRows, type FormulaTile, type SummaryWidget } from "./types";
 
 /** The bottom of the lowest card, from the top of the widget body: the widget never gets shorter than its cards. */
@@ -29,7 +29,7 @@ function allCards(body: HTMLElement): number {
 
 export function SummaryWidgetView({ widget }: { widget: SummaryWidget }) {
   const search = useWidgetSearch("Search items");
-  const { data, loading, missing } = useSources(widget.sources, search.q, (s) => readsRows(widget, s));
+  const { data, loading, missing, error: loadError, retry } = useSources(widget.sources, search.q, (s) => readsRows(widget, s), (s) => sourceColumns(widget, s));
   const formulas = widget.formulas ?? [];
   const answers = useFormulaTiles(widget, widget.sources.map((s) => data.find((d) => d.source === s)?.board), search.q);
   const cards = formulas.map((t) => <FormulaTileCard key={t.id} tile={t} result={answers.results?.get(t.id)} failed={answers.error} />);
@@ -54,7 +54,7 @@ export function SummaryWidgetView({ widget }: { widget: SummaryWidget }) {
               <div className="sum-tiles">{cards}</div>
             </div>
           )}
-          <MissingHint count={missing} />
+          <MissingHint count={missing} error={loadError} retry={retry} />
         </div>
       )}
       {settings.dialog}

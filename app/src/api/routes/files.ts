@@ -3,6 +3,7 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
+import { edition } from "../../edition";
 import { typeClass } from "../../fields/base";
 import type { Field, StoredFile } from "../../models";
 import { requireBoard, requireRow, requireWorkspace } from "../../services/access";
@@ -74,6 +75,11 @@ router.post("/files", async (c) => {
   const { form, file } = await uploadForm(c);
   const workspaceId = formUuid(form, "workspace_id", true)!;
   const fieldId = formUuid(form, "field_id", false);
+  // A large form reaches a hosted home without its workspace read (the form is read only here). The home must not
+  // store a file for a workspace whose data another database holds.
+  if (edition.holdsWorkspace && !edition.holdsWorkspace(ctx.db, workspaceId)) {
+    throw new HttpError(400, "Name the workspace of this upload: add ?workspace_id=<id> to the address, or send the file with PUT /api/v1/files/raw");
+  }
   requireWorkspace(ctx, workspaceId, act, "member");
   checkUploadSize(ctx, file.size);
   let field: Field | undefined;

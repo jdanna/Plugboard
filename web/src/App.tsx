@@ -49,6 +49,7 @@ const router = createBrowserRouter([
   { path: "/forgot-password", lazy: async () => ({ Component: (await import("./pages/PasswordReset")).ForgotPassword }), hydrateFallbackElement: boot, errorElement: <RouteError /> },
   { path: "/reset-password", lazy: async () => ({ Component: (await import("./pages/PasswordReset")).ResetPassword }), hydrateFallbackElement: boot, errorElement: <RouteError /> },
   { path: "/activate", lazy: async () => ({ Component: (await import("./pages/PasswordReset")).Activate }), hydrateFallbackElement: boot, errorElement: <RouteError /> },
+  { path: "/invite", lazy: async () => ({ Component: (await import("./pages/InvitePage")).InvitePage }), hydrateFallbackElement: boot, errorElement: <RouteError /> },
   { path: "/invite/:token", lazy: async () => ({ Component: (await import("./pages/InvitePage")).InvitePage }), hydrateFallbackElement: boot, errorElement: <RouteError /> },
   {
     element: <Realtime><AppShell /></Realtime>,

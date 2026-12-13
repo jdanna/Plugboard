@@ -11,7 +11,7 @@ import { BOARDS, ENDPOINT, FORMULAS, ITEMS, ITEMS_WITH_ASSETS, MAX_RESPONSE_BYTE
 import { MARK, MAX_FILE_BYTES, MAX_ITEMS, MAX_UPDATES, type Phase, startImport, testing } from "../src/services/monday/importer";
 import { type ImportRun, STOPPED_MESSAGE, getRun } from "../src/services/monday/runs";
 import { type FakeBucket, bucket } from "./bucket";
-import { ctx, db, seed } from "./rowQueryWorld";
+import { T0, ctx, db, seed } from "./rowQueryWorld";
 
 type Dict = Record<string, any>;
 
@@ -502,6 +502,16 @@ describe("the monday.com import", () => {
     expect(deals.problem_count).toBe(2);
   });
 
+  it("notes a board of which fewer items came in than monday.com counted (GAPE-5)", async () => {
+    const { w, me } = setup();
+    const fake = world(4);
+    fake.boards[0].items_count = 6;
+    const [deals, clients] = results(await run(fake, w, me, ["100", "200"], { includeFiles: false }));
+    expect(deals.items).toBe(4);
+    expect((deals.notes as string[]).some((n) => n.includes("monday.com counted 6 items on the board, and the import read 4"))).toBe(true);
+    expect((clients.notes as string[]).some((n) => n.includes("monday.com counted"))).toBe(false);
+  });
+
   it("refuses more items than one import holds, and holds one page of a large board at a time", async () => {
     const { w, files, me } = setup();
     const fake = world(4);
@@ -527,6 +537,27 @@ describe("the monday.com import", () => {
 });
 
 describe("the monday.com client", () => {
+  it("asks again after an answer that breaks off or is not JSON, and never reads it as an empty page (GAPE-5)", async () => {
+    const page = JSON.stringify({ data: { boards: [{ id: "1", name: "B", type: "board" }] } });
+    const broken = () => new Response(new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(page.slice(0, 10)));
+        c.error(new Error("connection reset"));
+      },
+    }));
+    const answers = [broken, () => new Response("<html>busy</html>", { status: 200 }), () => new Response("{}", { status: 200 }), () => new Response(page)];
+    let calls = 0;
+    const mc = new MondayClient("key", { fetcher: async () => answers[calls++](), sleep: async () => undefined });
+    expect(await mc.boards()).toEqual([{ id: "1", name: "B", type: "board" }]);
+    expect(calls).toBe(4);
+    // Every answer unreadable: the read fails; it does not end as an empty list.
+    const html = new MondayClient("key", { fetcher: async () => new Response("<html>busy</html>", { status: 200 }), sleep: async () => undefined });
+    await expect(html.itemsPage("1", null)).rejects.toThrow(/could not be read/);
+    // A refusal with an unreadable body still names the status.
+    const bad = new MondayClient("key", { fetcher: async () => new Response("<html>no</html>", { status: 400 }), sleep: async () => undefined });
+    await expect(bad.boards()).rejects.toThrow("monday.com answered 400");
+  });
+
   it("stops the read of an answer that is too long", async () => {
     let cancelled = false;
     const chunk = new Uint8Array(1_000_000).fill(32);
@@ -562,5 +593,34 @@ describe("the monday.com client", () => {
     await expect(new MondayClient("key", { fetcher: file(3_000_000), maxBytes: 2_000_000 }).download("https://files.example/a")).rejects.toThrow("A file is larger than 1 MB");
     expect(pulled).toBe(0);
     await expect(new MondayClient("key", { fetcher: file(null), maxBytes: 2_000_000 }).download("https://files.example/a")).rejects.toThrow("A file is larger than");
+  });
+});
+
+describe("a deactivation while the monday.com import runs (BKUP-13)", () => {
+  const deactivate = (user: string) =>
+    db.run("INSERT INTO user_setting (user_id, deactivated_at, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET deactivated_at = excluded.deactivated_at", user, T0, T0);
+
+  it("stops and removes the import when no owner can take over", async () => {
+    const { w, me } = setup();
+    before = (phase) => {
+      if (phase === "rows") deactivate(w.users[0]);
+    };
+    const r = await run(world(), w, me, ["100", "200"]);
+    expect(r.status).toBe("failed");
+    expect(r.error).toMatch(/deactivated/);
+    expect(r.undone).toBe(true);
+    expect(count("SELECT COUNT(*) FROM board WHERE name LIKE ?", `%${MARK}`)).toBe(0);
+  });
+
+  it("goes on as the owner who takes over (services/handOver.ts)", async () => {
+    const { w, me } = setup();
+    db.run("INSERT INTO user_setting (user_id, superadmin, updated_at) VALUES (?, 1, ?)", w.users[1], T0);
+    before = (phase) => {
+      if (phase === "rows") deactivate(w.users[0]);
+    };
+    const r = await run(world(), w, me, ["100", "200"]);
+    expect(r.status).toBe("done");
+    expect(r.user).toBe(w.users[1]);
+    expect(db.value("SELECT role FROM workspace_member WHERE workspace_id = ? AND user_id = ?", w.ws, w.users[1])).toBe("admin");
   });
 });

@@ -17,7 +17,17 @@ FILES_S3_SECRET_ACCESS_KEY=$(hex 32)
 KEYS
 }
 
-if [[ -f .env && "${1:-}" != "--force" ]]; then
+force=false
+new_server=false
+for arg in "$@"; do
+  case "$arg" in
+    --force) force=true ;;
+    --new-server) new_server=true ;;
+    *) echo "Unknown option: $arg (use --force, and --new-server with it)" >&2; exit 2 ;;
+  esac
+done
+
+if [[ -f .env && $force != true ]]; then
   # An update can need new keys: add the ones that are missing, and keep every other value.
   if ! grep -q '^GARAGE_RPC_SECRET=' .env && ! grep -q '^FILES_S3_ACCESS_KEY_ID=' .env; then
     store_keys >> .env
@@ -26,9 +36,26 @@ if [[ -f .env && "${1:-}" != "--force" ]]; then
     printf '\nGARAGE_RPC_SECRET=%s\n' "$(hex 32)" >> .env
     echo "Added GARAGE_RPC_SECRET to .env."
   else
-    echo ".env already exists and has every key (use --force to overwrite it with new secrets)."
+    echo ".env already exists and has every key. Nothing changed."
+    echo "Do not replace it on a server that holds data: the new keys cannot open the files, the backups or the stored credentials."
   fi
   exit 0
+fi
+
+if [[ -f .env ]]; then
+  # --force replaces every secret. On a server with data, the file store, the sealed credentials and the encrypted
+  # backups then cannot be opened. So a server whose volumes exist needs --new-server too.
+  if [[ $new_server != true ]] && command -v docker >/dev/null 2>&1 \
+    && { docker volume inspect plugboard_plugboard-data >/dev/null 2>&1 || docker volume inspect plugboard_garage-data >/dev/null 2>&1; }; then
+    echo "This server has data volumes (plugboard_plugboard-data or plugboard_garage-data)." >&2
+    echo "New secrets cannot open its files, its stored credentials or its encrypted backups." >&2
+    echo "To add a missing key, run ./scripts/setup.sh without --force. For a new, empty server: --force --new-server." >&2
+    exit 1
+  fi
+  backup=".env.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+  (umask 077; cp -p .env "$backup")
+  chmod 600 "$backup"
+  echo "Copied the old .env to $backup (it holds the old secrets: keep it secret, delete it when you do not need it)."
 fi
 PUBLIC_URL="${PUBLIC_URL:-http://localhost:8080}"
 

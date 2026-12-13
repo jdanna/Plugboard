@@ -43,6 +43,12 @@ export class Ctx {
     this.owner.background(p);
   }
 
+  /** Background work that only reads (`TenantDO.readInBackground`): not counted as work that can still write. */
+  readInBackground(run: (stopped: () => boolean) => Promise<unknown>): void {
+    if (typeof this.owner.readInBackground === "function") this.owner.readInBackground(run);
+    else this.owner.background(run(() => false));
+  }
+
   memo<T>(key: string, make: () => T): T {
     if (this.info.has(key)) return this.info.get(key) as T;
     const v = make();

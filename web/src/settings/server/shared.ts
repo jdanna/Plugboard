@@ -9,6 +9,8 @@ export interface InstanceSettings {
   /** The plan's part (hosted): the most days for the kinds in `follows`, and which of them have no limit of their own
    *  (they follow the plan). `max_days` null: no plan sets a maximum. */
   retention_plan?: { max_days: number | null; follows: Record<string, boolean> };
+  /** Self-hosted only (the server sends it only there): webhooks and "Send a webhook" may reach private addresses. */
+  webhooks_private?: boolean;
 }
 export interface EmailStatus {
   configured: boolean; host: string | null; port: number; from: string | null; security: string;

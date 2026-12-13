@@ -259,10 +259,10 @@ export const SEARCH_REPOS = 10;
 const quoteTerm = (v: string) => (/^[A-Za-z0-9_.\-/]+$/.test(v) ? v : `"${v.replace(/"/g, "")}"`);
 
 /** Search queries (one per SEARCH_REPOS repositories) for issues or pull requests under an import's filters: `statuses`
- *  (labels of the entity), `since` (an ISO day: changed on or after), `labels` (any of them). `repos`: `owner/name` of
+ *  (labels of the entity), `since` (an ISO day: changed on or after; `sinceAt` the time it starts), `labels` (any of them). `repos`: `owner/name` of
  *  the repositories to search (the `repositories` filter, else every repository of the connection). The counts of the
  *  queries add up. A mix of statuses that search cannot say gives no state qualifier, so the count is "about". */
-export function searchQueries(entity: "Issue" | "PullRequest", where: { statuses?: string[] | null; since?: string | null; labels?: string[] | null },
+export function searchQueries(entity: "Issue" | "PullRequest", where: { statuses?: string[] | null; since?: string | null; sinceAt?: string | null; labels?: string[] | null },
   repos: string[]): string[] {
   const terms = [entity === "Issue" ? "is:issue" : "is:pr"];
   const s = new Set(where.statuses ?? []);
@@ -280,7 +280,9 @@ export function searchQueries(entity: "Issue" | "PullRequest", where: { statuses
     else if (exactly("Closed")) terms.push("is:closed", "is:unmerged");
     else if (only("Merged", "Closed")) terms.push("is:closed");
   }
-  if (where.since && /^\d{4}-\d{2}-\d{2}$/.test(String(where.since).slice(0, 10))) terms.push(`updated:>=${String(where.since).slice(0, 10)}`);
+  // `sinceAt` (the reader's local midnight, an ISO time with Z) when the import has it: search takes a time too.
+  if (where.sinceAt) terms.push(`updated:>=${where.sinceAt}`);
+  else if (where.since && /^\d{4}-\d{2}-\d{2}$/.test(String(where.since).slice(0, 10))) terms.push(`updated:>=${String(where.since).slice(0, 10)}`);
   const labels = (where.labels ?? []).map((l) => String(l).trim()).filter(Boolean);
   if (labels.length) terms.push(`label:${labels.map(quoteTerm).join(",")}`);
   const names = [...new Set(repos.filter((r) => repoVars(r)))];

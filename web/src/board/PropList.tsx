@@ -4,7 +4,7 @@ import { TypeIcon } from "../fields/icons";
 import { fieldUI } from "../fields/registry";
 import { useUpdateRow } from "../lib/hooks";
 import type { Field, Row } from "../lib/types";
-import { cx } from "../lib/util";
+import { cx, isEnter } from "../lib/util";
 import { CellEditor } from "./CellEditor";
 
 /** A name/value pair in a `.prop-list` grid. `menu` adds a right-click menu on the name. */
@@ -50,7 +50,7 @@ export function useTitleEdit(row: Row, primary: Field) {
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => setTitle(e.target.value),
     onFocus: () => { editingFrom.current = title; },
     onBlur: save,
-    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => e.key === "Enter" && (e.target as HTMLInputElement).blur(),
+    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => isEnter(e) && (e.target as HTMLInputElement).blur(),
     ...nativeContextMenu,
   };
 }

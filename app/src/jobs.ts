@@ -36,6 +36,9 @@ export interface JobOptions {
    *  eviction): a second run does not repeat an effect that the first run already had. Such a job gets
    *  MAX_RESTARTS more runs that do not count as attempts. Default: off. */
   restartable?: boolean;
+  /** Called by `housekeeping` for every job of this kind that the Worker stopped while it ran, whatever happens to the
+   *  job next (it runs again or fails). Clean up what the cut run left half done. Synchronous database work only. */
+  cutShort?: (ctx: Ctx, payload: Record<string, any>, job: JobRow) => void;
 }
 
 export const JOB_HANDLERS = new Map<string, JobHandler>();
@@ -130,8 +133,9 @@ const BUDGET_MS = 20_000;
  *  new invocation has a new CPU limit. 100 jobs that each wait for the network stay near BUDGET_MS. */
 export const MAX_JOBS_PER_ALARM = 100;
 /** The most jobs in sequence that one alarm runs when none of them waited for I/O. During such a sequence the clock
- *  does not move, BUDGET_MS never passes, and all the work counts against one CPU limit (30 s). A synchronous job and
- *  the settle after it can recompute up to 10,000 rows (about 1 s), so 20 keeps the worst case below the limit. */
+ *  does not move, BUDGET_MS never passes, and all the work counts against one CPU limit (`limits.cpu_ms` in
+ *  wrangler.jsonc, 300 s; 30 s is the default). A synchronous job and the settle after it can recompute up to 10,000
+ *  rows (about 1 s), so 20 keeps the worst case far below the limit, also on the default. */
 export const MAX_SYNC_JOBS = 20;
 const PASSES_KEY = "passes";
 /** When a pass with `due` last failed (ISO, by name): it waits `everySeconds` before it tries again. */
@@ -179,6 +183,11 @@ export function housekeeping(ctx: Ctx): void {
   for (const job of ctx.db.all<JobRow>("job", "SELECT * FROM job WHERE status = 'running'")) {
     const opts = JOB_OPTIONS.get(job.kind);
     const interruptions = Number(job.payload?.[INTERRUPTED_KEY]) || 0;
+    try {
+      opts?.cutShort?.(ctx, job.payload ?? {}, job);
+    } catch (e) {
+      console.warn(`job ${job.id} (${job.kind}): its cutShort hook failed:`, e);
+    }
     if (opts?.restartable && interruptions < MAX_RESTARTS) {
       ctx.db.update("job", { status: "pending", run_at: now, locked_at: null, attempts: Math.max(0, job.attempts - 1),
         payload: { ...(job.payload ?? {}), [INTERRUPTED_KEY]: interruptions + 1 }, last_error: "Worker stopped while running the job; starting it again" },

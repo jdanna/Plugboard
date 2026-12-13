@@ -11,6 +11,9 @@ import { ids } from "../../db/sql";
 import { typeClass, typesWith } from "../../fields";
 import type { Activity, Board, BoardPreset, Field, Row, StoredFile, User } from "../../models";
 import { ROW_COLUMNS } from "../../models";
+import { withTexts } from "../../services/activity";
+import { retention } from "../../services/instance";
+import { historyEdits } from "../../services/retention";
 import { RowGate, requireBoard, requireRow, rowGate } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import { BoardService } from "../../services/boards";
@@ -22,7 +25,7 @@ import { compareKeys, searchSql, sortRanks, sortTuple, valueSql } from "../../se
 import {
   type Filter, type LightRow, type Sql, compileFilters, filterClauses, filterField, filterPredicate, isComplete, lightFilters, sqlAnd,
 } from "../../services/filters";
-import { DataGraph, rowUrl } from "../../services/graph";
+import { DataGraph, isPlain, rowUrl } from "../../services/graph";
 import { MAX_BOARD_ROWS } from "../../services/limits";
 import { getMembership } from "../../services/memberships";
 import { type Placement, mergeItems, moveItems } from "../../services/moves";
@@ -61,6 +64,8 @@ function knownTz(v: string | null | undefined): boolean {
 /** IANA timezone (e.g. Europe/Paris) days are read in: a filter asking about a day matches times on that day there. */
 export const tzField = z.string().nullable().optional().refine(knownTz, { message: "Unknown timezone" });
 
+/** Most columns that `fields` of a row query names. */
+export const MAX_ANSWER_FIELDS = 200;
 export const RowQuery = z.object({
   filters: dicts.default([]),
   sort: dicts.default([]),
@@ -71,6 +76,9 @@ export const RowQuery = z.object({
   offset: z.number().int().min(0).default(0),
   format: z.string().default("values"),
   tz: tzField,
+  /** Only these columns in each row's `values`. The rows, their order and the other keys stay the same. A
+   *  widget that counts or sums a few columns of a big board asks this way: the answer is a fraction of the whole rows. */
+  fields: z.array(z.string().max(100)).max(MAX_ANSWER_FIELDS).optional(),
 });
 /** A row query; everything is optional (`RowQuery`'s defaults). */
 export interface RowQueryIn {
@@ -200,8 +208,13 @@ export function rowQuery(ctx: Ctx, board: Board, q: RowQueryIn, gate: RowsGate |
       let page: Row[] | null = null, pageIds: string[], total: number;
       if (!gated && !filtered && !sortCols.length) {
         const sql = `${from} ORDER BY ${boardOrder} LIMIT ? OFFSET ?`;
-        if (opts.idsOnly) pageIds = ctx.db.raw<{ id: string }>(`SELECT r.id ${sql}`, ...args, limit, offset).map((r) => r.id);
-        else pageIds = (page = ctx.db.all<Row>("row", `SELECT ${R_COLUMNS} ${sql}`, ...args, limit, offset)).map((r) => r.id);
+        // A later page sorts only the ids: a sort of whole rows would hold the `data` of `offset + limit` rows, and its
+        // cost would grow with the offset. The page then loads by id. The first page holds only `limit` rows in the
+        // sort, so it reads whole rows at once (a whole-board read stays one statement).
+        if (opts.idsOnly || offset > 0) {
+          pageIds = ctx.db.raw<{ id: string }>(`SELECT r.id ${sql}`, ...args, limit, offset).map((r) => r.id);
+          if (!opts.idsOnly) page = rowsById(ctx, pageIds);
+        } else pageIds = (page = ctx.db.all<Row>("row", `SELECT ${R_COLUMNS} ${sql}`, ...args, limit, offset)).map((r) => r.id);
         total = offset === 0 && pageIds.length < limit ? pageIds.length : Number(ctx.db.value(`SELECT count(*) ${from}`, ...args) ?? 0);
       } else {
         const cols = exprs.map((e, i) => `, ${e} AS v${i}`).join("");
@@ -224,11 +237,7 @@ export function rowQuery(ctx: Ctx, board: Board, q: RowQueryIn, gate: RowsGate |
         }
         total = light.length;
         pageIds = light.slice(offset, offset + limit).map((r) => r.id);
-        if (!opts.idsOnly) {
-          const byId = new Map(ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS} FROM "row" WHERE id IN (SELECT value FROM json_each(?))`, ids(pageIds))
-            .map((r) => [r.id, r]));
-          page = pageIds.map((id) => byId.get(id)!);
-        }
+        if (!opts.idsOnly) page = rowsById(ctx, pageIds);
       }
       if (opts.idsOnly) return [[], pageIds, g, total];
       g.load(page!);
@@ -275,13 +284,22 @@ export function rowQuery(ctx: Ctx, board: Board, q: RowQueryIn, gate: RowsGate |
   return [page, page.map((r) => r.id), g, rows.length];
 }
 
+/** The rows of `list`, in the order of `list`. */
+function rowsById(ctx: Ctx, list: string[]): Row[] {
+  if (!list.length) return [];
+  const byId = new Map(ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS} FROM "row" WHERE id IN (SELECT value FROM json_each(?))`, ids(list))
+    .map((r) => [r.id, r]));
+  return list.map((id) => byId.get(id)!);
+}
+
 /** For a formula tile (services/tiles.ts): the values of `fields` of every row that the filters, the search and the
  *  gate let through, each as the JSON text of `g.value(row, f)`, one array for each row, in board order. It reads only
  *  those columns and builds no row. Null when SQL cannot read a value that the query asks about (a volatile column, kept
  *  values that are not current, a gate of a subitems board): the caller then uses `rowQuery`, which gives the same rows.
- *  `g` is the graph the caller reads the values with: its time zone is the one of the filters. */
+ *  `g` is the graph the caller reads the values with: its time zone is the one of the filters. `withGroup`: each array
+ *  ends with the JSON text of the row's group id. */
 export function scanValues(ctx: Ctx, g: DataGraph, board: Board, q: { filters?: Filter[]; q?: string | null }, gate: RowsGate | null,
-  fields: Field[]): string[][] | null {
+  fields: Field[], withGroup = false): string[][] | null {
   const own = gate instanceof RowGate && !gate.isSubitems && gate.root.id === board.id ? gate : null;
   if (gate !== null && own === null) return null;
   g.loadSchema([board.id]);
@@ -317,6 +335,8 @@ export function scanValues(ctx: Ctx, g: DataGraph, board: Board, q: { filters?: 
     }
     const v = new Array<string>(n);
     for (let i = 0; i < n; i++) v[i] = r[`v${i}`];
+    // `withGroup`: the row's group id as one more value (a row tally of "$group").
+    if (withGroup) v.push(JSON.stringify(r.group_id ?? null));
     out.push(v);
   }
   return out;
@@ -376,6 +396,10 @@ function queryPayload(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: 
 
 function queryAnswer(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: Actor,
   cache?: { refuse: boolean }): { payload: Record<string, unknown>; key?: string } {
+  if (q.fields) {
+    const keep = new Set(q.fields);
+    return { payload: onlyFields(fieldsAnswer(ctx, board, q, act, keep), keep) };
+  }
   const gate = rowGate(ctx, board, act);
   if (gate === null && isWholeBoardQuery(q)) {
     if (cache) {
@@ -389,6 +413,26 @@ function queryAnswer(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: A
   }
   const [rows, g, total] = queryRows(ctx, board, q, gate);
   return { payload: rowsPayload(ctx, board, rows, q.format, g, [total, Math.min(q.limit, MAX_ROWS_PAGE), q.offset]) };
+}
+
+/** A row query with `fields`: never from the cached copy, which holds every column. A whole board for a member with
+ *  full access builds only the asked columns (and the primary one, for `title`) from stored and kept values. */
+function fieldsAnswer(ctx: Ctx, board: Board, q: z.infer<typeof RowQuery>, act: Actor, keep: Set<string>): Record<string, unknown> {
+  const gate = rowGate(ctx, board, act);
+  if (gate === null && isWholeBoardQuery(q)) {
+    const whole = wholeBoardRows(ctx, board, keep);
+    if (whole && whole.total <= MAX_ROWS_PAGE) return { rows: whole.rows, total: whole.total, limit: MAX_ROWS_PAGE, offset: 0 };
+  }
+  const [rows, g, total] = queryRows(ctx, board, q, gate);
+  return rowsPayload(ctx, board, rows, q.format, g, [total, Math.min(q.limit, MAX_ROWS_PAGE), q.offset]);
+}
+
+/** The payload with only the columns of `keep` in each row's `values`. */
+function onlyFields(payload: Record<string, unknown>, keep: Set<string>): Record<string, unknown> {
+  const rows = (payload.rows as Record<string, unknown>[]).map((r) => (r.values && typeof r.values === "object"
+    ? { ...r, values: Object.fromEntries(Object.entries(r.values as Record<string, unknown>).filter(([k]) => keep.has(k))) }
+    : r));
+  return { ...payload, rows };
 }
 
 const ListQuery = z.object({
@@ -456,6 +500,116 @@ router.post("/boards/:board_id/rows/order", async (c) => {
   noteItemsRead(ctx, found.length);
   return c.json({ ids: found, total });
 });
+
+/** Most columns that one `rows/tally` request names (as many as a row query's `fields`). */
+export const MAX_TALLY_FIELDS = MAX_ANSWER_FIELDS;
+/** The row's group, as a column of `rows/tally`. */
+export const GROUP_TALLY = "$group";
+/** Rows that the read without SQL loads at a time (`tallyRows`). */
+const TALLY_PAGE = 1000;
+const RowTallyIn = z.object({
+  filters: dicts.default([]),
+  q: z.string().nullable().optional(),
+  tz: tzField,
+  fields: z.array(z.string().max(100)).min(1).max(MAX_TALLY_FIELDS),
+});
+
+/** Each distinct set of values of `fields` among the rows that the filters, the search and the gate let through, with
+ *  the number of rows that hold it: `[n, value of fields[0], value of fields[1], …]`, each value as `rows/query` gives
+ *  it in `values`. `$group` (GROUP_TALLY) is the row's group id; an id that is not a column of the board is null. It
+ *  reads only those columns in SQL when SQL can read them (`scanValues`), else the rows in pages. A summary or a chart
+ *  widget counts and adds up these instead of every row of the board. */
+export function tallyRows(ctx: Ctx, board: Board, q: z.infer<typeof RowTallyIn>, gate: RowsGate | null): { total: number; tallies: unknown[][] } {
+  const g = new DataGraph(ctx);
+  if (q.tz) g.tz = q.tz;
+  g.loadSchema([board.id]);
+  const own = new Map(g.boardFields(board.id).filter((f) => g.ftype(f).hasValue).map((f) => [f.id, f]));
+  const fields = [...new Set(q.fields.map((id) => own.get(id)).filter((f): f is Field => f !== undefined))];
+  const withGroup = q.fields.includes(GROUP_TALLY);
+  // Where each asked column is in a row's values: a column index, the group (after the columns), or none.
+  const at = q.fields.map((id) => (id === GROUP_TALLY ? fields.length : own.has(id) ? fields.indexOf(own.get(id)!) : -1));
+  const counts = new Map<string, number>();
+  let total = 0;
+  const add = (texts: (string | null)[]) => {
+    total++;
+    const key = `[${at.map((i) => (i < 0 ? "null" : texts[i] ?? "null")).join(",")}]`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  };
+  const texts = scanValues(ctx, g, board, q, gate, fields, withGroup);
+  if (texts) {
+    for (const t of texts) add(t);
+  } else {
+    const [, rowIds] = rowQuery(ctx, board, q, gate, { idsOnly: true });
+    for (let i = 0; i < rowIds.length; i += TALLY_PAGE) {
+      // A graph for each page: a graph keeps every row it loads.
+      const pg = new DataGraph(ctx);
+      pg.tz = g.tz;
+      pg.loadSchema([board.id]);
+      const page = rowIds.slice(i, i + TALLY_PAGE);
+      pg.fetchRows(page);
+      const rows = page.map((id) => pg.rows.get(id)).filter((r): r is Row => r !== undefined);
+      pg.load(rows, fields.map((f) => f.id));
+      const plain = fields.map((f) => isPlain(pg.ftype(f)));
+      for (const r of rows) {
+        const t = fields.map((f, k) => JSON.stringify((plain[k] ? r.data?.[f.id] : pg.value(r, f)) ?? null));
+        if (withGroup) t.push(JSON.stringify(r.group_id ?? null));
+        add(t);
+      }
+    }
+  }
+  return { total, tallies: [...counts].map(([key, n]) => [n, ...(JSON.parse(key) as unknown[])]) };
+}
+
+router.post("/boards/:board_id/rows/tally", async (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const boardId = uuidParam(c, "board_id");
+  const b = await body(c, RowTallyIn);
+  const board = requireBoard(ctx, boardId, act);
+  const answer = tallyRows(ctx, board, b, rowGate(ctx, board, act));
+  // Every row counted, as `formulas/evaluate` counts the rows it scans: the work is the rows, not the answer.
+  noteItemsRead(ctx, answer.total);
+  return c.json(answer);
+});
+
+/** Most rows one `rows/batch` request reads. */
+export const MAX_BATCH_ROWS = 100;
+const RowBatchIn = z.object({ ids: z.array(uuidStr).min(1).max(MAX_BATCH_ROWS), format: z.string().default("values") });
+
+/** Several rows of the board, each as `GET /rows/{row_id}` gives it (rows in the trash too, with `deleted`). The live
+ *  feed of the web app reads the rows of one batch of changes with one request. Ids of rows that the reader cannot see,
+ *  that do not exist or that are on another board are left out. The rows come in the order of `ids`. */
+router.post("/boards/:board_id/rows/batch", async (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const boardId = uuidParam(c, "board_id");
+  const b = await body(c, RowBatchIn);
+  const board = requireBoard(ctx, boardId, act);
+  let rows = ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS} FROM "row" WHERE board_id = ? AND id IN (SELECT value FROM json_each(?))`, board.id, ids(b.ids));
+  const gate = rowGate(ctx, board, act);
+  if (gate) {
+    const ok = gate.allows(ctx, rows, { includeDeleted: true });
+    rows = rows.filter((r) => ok.has(r.id));
+  }
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const ordered = [...new Set(b.ids)].map((id) => byId.get(id)).filter((r): r is Row => r !== undefined);
+  noteItemsRead(ctx, ordered.length);
+  return c.json({ rows: rowsOut(ctx, board, ordered, b.format) });
+});
+
+/** `rowOut` for several rows of one board, with one graph. */
+function rowsOut(ctx: Ctx, board: Board, rows: Row[], fmt: string): Record<string, unknown>[] {
+  if (!rows.length) return [];
+  const g = new DataGraph(ctx);
+  g.load(rows);
+  const rowIds = rows.map((r) => r.id);
+  const counts = subitemCounts(ctx, board, rowIds), comments = commentCounts(ctx, rowIds);
+  return rows.map((row) => ({
+    ...g.rowDict(row, { named: fmt === "named" || fmt === "full", values: fmt !== "named" }),
+    subitem_count: counts[row.id] ?? 0, comment_count: comments[row.id] ?? 0,
+    url: rowUrl(ctx, row), deleted: row.deleted_at !== null,
+  }));
+}
 
 function rowOut(ctx: Ctx, row: Row, fmt = "full"): Record<string, unknown> {
   const g = new DataGraph(ctx);
@@ -708,12 +862,22 @@ router.post("/rows/:row_id/subitems", async (c) => {
 });
 
 // ── history & comments ──
+/** How many edits the item's history keeps: the owners' setting, or fewer while the database is near full
+ *  (`historyEdits`). The History tab says it, so nobody expects more. */
+router.get("/rows/:row_id/history-limit", (c) => {
+  const ctx = c.get("ctx");
+  requireRow(ctx, uuidParam(c, "row_id"), actorOf(c), { includeDeleted: true });
+  const edits = historyEdits(ctx);
+  const setting = retention(ctx).row_activity?.count ?? null;
+  return c.json({ edits, reduced: edits !== setting });
+});
+
 router.get("/rows/:row_id/activity", (c) => {
   const ctx = c.get("ctx");
   const { limit } = query(c, z.object({ limit: z.coerce.number().int().default(200) }));
   const [row] = requireRow(ctx, uuidParam(c, "row_id"), actorOf(c), { includeDeleted: true });
   const items = ctx.db.all<Activity>("row_activity",
-    "SELECT * FROM row_activity WHERE row_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", row.id, Math.max(0, Math.min(limit, 1000)));
+    "SELECT * FROM row_activity WHERE row_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", row.id, Math.max(0, Math.min(limit, 1000))).map(withTexts);
   const actorIds = new Set(items.map((a) => a.actor_id).filter((x): x is string => Boolean(x)));
   const users = new Map((actorIds.size ? ctx.db.raw<Pick<User, "id" | "name" | "image">>(
     'SELECT id, name, image FROM "user" WHERE id IN (SELECT value FROM json_each(?))', ids(actorIds)) : []).map((u) => [u.id, u]));

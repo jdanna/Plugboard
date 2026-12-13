@@ -138,11 +138,16 @@ export interface WholeBoard {
 }
 
 /** Every live row of `board` from stored and kept values, or null when the board needs `rowsPayload` (see the module
- *  comment). */
-export function wholeBoardRows(ctx: Ctx, board: Board): WholeBoard | null {
+ *  comment). With `only`: each row's `values` holds only those columns and the primary column (a row query with
+ *  `fields`). */
+export function wholeBoardRows(ctx: Ctx, board: Board, only?: Set<string>): WholeBoard | null {
   const g = new DataGraph(ctx);
-  const cols = wholeBoardPlan(g, board);
+  let cols = wholeBoardPlan(g, board);
   if (!cols) return null;
+  if (only) {
+    const prim = g.primaryField(board.id)?.id;
+    cols = cols.filter((c) => only.has(c.field.id) || c.field.id === prim);
+  }
   const rows = rowsOf(ctx, g, board, cols, selectRows(ctx, board));
   return { rows, total: rows.length };
 }

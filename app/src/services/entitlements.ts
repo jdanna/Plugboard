@@ -38,10 +38,16 @@ export interface Entitlements {
   /** Webhook deliveries a UTC month: one for each event that one subscription sends (retries are free). Absent or 0: no
    *  limit. The automation step "Send a webhook" is an automation run, not a delivery. */
   webhook_deliveries_per_month?: number;
-  /** Requests a minute, all API keys together. */
+  /** Requests a minute in each workspace, all API keys together (src/saas/apiLimits.ts). 0: no limit. */
   api_requests_per_minute: number;
-  /** Items that API answers return a minute, all keys together. Absent or 0: no limit. */
+  /** Items that API answers return a minute in each workspace, all keys together. Absent or 0: no limit. */
   api_items_per_minute?: number;
+  /** Items that API requests make, change, trash, restore or move a minute in each workspace. Absent or 0: no limit. */
+  api_writes_per_minute?: number;
+  /** The same three for the whole customer. Absent: the workspace's number. 0: no limit. */
+  api_requests_per_minute_total?: number;
+  api_items_per_minute_total?: number;
+  api_writes_per_minute_total?: number;
   /** Requests that API keys make in a UTC month, all keys together. Absent or 0: no limit. */
   api_requests_per_month?: number;
   /** The most workspaces. Absent or 0: no limit. */
@@ -51,6 +57,10 @@ export interface Entitlements {
   retention_days?: number;
   /** Days a nightly snapshot is kept. Absent or 0: 30. */
   snapshot_days?: number;
+  /** The most automations on one board. Absent: AUTOMATIONS_PER_BOARD. 0: no limit. */
+  automations_per_board?: number;
+  /** The most enabled scheduled automations on one board. Absent: SCHEDULES_PER_BOARD. 0: no limit. */
+  schedules_per_board?: number;
   features: Record<string, boolean>;
   flags: Record<string, unknown>;
   /** The platform's OAuth apps this customer may use, by provider key. Absent or empty: none. */
@@ -104,8 +114,23 @@ export function workspaceCount(db: Db): number {
   return Number(db.value("SELECT count(*) FROM workspace") ?? 0);
 }
 
+/** The `_meta` counter of this object's file bytes. Triggers of migration 15 keep it equal to the sum of
+ *  `stored_file.size`. */
+export const STORAGE_COUNTER = "usage:storage";
+
+/** The bytes of this object's files: one `_meta` row. When the row is missing, count the files and keep the sum. */
 export function storageBytes(db: Db): number {
-  return Number(db.value("SELECT coalesce(sum(size), 0) FROM stored_file") ?? 0);
+  const n = db.meta<number>(STORAGE_COUNTER);
+  if (typeof n === "number") return n;
+  return recountStorage(db);
+}
+
+/** Sum every file row and write the counter again. The daily usage report calls it, so a counter that went wrong
+ *  (a load that a trigger did not see) is right again the next day. */
+export function recountStorage(db: Db): number {
+  const sum = Number(db.value("SELECT coalesce(sum(size), 0) FROM stored_file") ?? 0);
+  if (db.meta<number>(STORAGE_COUNTER) !== sum) db.setMeta(STORAGE_COUNTER, sum);
+  return sum;
 }
 
 /** The bytes of all the customer's files: this object's, and what its other objects hold (src/edition.ts
@@ -138,6 +163,20 @@ export function checkStorage(ctx: Pick<Ctx, "db">, addBytes: number): void {
     const gb = (e.storage_bytes / 1024 ** 3).toFixed(e.storage_bytes >= 10 * 1024 ** 3 ? 0 : 1);
     throw new LimitReached(edition.limitText.storage(gb), "storage");
   }
+}
+
+/** The most bytes of one object's database: Cloudflare's limit of a SQLite Durable Object (services/dbSize.ts). */
+export const DB_LIMIT_BYTES = 10_000_000_000;
+/** Above this part of DB_LIMIT_BYTES, new items and imports are refused (`checkDbRoom`). Edits and deletes still work. */
+export const DB_FULL_FRACTION = 0.95;
+export const DB_FULL = "The database of this organization is 95 % full. New items and imports are refused until it has room. "
+  + "To make room, delete items, empty the trash, or keep trashed items and item history for a shorter time under Settings → Organization → Retention.";
+
+/** Refuse a write that adds items or imports data when the database is almost full. Every edition has this limit: it
+ *  is the limit of the database, not of a plan. At the limit itself every write fails, deletes too. */
+export function checkDbRoom(ctx: Pick<Ctx, "db">): void {
+  const size = Number(ctx.db.sql.databaseSize);
+  if (Number.isFinite(size) && size >= DB_LIMIT_BYTES * DB_FULL_FRACTION) throw new LimitReached(DB_FULL, "database");
 }
 
 /** Refuse one more workspace when the plan's number is reached. Only a person's "New workspace" asks: the first
@@ -263,12 +302,12 @@ const WAITING = new WeakMap<Db, { day: string; n: number; wroteAt: number; timer
 /** Count one request of an API key. The first request after a quiet time is written at once, so a client that sends a
  *  request now and then is always counted. The next ones wait in memory; `keepAlive` (the object's `waitUntil`) keeps
  *  the object alive for one timer that writes them when the burst's time is up, so a burst is counted whole. */
-export function countApiRequest(db: Db, now = Date.now(), keepAlive?: (p: Promise<unknown>) => void): void {
+export function countApiRequest(db: Db, now = Date.now(), keepAlive?: (p: Promise<unknown>) => void, units = 1): void {
   const day = new Date(now).toISOString().slice(0, 10);
   let w = WAITING.get(db);
   if (w && w.day !== day) flushApiRequests(db);
   if (!w || w.day !== day) WAITING.set(db, (w = { day, n: 0, wroteAt: w?.wroteAt ?? 0 }));
-  w.n += 1;
+  w.n += Math.max(1, units);
   if (now - w.wroteAt >= API_COUNT_FLUSH_MS || w.n >= API_COUNT_FLUSH_REQUESTS) {
     flushApiRequests(db, now);
     return;
@@ -290,13 +329,23 @@ export function countApiRequest(db: Db, now = Date.now(), keepAlive?: (p: Promis
   }));
 }
 
+/** The first day (`YYYY-MM-01`) of the month before the month of `day` (`YYYY-MM-DD`). */
+function previousMonthStart(day: string): string {
+  const y = Number(day.slice(0, 4)), m = Number(day.slice(5, 7));
+  return new Date(Date.UTC(y, m - 2, 1)).toISOString().slice(0, 10);
+}
+
 /** Write the requests that wait in memory to their day's counter. */
 export function flushApiRequests(db: Db, now = Date.now()): void {
   const w = WAITING.get(db);
   if (!w) return;
   if (w.n > 0) {
     const key = API_USAGE + w.day;
-    db.setMeta(key, (db.meta<number>(key) ?? 0) + w.n);
+    const had = db.meta<number>(key);
+    // The first counter of a day drops the counters before the previous month. Only this month and the previous one
+    // are read (the limit and the daily usage report), so the older keys are dead rows.
+    if (had == null) db.run("DELETE FROM _meta WHERE key >= ? AND key < ?", API_USAGE, API_USAGE + previousMonthStart(w.day));
+    db.setMeta(key, (had ?? 0) + w.n);
   }
   w.n = 0;
   w.wroteAt = now;
@@ -325,6 +374,36 @@ export function checkApiRequests(ctx: Pick<Ctx, "db">): void {
     const u = apiRequestUsage(ctx.db);
     const resets = new Date(u.resets_at).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
     throw new LimitReached(edition.limitText.apiRequests(limit, resets), "api_requests");
+  }
+}
+
+// ── automations on one board ──
+/** The defaults of `automations_per_board` and `schedules_per_board`: for a record without the key, and for a server
+ *  without a record (self-hosted, `MODE=dev`). */
+export const AUTOMATIONS_PER_BOARD = 100;
+export const SCHEDULES_PER_BOARD = 10;
+
+/** The board limits of automations. null: no limit. */
+export function boardAutomationLimits(db: Db): { automations: number | null; schedules: number | null } {
+  const e = entitlements(db);
+  const pick = (v: number | undefined, fallback: number) => (v === undefined || v === null ? fallback : v > 0 ? v : null);
+  return { automations: pick(e?.automations_per_board, AUTOMATIONS_PER_BOARD), schedules: pick(e?.schedules_per_board, SCHEDULES_PER_BOARD) };
+}
+
+/** Refuse a save that adds an automation to a board that holds the most (`adds`), or that turns on one more scheduled
+ *  automation on a board that holds the most enabled ones (`addsSchedule`; `except`: the automation that the save
+ *  changes). A board that is over a limit already keeps its automations: only a save that adds is refused. */
+export function checkBoardAutomations(ctx: Pick<Ctx, "db">, boardId: string, opts: { adds?: boolean; addsSchedule?: boolean; except?: string }): void {
+  const limits = boardAutomationLimits(ctx.db);
+  if (opts.adds && limits.automations !== null) {
+    const n = Number(ctx.db.value("SELECT count(*) FROM automation WHERE board_id = ?", boardId) ?? 0);
+    if (n >= limits.automations) throw new LimitReached(edition.limitText.automations(limits.automations), "automations_per_board");
+  }
+  if (opts.addsSchedule && limits.schedules !== null) {
+    const n = Number(ctx.db.value(
+      `SELECT count(*) FROM automation WHERE board_id = ? AND enabled = 1 AND json_extract("trigger", '$.type') = 'schedule' AND id != ?`,
+      boardId, opts.except ?? "") ?? 0);
+    if (n >= limits.schedules) throw new LimitReached(edition.limitText.schedules(limits.schedules), "schedules_per_board");
   }
 }
 

@@ -58,6 +58,16 @@ function secrets(ctx: Ctx, purpose: string): [string, string][] {
 
 export async function seal(ctx: Ctx, data: Record<string, any>): Promise<string> {
   const [secret, info] = secrets(ctx, "integrations")[0];
+  return sealUnder(secret, info, data);
+}
+
+/** Seal with a given instance secret (`_meta.secret`), as `seal` does when that secret is the stored one. A whole-server
+ *  restore seals the destinations with the secret of the snapshot before the snapshot's database is in. */
+export function sealWith(secret: string, data: Record<string, any>): Promise<string> {
+  return sealUnder(secret, "integrations", data);
+}
+
+async function sealUnder(secret: string, info: string, data: Record<string, any>): Promise<string> {
   const key = await derive(secret, info, "aes");
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(JSON.stringify(data))));

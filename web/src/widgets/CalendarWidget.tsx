@@ -18,7 +18,7 @@ const NO_MEMBERS: User[] = [];
 
 export function CalendarWidgetView({ widget }: { widget: CalendarWidget }) {
   const search = useWidgetSearch("Search items");
-  const { data, loading, missing } = useSources(widget.sources, search.q);
+  const { data, loading, missing, error: loadError, retry } = useSources(widget.sources, search.q);
   const settings = useWidgetSettings(widget, CalendarSetup);
   const controls = useSourceControls(widget, data);
   const { openRow } = useRowParam();
@@ -34,7 +34,7 @@ export function CalendarWidgetView({ widget }: { widget: CalendarWidget }) {
     <WidgetFrame search={search} title={boardsTitle(data.map((d) => d.board), "Calendar")} className="calendar-widget" menu={[...controls.entries, settings.entry, { kind: "separator" }]}>
       {loading ? <Skeleton rows={6} /> : (
         <Calendar items={items} period={period} openRow={openRow} onPeriod={(p) => (editable ? onChange({ period: p }, true) : setOwn(p))}>
-          <MissingHint count={missing} />
+          <MissingHint count={missing} error={loadError} retry={retry} />
         </Calendar>
       )}
       {settings.dialog}

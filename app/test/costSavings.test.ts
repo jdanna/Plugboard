@@ -146,6 +146,19 @@ describe("the count of API requests", () => {
     expect(d.meta(`${API_USAGE}2026-12-10`)).toBe(2);
     expect(apiRequestsUsed(d) >= 0).toBe(true);
   });
+
+  it("the first counter of a day drops the counters before the previous month", () => {
+    const d = memoryDb();
+    for (const day of ["2025-12-31", "2026-09-30", "2026-10-31", "2026-11-01", "2026-11-30", "2026-12-01"]) d.setMeta(`${API_USAGE}${day}`, 5);
+    d.setMeta("usage:runs:2026-01", 3);
+    countApiRequest(d, Date.parse("2026-12-10T10:00:00.000Z"));
+    const keys = d.raw<{ key: string }>("SELECT key FROM _meta WHERE key LIKE 'usage:%' ORDER BY key").map((r) => r.key);
+    expect(keys).toEqual([`${API_USAGE}2026-11-01`, `${API_USAGE}2026-11-30`, `${API_USAGE}2026-12-01`, `${API_USAGE}2026-12-10`, "usage:runs:2026-01", "usage:storage"]);
+    // January: the previous month is December of the year before.
+    countApiRequest(d, Date.parse("2027-01-02T10:00:00.000Z"));
+    const left = d.raw<{ key: string }>("SELECT key FROM _meta WHERE key LIKE 'usage:api:%' ORDER BY key").map((r) => r.key);
+    expect(left).toEqual([`${API_USAGE}2026-12-01`, `${API_USAGE}2026-12-10`, `${API_USAGE}2027-01-02`]);
+  });
 });
 
 describe("the email about an updated item", () => {

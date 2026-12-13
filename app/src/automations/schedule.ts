@@ -11,7 +11,7 @@ import type { Automation, Board, Row } from "../models";
 import { ROW_COLUMNS } from "../models";
 import { Invalid } from "../services/errors";
 import { AUTOMATION_SCHEDULED, enqueue } from "../services/events";
-import { compileFilters } from "../services/filters";
+import { type LightRow, compileFilters, lightFilters } from "../services/filters";
 import { DataGraph } from "../services/graph";
 
 export const TRIGGER = "schedule";
@@ -253,20 +253,32 @@ export function pruneCursors(ctx: Ctx): void {
 }
 
 /** The items a firing runs on, in board order: the board's live rows matching the conditions (days read in the
- *  schedule's timezone), at most a board's worth. null when the automation can't fire any more. */
+ *  schedule's timezone), at most a board's worth. null when the automation can't fire any more.
+ *
+ *  When SQL can read every value the conditions ask about (stored columns and kept values: services/computed.ts), a light
+ *  scan reads each row's id, group and those values' JSON texts, and each distinct value is asked once
+ *  (`lightFilters`, as the row queries do). No row is loaded into a graph. Otherwise the rows load and filter in JS. */
 export function matchingRows(ctx: Ctx, automationId: string): string[] | null {
   const a = ctx.db.get<Automation>("automation", automationId);
   if (!a || !a.enabled || (a.trigger ?? {}).type !== TRIGGER) return null;
   const board = ctx.db.get<Board>("board", a.board_id);
   if (!board || board.deleted_at !== null) return null;
-  // The original runs its row query (`query_rows`) with the conditions as filters; a board's rows filter in memory here.
-  const rows = ctx.db.all<Row>("row",
-    `SELECT ${ROW_COLUMNS.split(", ").map((c) => `r.${c}`).join(", ")} FROM "row" r LEFT JOIN board_group g ON g.id = r.group_id
-     WHERE r.board_id = ? AND r.deleted_at IS NULL ORDER BY g.position, r.position, r.number`, board.id);
+  const order = `FROM "row" r LEFT JOIN board_group g ON g.id = r.group_id WHERE r.board_id = ? AND r.deleted_at IS NULL ORDER BY g.position, r.position, r.number`;
   const g = new DataGraph(ctx);
   g.tz = automationZone(a);
-  g.load(rows);
   try {
+    g.loadSchema([board.id]);
+    const exprs: string[] = [];
+    const light = lightFilters(g, board, a.conditions ?? [], exprs);
+    if (light !== null) {
+      const cols = exprs.map((e, i) => `, ${e} AS v${i}`).join("");
+      const rows: LightRow[] = ctx.db.raw<Record<string, string>>(`SELECT r.id, r.group_id${cols} ${order}`, board.id)
+        .map((r) => ({ id: r.id, group_id: r.group_id ?? null, v: exprs.map((_, i) => r[`v${i}`]) }));
+      return (light ? rows.filter(light) : rows).map((r) => r.id);
+    }
+    // The original runs its row query (`query_rows`) with the conditions as filters; a board's rows filter in memory here.
+    const rows = ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS.split(", ").map((c) => `r.${c}`).join(", ")} ${order}`, board.id);
+    g.load(rows);
     const keep = compileFilters(g, board, a.conditions ?? []);
     return (keep ? rows.filter(keep) : rows).map((r) => r.id);
   } catch (e) {

@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Field, Modal, Segmented, Select, Spinner } from "../components/ui/primitives";
+import { useToast } from "../components/ui/toast";
 import { ApiError, api, errorMessage } from "../lib/api";
 import type { BackupRun } from "../lib/types";
 import { formatDate } from "../lib/util";
@@ -12,13 +13,47 @@ import { FileRetentionWarning } from "./FileRetentionWarning";
 import { closeRestoreBoard, useRestoreRequest } from "./restoreRequest";
 import { type RestoreResult, firstSnapshot, restoreSummary, restoresKey, snapshotKind, useRestores, useSnapshotBoards, useSnapshots } from "./snapshots";
 
+/** A restore whose dialog was closed while it ran: its end shows as a toast. */
+interface Watched { workspaceId: string; runId: number; name: string }
+
 export function RestoreBoardDialog() {
   const request = useRestoreRequest();
-  // A new request starts the dialog afresh.
-  return request ? <Dialog key={`${request.boardId}:${request.snapshotId ?? ""}`} {...request} /> : null;
+  const [watched, setWatched] = useState<Watched[]>([]);
+  return (
+    <>
+      {/* A new request starts the dialog afresh. */}
+      {request && <Dialog key={`${request.boardId}:${request.snapshotId ?? ""}`} {...request}
+        onLeave={(w) => setWatched((xs) => [...xs.filter((x) => x.runId !== w.runId), w])} />}
+      {watched.map((w) => <Watch key={w.runId} {...w} onEnd={() => setWatched((xs) => xs.filter((x) => x.runId !== w.runId))} />)}
+    </>
+  );
 }
 
-function Dialog({ workspaceId, boardId, name, snapshotId: fixed }: { workspaceId: string; boardId: string; name: string; snapshotId?: string }) {
+/** Polls a restore that runs after its dialog closed, and names its end in a toast. */
+function Watch({ workspaceId, runId, name, onEnd }: Watched & { onEnd: () => void }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const runs = useRestores(workspaceId, true);
+  const run = runs.data?.find((r) => r.id === runId);
+  const status = run?.status;
+  useEffect(() => {
+    if (!run || (status !== "done" && status !== "failed")) return;
+    if (status === "done") {
+      const done = run.result as unknown as RestoreResult;
+      toast.info(done.copy ? `“${done.name}” is ready` : `“${done.name}” is restored`, restoreSummary(done));
+      qc.invalidateQueries({ queryKey: ["boards", workspaceId] });
+      qc.invalidateQueries({ queryKey: ["board", done.board_id] });
+      qc.invalidateQueries({ queryKey: ["rows", done.board_id] });
+    } else toast.error(`The restore of “${name}” failed, and the board is as it was`, run.error ?? undefined);
+    onEnd();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+  return null;
+}
+
+function Dialog({ workspaceId, boardId, name, snapshotId: fixed, onLeave }: {
+  workspaceId: string; boardId: string; name: string; snapshotId?: string; onLeave: (w: Watched) => void;
+}) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const list = useSnapshots(workspaceId);
@@ -71,12 +106,16 @@ function Dialog({ workspaceId, boardId, name, snapshotId: fixed }: { workspaceId
   const title = `Restore “${name}”`;
   if (runId !== null) {
     const failed = run?.status === "failed";
+    // While the run goes on, Close leaves it running: a toast names its end. A poll that keeps failing then no longer
+    // holds the dialog open.
+    const leave = () => { onLeave({ workspaceId, runId, name }); closeRestoreBoard(); };
     return (
-      <Modal open onOpenChange={(o) => !o && (done || failed) && closeRestoreBoard()} title={title}
+      <Modal open onOpenChange={(o) => { if (!o) { if (done || failed) closeRestoreBoard(); else leave(); } }} title={title}
         footer={done ? <>
           <button className="btn ghost" onClick={closeRestoreBoard}>Close</button>
           <button className="btn primary" onClick={() => { closeRestoreBoard(); navigate(`/boards/${done.board_id}`); }}>{done.copy ? "Open the copy" : "Open the board"}</button>
-        </> : failed ? <button className="btn" onClick={closeRestoreBoard}>Close</button> : undefined}>
+        </> : failed ? <button className="btn" onClick={closeRestoreBoard}>Close</button>
+          : <button className="btn" onClick={leave}>Close; the restore goes on</button>}>
         {done ? (
           <div className="stack">
             <p><strong>{done.copy ? `“${done.name}” is ready.` : `“${done.name}” is back to how it was on ${when}.`}</strong></p>
@@ -137,7 +176,9 @@ function Dialog({ workspaceId, boardId, name, snapshotId: fixed }: { workspaceId
                     now is kept as a backup first, so you can come back to it.</p>
                 ) : (
                   <p className="muted">“{board.name}” {board.state === "trashed" ? "is in the trash" : "was deleted"}: it comes back as it was on {when},
-                    at the same address.</p>
+                    at the same address.{board.state === "gone"
+                      ? " Its items' history, its forms and incoming hooks, and its public links come back too, when the backup holds them. Its outgoing webhooks do not."
+                      : ""}</p>
                 )}
                 <FileRetentionWarning days={list.data?.file_retention_days} filesIncluded={content.data?.include_files} />
                 {mode === "replace" && <PasswordField value={password} onChange={setPassword} error={passwordError} />}

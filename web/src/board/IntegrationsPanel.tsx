@@ -11,7 +11,7 @@ import { acceptsUploads, hasValue, isEditableType } from "../fields/types";
 import { api, errorMessage } from "../lib/api";
 import { useApiAction } from "../lib/hooks";
 import type { Board, User } from "../lib/types";
-import { copy, timeAgo } from "../lib/util";
+import { API_REFERENCE, copy, timeAgo } from "../lib/util";
 import { Webhooks } from "../settings/Webhooks";
 import { useBoardCtx } from "./context";
 
@@ -59,7 +59,7 @@ curl -X PATCH -H "Authorization: Bearer $PLUGBOARD_KEY" -H "Content-Type: applic
             </div>
           ))}
         </div>
-        <p className="hint" style={{ marginTop: 12 }}>Board id <span className="mono">{board.id}</span> · <a href="/api/docs" target="_blank" rel="noreferrer">Interactive API docs</a></p>
+        <p className="hint" style={{ marginTop: 12 }}>Board id <span className="mono">{board.id}</span> · <a href={API_REFERENCE} target="_blank" rel="noreferrer">API reference (OpenAPI)</a></p>
       </div>
       {(ctx.members.length > 0) && <AdminOnly><Webhooks workspaceId={board.workspace_id} boardId={board.id} /></AdminOnly>}
     </div>
@@ -94,7 +94,7 @@ function InboundHooks({ board }: { board: Board }) {
     <div className="card">
       <div className="row" style={{ marginBottom: 6 }}>
         <h3 style={{ flex: 1 }}>Incoming webhooks</h3>
-        <button className="btn sm primary" onClick={() => setOpen(true)}><PlusIcon /> New hook URL</button>
+        <button className="btn sm primary" onClick={() => { setError(null); setOpen(true); }}><PlusIcon /> New hook URL</button>
       </div>
       <p className="muted" style={{ marginBottom: 12 }}>
         Anything that can POST JSON (n8n HTTP Request, forms, scripts) can create rows here — no API key needed; the URL is the secret.
@@ -125,7 +125,7 @@ function InboundHooks({ board }: { board: Board }) {
         <>
           {error && <span className="error-text" style={{ marginRight: "auto" }}>{error}</span>}
           <button className="btn ghost" onClick={() => setOpen(false)}>Cancel</button>
-          <button className="btn primary" onClick={() => create.mutate()}>Create</button>
+          <button className="btn primary" disabled={create.isPending} onClick={() => create.mutate()}>Create</button>
         </>
       }>
         <div className="stack">

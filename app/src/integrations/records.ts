@@ -41,6 +41,16 @@ export const RENAMED = 2;
  *  asks for paid ones): each later change of the record asks those automations again, until none refuses. */
 export const HELD = 4;
 
+/** A cached record that equals what `store` gets is written again only when its `fetched_at` is older than this. */
+const SAME_RECORD_MS = 86_400_000;
+
+/** Whether the cached row holds what `store` would write (with the marks `pending`). */
+function same(old: ExternalRecord, i: RecordData, pending: number): boolean {
+  const version = i.version === null || i.version === undefined ? null : String(i.version);
+  return old.display === (i.display || "").slice(0, 1000) && (old.status ?? null) === (i.status ?? null) && (old.version ?? null) === version
+    && Boolean(old.deleted) === Boolean(i.deleted) && old.pending === pending && JSON.stringify(old.fields ?? {}) === JSON.stringify(i.fields ?? {});
+}
+
 /** Insert or update these records; returns [the snapshot before, the stored row, whether the feed had not reported it
  *  before] for each, in order. `fed`: the change feed gave them (or an import, which makes their items itself), so they
  *  are no longer new to the feed. Without it, a record that the cache lacked is marked `NEW_TO_FEED`. */
@@ -51,7 +61,13 @@ export function store(ctx: Ctx, connectionId: string, entity: string, items: Rec
   const now = nowIso();
   // A copy from outside the feed keeps the marks. The feed clears `NEW_TO_FEED`; the sync clears `RENAMED` itself.
   const mark = opts.fed ? `external_record.pending & ${RENAMED | HELD}` : "external_record.pending";
+  // A record the cache holds as it is, read in the past day, is not written again (each write costs billed row writes).
+  const recent = new Date(Date.now() - SAME_RECORD_MS).toISOString();
+  const written = new Set<string>();
   for (const i of byId.values()) {
+    const old = before.get(i.id);
+    if (old && same(old, i, opts.fed ? old.pending & (RENAMED | HELD) : old.pending) && old.fetched_at > recent) continue;
+    written.add(i.id);
     ctx.db.run(
       `INSERT INTO external_record (connection_id, entity, external_id, display, status, fields, version, deleted, fetched_at, pending)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -60,10 +76,10 @@ export function store(ctx: Ctx, connectionId: string, entity: string, items: Rec
       connectionId, entity, i.id, (i.display || "").slice(0, 1000), i.status ?? null, JSON.stringify(i.fields ?? {}),
       i.version === null || i.version === undefined ? null : String(i.version), i.deleted ? 1 : 0, now, opts.fed ? 0 : NEW_TO_FEED);
   }
-  const stored = getMany(ctx, connectionId, entity, byId.keys());
+  const stored = getMany(ctx, connectionId, entity, written);
   const out: [Required<Snapshot> | null, ExternalRecord, boolean][] = [];
   for (const k of byId.keys()) {
-    const rec = stored.get(k);
+    const rec = written.has(k) ? stored.get(k) : before.get(k);
     const old = before.get(k);
     if (rec) out.push([snapshot(old), rec, Boolean(old && old.pending & NEW_TO_FEED)]);
   }

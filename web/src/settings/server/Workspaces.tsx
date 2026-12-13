@@ -13,6 +13,7 @@ import { ADD_ROLE_OPTIONS, addRole } from "../../lib/types";
 import { formatDate } from "../../lib/util";
 import { useToast } from "../../components/ui/toast";
 import { MemberRow } from "../Members";
+import { DeleteWorkspaceDialog } from "./DeleteWorkspace";
 import { SettingsCard, SettingsSection } from "../Section";
 import { ACCESS_KEYS, useInstanceUsers, useInstanceWorkspaces, type InstanceUser, type InstanceWorkspace } from "./shared";
 
@@ -71,12 +72,10 @@ function WorkspaceMembers({ workspace, users }: { workspace: InstanceWorkspace; 
   const myRole = members.find((m) => m.user.id === me.data?.user.id)?.role;
   const setAccess = (u: InstanceUser, choice: string) =>
     run(() => api.put(`/instance/users/${u.id}/workspaces/${workspace.id}`, addRole(choice)), { failed: "Couldn't change access", invalidate: ACCESS_KEYS });
+  const [deleting, setDeleting] = useState(false);
   const remove = async () => {
-    if (!(await confirm({
-      title: `Delete “${workspace.name}”?`, danger: true, confirm: "Delete workspace forever",
-      description: `This permanently deletes its ${workspace.board_count} boards, all their rows, files, automations and history. It can't be undone.`,
-    }))) return;
-    run(() => api.del(`/instance/workspaces/${workspace.id}`), { failed: "Couldn't delete workspace", ok: `Deleted “${workspace.name}”`, invalidate: ACCESS_KEYS });
+    const ok = await run(() => api.del(`/instance/workspaces/${workspace.id}`), { failed: "Couldn't delete workspace", ok: `Deleted “${workspace.name}”`, invalidate: ACCESS_KEYS });
+    if (ok !== undefined) setDeleting(false);
   };
   return (
     <div className="ws-members">
@@ -84,7 +83,8 @@ function WorkspaceMembers({ workspace, users }: { workspace: InstanceWorkspace; 
         <MemberRow key={u.id} member={u} role={r} you={u.id === me.data?.user.id} soleAdmin={r === "admin" && soleAdmin} locked={false} deactivated={!!u.deactivated_at}
           onRole={(v) => setAccess(u, v)}
           onRemove={async () => {
-            if (!(await confirm({ title: `Remove ${u.name} from “${workspace.name}”?`, confirm: "Remove", danger: true }))) return;
+            if (!(await confirm({ title: `Remove ${u.name} from “${workspace.name}”?`, confirm: "Remove", danger: true,
+              description: "Their public links, forms, calendar feeds, inbound hooks, webhooks, automations and running imports in this workspace pass to an owner and keep working. If their access is limited, their pane and notebook links are deleted, and so is any other link that would show more than they could see." }))) return;
             run(() => api.del(`/instance/users/${u.id}/workspaces/${workspace.id}`), { failed: "Couldn't remove", invalidate: ACCESS_KEYS });
           }} />
       ))}
@@ -105,8 +105,9 @@ function WorkspaceMembers({ workspace, users }: { workspace: InstanceWorkspace; 
           </button>
         )}
         <span className="spacer" />
-        <button className="btn ghost sm danger" onClick={remove}><TrashIcon /> Delete workspace</button>
+        <button className="btn ghost sm danger" onClick={() => setDeleting(true)}><TrashIcon /> Delete workspace</button>
       </div>
+      {deleting && <DeleteWorkspaceDialog workspace={workspace} onClose={() => setDeleting(false)} onDelete={remove} />}
     </div>
   );
 }

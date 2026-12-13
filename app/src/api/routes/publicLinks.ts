@@ -9,9 +9,10 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
 import type { Ctx } from "../../ctx";
-import { ids, nowIso, uuid } from "../../db/sql";
+import { type Db, ids, nowIso, uuid } from "../../db/sql";
+import { registerKept } from "../../kept";
 import { registeredTypes } from "../../fields/base";
-import { type Board, type Field, type Notebook, type PublicLink, type Row, type StoredFile, type User, type View, type Workspace } from "../../models";
+import { type Board, type Field, type Notebook, type PublicLink, ROW_COLUMNS, type Row, type StoredFile, type User, type View, type Workspace } from "../../models";
 import * as audit from "../../services/audit";
 import { RowGate, requireBoard, requireNotebook, requirePane, rowGate, visibleViews } from "../../services/access";
 import type { Actor } from "../../services/actor";
@@ -35,7 +36,7 @@ import { boardDetail } from "../serializers";
 import { RequestInvalid, body, query, uuidParam } from "../validate";
 import { Flag, PreviewQuery } from "./files";
 import { evaluateTiles } from "../../services/tiles";
-import { MAX_ROWS_PAGE, RowQuery, queryRows, tzField } from "./rows";
+import { MAX_ROWS_PAGE, RowQuery, queryRowIds, queryRows, tzField } from "./rows";
 import { WORKSPACE_ICON } from "./workspaces";
 
 const PUBLIC_HIDDEN_META = ["$created_by", "$updated_by"]; // rows reach visitors without their authors
@@ -186,6 +187,7 @@ router.patch("/public-links/:link_id", async (c) => {
   const b = await body(c, PublicLinkPatch);
   return c.json(ctx.db.tx(() => {
     const link = managed(ctx, id, act);
+    const before = { label: link.label, password: link.password_hash };
     if ("label" in b) link.label = (b.label ?? "").trim() || null;
     if ("password" in b) {
       if (link.kind === "calendar" && b.password) throw new Invalid("Calendar feeds can't have a password");
@@ -197,6 +199,10 @@ router.patch("/public-links/:link_id", async (c) => {
     }
     link.updated_at = nowIso();
     ctx.db.update("public_link", { label: link.label, password_hash: link.password_hash, form: link.form, updated_at: link.updated_at }, "id = ?", link.id);
+    // What changed, never the password itself: set, removed or replaced.
+    const password = before.password === link.password_hash ? null : !link.password_hash ? "removed" : before.password ? "replaced" : "set";
+    audit.record(ctx, act, "public_link.changed", { kind: "public_link", id: link.id, label: link.label ?? link.kind, workspace_id: link.workspace_id },
+      { kind: link.kind, label_changed: before.label !== link.label, password, form_changed: "form" in b });
     return pl.linkDict(link);
   }));
 });
@@ -277,13 +283,19 @@ export function matchesTag(header: string | null | undefined, etag: string): boo
   return (header ?? "").split(",").some((t) => t.trim().replace(/^W\//, "") === etag);
 }
 
-/** What the page shows, as one version (services/publicLinks.ts `contentVersion`): the page asks for it on each poll and
- *  fetches its content again only when it changes. The browser keeps the answer (`private, no-cache`) and asks again with
- *  its ETag; a version that did not change answers 304 with no body. `Vary`: a locked link answers 403 without the grant. */
+/** What the page shows, as one version (services/publicLinks.ts `contentVersion`, kept in memory by `keptVersion`): the
+ *  page asks for it on each poll and fetches its content again only when it changes. The browser keeps the answer
+ *  (`private, no-cache`) and asks again with its ETag; a version that did not change answers 304 with no body. `Vary`: a
+ *  locked link answers 403 without the grant. */
 publicRouter.get("/public/:token/version", (c) => {
   const ctx = c.get("ctx");
-  const ls = scopeOf(c);
-  const version = pl.contentVersion(ctx, ls);
+  const link = linkOf(c);
+  // A kept version costs no read (`keptVersion`): only the `public` bucket of `linkOf`. A version that must be computed
+  // also takes from its own smaller bucket.
+  const version = pl.keptVersion(ctx, link, () => {
+    ratelimit.check(ctx, `public-version:${ratelimit.clientIp(c.req.raw)}:${link.token.slice(0, 64)}`, ratelimit.LIMITS.publicVersion);
+    return pl.load(ctx, link);
+  });
   const etag = `"${version}"`;
   const headers = { ETag: etag, "Cache-Control": "private, no-cache", Vary: "X-Public-Access" };
   if (matchesTag(c.req.header("if-none-match"), etag)) return new Response(null, { status: 304, headers });
@@ -334,13 +346,18 @@ class BothGates implements Gate {
   }
 }
 
+/** The scopes' filters, and the gate of the link's creator when they see only some views of the board. */
+function scopeGate(ctx: Ctx, ls: pl.LinkScope, board: Board, scopes: pl.Scope[]): Gate {
+  const gate: Gate = new RowGate(board, scopes.map((s) => s.filters), false);
+  const own = rowGate(ctx, board, ls.actor);
+  return own === null ? gate : new BothGates(gate, own);
+}
+
 /** The rows of the board the scopes show (filtered on the server), as the link's creator may see them: a page of them
  *  (every one by default) and how many there are. */
 function scopedRows(ctx: Ctx, ls: pl.LinkScope, board: Board, scopes: pl.Scope[], sort: Record<string, any>[] = [], groupId: string | null = null,
   offset = 0, limit = MAX_ROWS_PAGE): [Row[], DataGraph, number] {
-  let gate: Gate = new RowGate(board, scopes.map((s) => s.filters), false);
-  const own = rowGate(ctx, board, ls.actor);
-  if (own !== null) gate = new BothGates(gate, own);
+  const gate = scopeGate(ctx, ls, board, scopes);
   if (!scopes.every((s) => s.files !== null && !s.files.empty)) return queryRows(ctx, board, { sort, group_id: groupId, offset, limit }, gate);
   // Files views leave out rows showing no file, which takes their values to tell.
   const [all, g] = queryRows(ctx, board, { sort, group_id: groupId }, gate);
@@ -488,6 +505,211 @@ function searchText(g: DataGraph, row: Row, f: Field, scopes: pl.Scope[]): strin
   return pl.publicText(g, row, f);
 }
 
+/** The search text of rows that the scopes show (row id → the lower-case text of each shown column), kept in memory
+ *  for each link, board, scopes and shown columns. No request builds it: the build runs after the answer, in slices of
+ *  SEARCH_SLICE_ROWS rows, and other requests run between the slices. So no request does more work than a search
+ *  without a kept text did. Rules:
+ *  - No text yet, or a text older than SEARCH_STALE_MS: the search reads the rows itself, as before, and a build starts.
+ *  - A text of another version that is older than SEARCH_REUSE_MS, or any text older than VERSION_KEEP_MS (the names of
+ *    people are not in the version): the search uses it, and a new build starts. A row can then show its earlier text
+ *    until the build ends.
+ *  - Rows that are not in the text (new since it was built) are read at each search, at most SEARCH_FRESH_ROWS; with
+ *    more, a build starts.
+ *  - One build runs at a time for each database; a search that wants another one while it runs reads the rows itself.
+ *  - Each column's kept text stops at SEARCH_TEXT_MAX characters, and the row is marked `cut`. A search whose words the
+ *    kept start of a cut row does not hold reads that row's whole text. With more than SEARCH_FRESH_ROWS such rows, the
+ *    search counts as one without a kept text (its limits).
+ *  - The store keeps at most `searchLimits.texts` texts, `searchLimits.rows` row texts and `searchLimits.chars`
+ *    characters together, the least recently used
+ *    leave first. A build stops between slices when its text left the store, or when the object stops its background
+ *    reads (`TenantDO.readInBackground`: a delete, a promote, a move). A scope with more rows than the store keeps is
+ *    never built.
+ *  The rows and their order come from the database at each search, so a deleted row never comes back, and the values
+ *  of the page are current. A row that a files view leaves out has an empty text. */
+interface SearchText {
+  key: string;
+  /** The version that `texts` is complete for; null before the first build ends. */
+  version: string | null;
+  /** When the last build ended (or found the scope too large). */
+  at: number;
+  texts: Map<string, string[]>;
+  /** Rows whose text of a column was cut at SEARCH_TEXT_MAX: a search that the kept start does not match reads them. */
+  cut: Set<string>;
+  /** The characters of `texts`. */
+  chars: number;
+  /** The scope has more rows or characters than the store keeps: no build until SEARCH_STALE_MS has passed. */
+  tooLarge: boolean;
+}
+interface SearchStore {
+  entries: Map<string, SearchText>;
+  /** The text that the one running build is for. */
+  building: SearchText | null;
+}
+const SEARCH_TEXTS = new WeakMap<Db, SearchStore>();
+registerKept((db) => {
+  // A running build sees that its text left the store, and stops at its next slice.
+  SEARCH_TEXTS.get(db)?.entries.clear();
+  SEARCH_TEXTS.delete(db);
+});
+/** What the store keeps for each database: `texts` texts, `rows` row texts and `chars` characters of all of them
+ *  together (a test lowers them). 8 million characters are about 16 MB of an isolate's 128 MB. */
+export const searchLimits = { texts: 32, rows: 100_000, chars: 8_000_000 };
+/** The characters of one column's text that the store keeps; a row with a longer text is marked `cut`. */
+export const SEARCH_TEXT_MAX = 2_000;
+export const SEARCH_REUSE_MS = 30_000;
+export const SEARCH_STALE_MS = 2 * pl.VERSION_KEEP_MS;
+/** Rows that one slice of a build reads (about 0.1 s on a 10,000-row board of the benchmark). */
+export const SEARCH_SLICE_ROWS = 250;
+/** Rows outside the kept text that one search reads itself. */
+export const SEARCH_FRESH_ROWS = 100;
+
+function searchStore(db: Db): SearchStore {
+  let store = SEARCH_TEXTS.get(db);
+  if (!store) SEARCH_TEXTS.set(db, (store = { entries: new Map(), building: null }));
+  return store;
+}
+
+/** Drop the least recently used texts until the store is within its limits. `keep` stays. */
+function trimStore(store: SearchStore, keep: SearchText | null): void {
+  let rows = 0, chars = 0;
+  for (const e of store.entries.values()) {
+    rows += e.texts.size;
+    chars += e.chars;
+  }
+  for (const [key, e] of store.entries) {
+    if (store.entries.size <= searchLimits.texts && rows <= searchLimits.rows && chars <= searchLimits.chars) break;
+    if (e === keep) continue;
+    store.entries.delete(key);
+    rows -= e.texts.size;
+    chars -= e.chars;
+  }
+}
+
+interface Slice {
+  texts: Map<string, string[]>;
+  /** Rows with a text cut at `max`. */
+  cut: Set<string>;
+  chars: number;
+}
+
+/** The search text of `list` (row ids), read from the database. Rows that are gone are left out; a row that a files
+ *  view leaves out gets no text. `max`: each column's text is cut at this many characters, and the row is in `cut`
+ *  (Infinity: whole texts, for a search's own check). */
+function sliceTexts(ctx: Ctx, ls: pl.LinkScope, board: Board, scopes: pl.Scope[], shown: Field[], list: string[], max = SEARCH_TEXT_MAX): Slice {
+  const rows = list.length ? ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS} FROM "row" WHERE id IN (SELECT value FROM json_each(?))
+    AND board_id = ? AND deleted_at IS NULL`, ids(list), board.id) : [];
+  const g = new DataGraph(ctx);
+  g.load(rows);
+  const fields = ls.columns.get(board.id) ?? [];
+  const files = scopes.every((s) => s.files !== null && !s.files.empty);
+  const out: Slice = { texts: new Map(), cut: new Set(), chars: 0 };
+  for (const r of rows) {
+    // A row that the files view leaves out has no text: it matches nothing, and it is not read again as a new row.
+    if (files && !scopes.some((s) => pl.scopeFiles(s, fields, r, g).length > 0)) {
+      out.texts.set(r.id, []);
+      continue;
+    }
+    const texts = shown.map((f) => {
+      const t = searchText(g, r, f, scopes).toLowerCase();
+      if (t.length <= max) return t;
+      out.cut.add(r.id);
+      return t.slice(0, max);
+    });
+    for (const t of texts) out.chars += t.length;
+    out.texts.set(r.id, texts);
+  }
+  return out;
+}
+
+/** Add a slice to a kept text. */
+function addSlice(entry: { texts: Map<string, string[]>; cut: Set<string>; chars: number }, slice: Slice): void {
+  for (const [id, t] of slice.texts) {
+    const old = entry.texts.get(id);
+    if (old) for (const x of old) entry.chars -= x.length;
+    entry.texts.set(id, t);
+    if (slice.cut.has(id)) entry.cut.add(id);
+    else entry.cut.delete(id);
+  }
+  entry.chars += slice.chars;
+}
+
+/** A build of the text after the answer: the scopes' row ids, then their text in slices, each after a turn of the
+ *  event loop. The build ends with the version it started at. Nothing starts while another build of the same database
+ *  runs. */
+function startBuild(ctx: Ctx, entry: SearchText, ls: pl.LinkScope, board: Board, scopes: pl.Scope[], shown: Field[], version: string) {
+  const store = searchStore(ctx.db);
+  if (store.building || store.entries.get(entry.key) !== entry) return;
+  store.building = entry;
+  const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  ctx.readInBackground(async (stopped) => {
+    // The text left the store (more recent texts took its place), or the object stops its background reads.
+    const gone = () => stopped() || store.entries.get(entry.key) !== entry;
+    try {
+      await turn();
+      if (gone()) return;
+      const [order] = queryRowIds(ctx, board, {}, scopeGate(ctx, ls, board, scopes));
+      const tooLarge = () => {
+        entry.tooLarge = true;
+        entry.at = Date.now();
+      };
+      if (order.length > searchLimits.rows) return tooLarge();
+      const next = { texts: new Map<string, string[]>(), cut: new Set<string>(), chars: 0 };
+      for (let i = 0; i < order.length; i += SEARCH_SLICE_ROWS) {
+        await turn();
+        if (gone()) return;
+        addSlice(next, sliceTexts(ctx, ls, board, scopes, shown, order.slice(i, i + SEARCH_SLICE_ROWS)));
+        // More characters than the whole store keeps: this scope is never kept.
+        if (next.chars > searchLimits.chars) return tooLarge();
+      }
+      entry.texts = next.texts;
+      entry.cut = next.cut;
+      entry.chars = next.chars;
+      entry.version = version;
+      entry.at = Date.now();
+      entry.tooLarge = false;
+      trimStore(store, entry);
+    } catch (e) {
+      console.error("public search text build failed:", e instanceof Error ? e.message : e);
+    } finally {
+      if (store.building === entry) store.building = null;
+    }
+  });
+}
+
+/** The kept text for a search, after a start of a build when the rules above ask for one. Null: the search reads the
+ *  rows itself. */
+function searchTexts(ctx: Ctx, ls: pl.LinkScope, board: Board, scopes: pl.Scope[], shown: Field[], now = Date.now()): SearchText | null {
+  const version = pl.keptVersion(ctx, ls.link, ls);
+  const all = ls.scopes.get(board.id) ?? [];
+  const key = JSON.stringify([ls.link.id, board.id, scopes.map((s) => all.indexOf(s)), shown.map((f) => f.id)]);
+  const store = searchStore(ctx.db);
+  let entry = store.entries.get(key);
+  store.entries.delete(key);
+  if (!entry) entry = { key, version: null, at: 0, texts: new Map(), cut: new Set(), chars: 0, tooLarge: false };
+  store.entries.set(key, entry);
+  trimStore(store, entry);
+  const age = now - entry.at;
+  if (entry.tooLarge && age >= 0 && age < SEARCH_STALE_MS) return null;
+  if (entry.version === null || age < 0 || age >= SEARCH_STALE_MS) {
+    startBuild(ctx, entry, ls, board, scopes, shown, version);
+    return null;
+  }
+  if ((entry.version !== version && age >= SEARCH_REUSE_MS) || age >= pl.VERSION_KEEP_MS) startBuild(ctx, entry, ls, board, scopes, shown, version);
+  return entry;
+}
+
+/** For tests: the kept search texts of a database and the build that runs. */
+export function searchStoreOf(db: Db): { keys: string[]; rows: number; chars: number; cut: number; building: boolean } {
+  const store = searchStore(db);
+  let rows = 0, chars = 0, cut = 0;
+  for (const e of store.entries.values()) {
+    rows += e.texts.size;
+    chars += e.chars;
+    cut += e.cut.size;
+  }
+  return { keys: [...store.entries.keys()], rows, chars, cut, building: store.building !== null };
+}
+
 /** A public row query: a page's own filters, sorts and search text. Smaller than a signed-in query. */
 const PublicRowQuery = RowQuery.extend({
   filters: z.array(z.record(z.string(), z.any())).max(200).default([]),
@@ -510,6 +732,8 @@ publicRouter.post("/public/:token/boards/:board_id/rows/query", async (c) => {
   if (!scopes.length) throw new Forbidden("Not part of this page");
   const allowed = new Set(scopes.flatMap((s) => [...s.fields]));
   const arrows = new Set(scopes.flatMap((s) => [...s.arrows]).filter((k) => !allowed.has(k)));
+  // `fields` (a summary or a chart widget): only those of the shown columns in `values`, as a signed-in row query.
+  const asked = b.fields ? new Set(b.fields) : null;
   // Items' own times come with every row; their authors don't, so a sort by them (a view's) is left out rather than refused.
   const sort = b.sort.filter((s) => !PUBLIC_HIDDEN_META.includes(String(s.field_id || "")));
   for (const s of sort) {
@@ -520,13 +744,51 @@ publicRouter.post("/public/:token/boards/:board_id/rows/query", async (c) => {
   const needle = (b.q ?? "").trim().toLowerCase();
   let page: Row[], g: DataGraph, total: number;
   if (needle) {
-    // Search only what the page shows (the kept search text covers every column), so over every row, then page.
-    let rows: Row[];
-    [rows, g] = scopedRows(ctx, ls, board, scopes, sort, b.group_id ?? null);
+    // Search only what the page shows (the kept search text covers every column). With a kept text (`searchTexts`), a
+    // search reads only the order of the rows, the rows new since the text, and the page.
     const shown = fields.filter((f) => allowed.has(f.id));
-    rows = rows.filter((r) => shown.some((f) => searchText(g, r, f, scopes).toLowerCase().includes(needle)));
-    page = rows.slice(b.offset, b.offset + limit);
-    total = rows.length;
+    const kept = searchTexts(ctx, ls, board, scopes, shown);
+    // Only a search that reads every row has its own limits; one with a kept text costs about as much as a page.
+    if (!kept) {
+      ratelimit.check(ctx, `public-search:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.publicSearch);
+      ratelimit.check(ctx, `public-search-link:${link.token.slice(0, 64)}`, ratelimit.LIMITS.publicSearchLink);
+    }
+    if (kept) {
+      const [order] = queryRowIds(ctx, board, { sort, group_id: b.group_id ?? null }, scopeGate(ctx, ls, board, scopes));
+      const fresh = order.filter((id) => !kept.texts.has(id));
+      // New rows since the text: a few are read now, and more start a build.
+      addSlice(kept, sliceTexts(ctx, ls, board, scopes, shown, fresh.slice(0, SEARCH_FRESH_ROWS)));
+      trimStore(searchStore(ctx.db), kept);
+      if (fresh.length > SEARCH_FRESH_ROWS) startBuild(ctx, kept, ls, board, scopes, shown, pl.keptVersion(ctx, ls.link, ls));
+      // A cut text that does not hold the words at its start: the row's whole text decides.
+      const matched = (id: string) => kept.texts.get(id)?.some((t) => t.includes(needle)) ?? false;
+      const recheck = order.filter((id) => kept.cut.has(id) && !matched(id));
+      if (recheck.length > SEARCH_FRESH_ROWS) {
+        ratelimit.check(ctx, `public-search:${ratelimit.clientIp(c.req.raw)}`, ratelimit.LIMITS.publicSearch);
+        ratelimit.check(ctx, `public-search-link:${link.token.slice(0, 64)}`, ratelimit.LIMITS.publicSearchLink);
+      }
+      const whole = new Set<string>();
+      for (let i = 0; i < recheck.length; i += SEARCH_SLICE_ROWS) {
+        for (const [id, t] of sliceTexts(ctx, ls, board, scopes, shown, recheck.slice(i, i + SEARCH_SLICE_ROWS), Infinity).texts) {
+          if (t.some((x) => x.includes(needle))) whole.add(id);
+        }
+      }
+      const hits = order.filter((id) => matched(id) || whole.has(id));
+      const pageIds = hits.slice(b.offset, b.offset + limit);
+      const byId = new Map(ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS} FROM "row" WHERE id IN (SELECT value FROM json_each(?))`, ids(pageIds))
+        .map((r) => [r.id, r]));
+      page = pageIds.map((id) => byId.get(id)).filter((r): r is Row => r !== undefined);
+      g = new DataGraph(ctx);
+      g.load(page);
+      total = hits.length;
+    } else {
+      // No kept text yet: over every row, as a search without it (the build starts after the answer).
+      let rows: Row[];
+      [rows, g] = scopedRows(ctx, ls, board, scopes, sort, b.group_id ?? null);
+      rows = rows.filter((r) => shown.some((f) => searchText(g, r, f, scopes).toLowerCase().includes(needle)));
+      page = rows.slice(b.offset, b.offset + limit);
+      total = rows.length;
+    }
   } else {
     [page, g, total] = scopedRows(ctx, ls, board, scopes, sort, b.group_id ?? null, b.offset, limit);
   }
@@ -543,8 +805,8 @@ publicRouter.post("/public/:token/boards/:board_id/rows/query", async (c) => {
       }
     }
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(values)) if (allowed.has(k)) out[k] = pl.publicValue(v);
-    for (const [k, v] of Object.entries(values)) if (arrows.has(k)) out[k] = ((v ?? []) as Record<string, any>[]).map((x) => ({ id: x.id }));
+    for (const [k, v] of Object.entries(values)) if (allowed.has(k) && (!asked || asked.has(k))) out[k] = pl.publicValue(v);
+    for (const [k, v] of Object.entries(values)) if (arrows.has(k) && (!asked || asked.has(k))) out[k] = ((v ?? []) as Record<string, any>[]).map((x) => ({ id: x.id }));
     return { ...r, values: out, subitem_count: 0, comment_count: 0, created_by: null, updated_by: null };
   });
   return c.json({ rows, total, limit, offset: b.offset });
@@ -556,6 +818,13 @@ publicRouter.get("/public/:token/workspaces/:workspace_id/members", (c) => {
   const workspaceId = uuidParam(c, "workspace_id");
   const ls = scopeOf(c);
   if (workspaceId !== ls.link.workspace_id) throw new NotFound("Workspace not found");
+  // Kept for the page's version: the list reads every row of every scope.
+  return c.json(MEMBERS.get(ctx.db, ls.link.id, pl.keptVersion(ctx, ls.link, ls), 0, () => linkMembers(ctx, ls)));
+});
+
+const MEMBERS = new pl.KeptAnswers<Record<string, unknown>[]>(32);
+
+function linkMembers(ctx: Ctx, ls: pl.LinkScope): Record<string, unknown>[] {
   const types = registeredTypes();
   const found = new Set<string>();
   for (const [boardId, scopes] of ls.scopes) {
@@ -576,8 +845,8 @@ publicRouter.get("/public/:token/workspaces/:workspace_id/members", (c) => {
     }
   }
   const users = found.size ? ctx.db.all<User>("user", 'SELECT * FROM "user" WHERE id IN (SELECT value FROM json_each(?))', ids(found)) : [];
-  return c.json(users.map((u) => ({ id: u.id, name: u.name || "Someone", email: "", image: u.image, role: "viewer" })));
-});
+  return users.map((u) => ({ id: u.id, name: u.name || "Someone", email: "", image: u.image, role: "viewer" }));
+}
 
 publicRouter.get("/public/:token/panes/:pane_id", (c) => {
   const paneId = uuidParam(c, "pane_id");

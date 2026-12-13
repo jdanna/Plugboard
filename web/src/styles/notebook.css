@@ -162,6 +162,8 @@ button.ref-chip:hover, a.ref-chip:hover { background: rgba(var(--c, var(--accent
 /* The @ picker's floating wrapper sits on the page's body, which a modal dialog makes inert: above it, and clickable. */
 body > .react-renderer:has(> .ref-picker) { z-index: 70; pointer-events: auto; }
 
+/* The item panel's long text: the box, focusable, so Tab reaches it and opens its quick editor (fields/editors.tsx). */
+.long-text-cell { width: 100%; min-width: 0; border-radius: 8px; }
 .long-text-box {
   position: relative; width: 100%; cursor: text; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
 }

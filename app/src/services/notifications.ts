@@ -9,7 +9,7 @@ import { ids, nowIso, uuid } from "../db/sql";
 import { type FieldTypeClass, registeredTypes } from "../fields/base";
 import { registerJob } from "../jobs";
 import type { Board, Comment, Notebook, Row, User, UserSetting, Workspace, WorkspaceMember } from "../models";
-import { boardGrant, boardScope, canSee, canSeeNotebook, nestingOk, rootBoardId, rowGate } from "./access";
+import { boardGrant, boardScope, canSee, canSeeNotebook, nestingOk, presentIds, rootBoardId, rowGate } from "./access";
 import { actor as makeActor } from "./actor";
 import { COMMENT_CREATED, COMMENT_UPDATED, type DomainEvent, JOB_REFS, NOTEBOOK_EDITED, ROW_CREATED, ROW_UPDATED, enqueue, eventFromDict, hooks, notifyUser } from "./events";
 import { DataGraph, rowUrl } from "./graph";
@@ -115,11 +115,11 @@ class Audience {
       this.scope = boardScope(this.ctx, this.board);
       this.nestingOk = nestingOk(this.ctx, this.board);
     }
-    const memberIds = new Set(this.members.keys());
+    const present = presentIds(this.ctx, this.board.workspace_id);
     for (const u of wanted) {
       const m = this.members.get(u);
       const grant = m && this.nestingOk ? boardGrant(m, rootBoardId(this.board)) : null;
-      if (!m || grant === null || !canSee(this.scope, u, m.role, memberIds)) continue;
+      if (!m || grant === null || !canSee(this.scope, u, m.role, present)) continue;
       if (grant.views === null) {
         out.add(u);
         continue;
@@ -175,37 +175,95 @@ interface MailCounts {
   held: Record<string, number>;
   /** The customer limit was logged in this hour. */
   warned?: boolean;
+  /** The hour for which a `notify_digest` job is queued (it runs at the start of the next hour). */
+  digest?: string;
+}
+
+/** The job that emails the held-back counts that no later email carried (`sendDigests`). */
+export const DIGEST_JOB = "notify_digest";
+
+/** The counts of the current hour: a new hour starts with empty sent counts and keeps the held ones. */
+function countsNow(ctx: Ctx, now: number): MailCounts {
+  const hour = new Date(now).toISOString().slice(0, 13);
+  const kept = ctx.db.meta<MailCounts>(MAIL_COUNTS_META);
+  return kept && kept.hour === hour
+    ? { ...kept, sent: { ...kept.sent }, held: { ...(kept.held ?? {}) } }
+    : { hour, total: 0, sent: {}, held: { ...(kept?.held ?? {}) }, ...(kept?.digest ? { digest: kept.digest } : {}) };
+}
+
+/** Whether one more email to `userId` fits in the hour (logs the customer limit once an hour). */
+function fits(c: MailCounts, userId: string): boolean {
+  if ((c.sent[userId] ?? 0) >= MAIL_PER_RECIPIENT_HOUR) return false;
+  if (c.total < MAIL_PER_CUSTOMER_HOUR) return true;
+  if (!c.warned) {
+    console.warn(`notification emails: the customer limit of ${MAIL_PER_CUSTOMER_HOUR} an hour is reached; later emails of this hour are held back`);
+    c.warned = true;
+  }
+  return false;
+}
+
+/** Queue the digest job for the start of the next hour, once for each hour with held-back emails. */
+function queueDigest(ctx: Ctx, c: MailCounts, now: number): void {
+  if (c.digest === c.hour) return;
+  c.digest = c.hour;
+  const next = Date.parse(`${c.hour}:00:00.000Z`) + 3_600_000;
+  enqueue(ctx, DIGEST_JOB, {}, { delay: Math.max(1, Math.ceil((next - now) / 1000) + 5) });
 }
 
 /** Whether one notification email to `userId` may go out now. On yes it counts the email and gives the number of emails
  *  that were held back before (for the digest line), and clears that number. On no it counts one more held-back email.
  *  One `_meta` write for each call. */
 export function takeMail(ctx: Ctx, userId: string, now = Date.now()): { ok: boolean; held: number } {
-  const hour = new Date(now).toISOString().slice(0, 13);
-  const kept = ctx.db.meta<MailCounts>(MAIL_COUNTS_META);
-  const c: MailCounts = kept && kept.hour === hour
-    ? { ...kept, sent: { ...kept.sent }, held: { ...(kept.held ?? {}) } }
-    : { hour, total: 0, sent: {}, held: { ...(kept?.held ?? {}) } };
-  let ok = true;
-  if ((c.sent[userId] ?? 0) >= MAIL_PER_RECIPIENT_HOUR) ok = false;
-  else if (c.total >= MAIL_PER_CUSTOMER_HOUR) {
-    ok = false;
-    if (!c.warned) {
-      console.warn(`notification emails: the customer limit of ${MAIL_PER_CUSTOMER_HOUR} an hour is reached; later emails of this hour are held back`);
-      c.warned = true;
-    }
-  }
+  const c = countsNow(ctx, now);
+  const ok = fits(c, userId);
   let held = 0;
   if (ok) {
     c.sent[userId] = (c.sent[userId] ?? 0) + 1;
     c.total += 1;
     held = c.held[userId] ?? 0;
     delete c.held[userId];
-  } else if (userId in c.held || Object.keys(c.held).length < MAIL_HELD_MAX) {
-    c.held[userId] = (c.held[userId] ?? 0) + 1;
+  } else {
+    if (userId in c.held || Object.keys(c.held).length < MAIL_HELD_MAX) c.held[userId] = (c.held[userId] ?? 0) + 1;
+    // No later email may come to carry the count: the digest job sends it at the start of the next hour.
+    queueDigest(ctx, c, now);
   }
   ctx.db.setMeta(MAIL_COUNTS_META, c);
   return { ok, held };
+}
+
+/** The digest job: one email to each person with held-back emails, as far as the hour's limits allow. A person who
+ *  cannot sign in any more, or who has no email address, loses the count. Counts that do not fit wait for the next
+ *  hour's job. Returns the number of emails queued. */
+export function sendDigests(ctx: Ctx, now = Date.now()): number {
+  const c = countsNow(ctx, now);
+  const people = Object.keys(c.held);
+  if (!people.length || !mail.configured(ctx)) {
+    if (!mail.configured(ctx)) c.held = {};
+    ctx.db.setMeta(MAIL_COUNTS_META, c);
+    return 0;
+  }
+  const users = new Map(ctx.db.all<User>("user", `SELECT u.* FROM "user" u LEFT JOIN user_setting s ON s.user_id = u.id
+    WHERE u.id IN (SELECT value FROM json_each(?)) AND s.deactivated_at IS NULL`, ids(people)).map((u) => [u.id, u]));
+  const url = ctx.tenant.origin.replace(/\/+$/, "") + "/";
+  let sent = 0;
+  for (const id of people) {
+    const u = users.get(id);
+    if (!u?.email) {
+      delete c.held[id];
+      continue;
+    }
+    if (!fits(c, id)) continue;
+    const message: mail.Message = { heading: "Notifications that we did not email", lines: [heldLine(c.held[id])], button: ["Open Plugboard", url],
+      footer: footer(ctx), eyebrow: "Notifications" };
+    const [text, page] = mail.render(ctx, message);
+    if (mail.queue(ctx, u.email, "Notifications that we did not email", text, page)) sent++;
+    c.sent[id] = (c.sent[id] ?? 0) + 1;
+    c.total += 1;
+    delete c.held[id];
+  }
+  if (Object.keys(c.held).length) queueDigest(ctx, c, now);
+  ctx.db.setMeta(MAIL_COUNTS_META, c);
+  return sent;
 }
 
 /** The digest line for `n` held-back emails. */
@@ -525,6 +583,11 @@ export function notifyAddedToWorkspace(ctx: Ctx, userId: string, ws: Pick<Worksp
     footer: footer(ctx), eyebrow: "Workspace access" };
   queueLimited(ctx, to[0], heading, message, mail.render(ctx, message));
 }
+
+registerJob(DIGEST_JOB, (ctx) => {
+  const n = ctx.db.tx(() => sendDigests(ctx));
+  if (n) console.log(`queued ${n} notification digests`);
+});
 
 for (const kind of ["notify", UPDATE_JOB]) {
   registerJob(kind, (ctx, payload) => {

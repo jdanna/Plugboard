@@ -58,7 +58,7 @@ export function PublicForm({ boardId, workspaceId }: { boardId: string; workspac
     const missing = Object.fromEntries(data.fields.filter((f) => f.required && blank(draft[f.id]?.raw)).map((f) => [f.id, "Required"]));
     setErrors(missing);
     setFailure("");
-    if (Object.keys(missing).length) return;
+    if (Object.keys(missing).length) return focusFirstInvalid(data.fields, missing);
     // A number goes out as a number, read with the visitor's separators ("1,5" in German is 1.5): lib/numbers.ts.
     const wrong: Record<string, string> = {};
     const values = Object.fromEntries(data.fields.flatMap((f) => {
@@ -73,7 +73,7 @@ export function PublicForm({ boardId, workspaceId }: { boardId: string; workspac
     }));
     if (Object.keys(wrong).length) {
       setErrors(wrong);
-      return;
+      return focusFirstInvalid(data.fields, wrong);
     }
     setBusy(true);
     try {
@@ -81,7 +81,10 @@ export function PublicForm({ boardId, workspaceId }: { boardId: string; workspac
       setSent(true);
       setDraft({});
     } catch (err) {
-      if (err instanceof ApiError && Object.keys(err.fieldErrors).length) setErrors(err.fieldErrors);
+      if (err instanceof ApiError && Object.keys(err.fieldErrors).length) {
+        setErrors(err.fieldErrors);
+        focusFirstInvalid(data.fields, err.fieldErrors);
+      }
       setFailure(err instanceof ApiError && err.status === 429 ? "Too many responses from here. Wait a minute and try again."
         : err instanceof ApiError && err.status < 500 ? err.message : "Couldn't send your response. Try again.");
     } finally {
@@ -118,34 +121,56 @@ export function PublicForm({ boardId, workspaceId }: { boardId: string; workspac
               const id = `q-${f.id}`;
               const value = draft[f.id]?.shown ?? null;
               const plain = ui.formInput;
+              // The help and the error are read with the question (aria-describedby).
+              const described = [f.help && `${id}-help`, errors[f.id] && `${id}-error`].filter(Boolean).join(" ") || undefined;
               return (
-                <div key={f.id} className={cx("form-q", errors[f.id] && "invalid")}>
-                  <label className="form-q-label" htmlFor={plain ? id : undefined}>
+                <div key={f.id} id={`${id}-q`} className={cx("form-q", errors[f.id] && "invalid")}>
+                  <label id={`${id}-label`} className="form-q-label" htmlFor={plain ? id : undefined}>
                     {f.label || f.name}{f.required && <span className="form-q-star" aria-label="required"> *</span>}
                   </label>
-                  {f.help && <p className="hint form-q-help">{f.help}</p>}
+                  {f.help && <p id={`${id}-help`} className="hint form-q-help">{f.help}</p>}
                   {plain ? (plain.multiline ? (
                     <textarea id={id} className="textarea" rows={4} value={(value as string) ?? ""} required={f.required} aria-invalid={!!errors[f.id]}
-                      {...nativeContextMenu} onChange={(e) => set(f, e.target.value)} />
+                      aria-describedby={described} {...nativeContextMenu} onChange={(e) => set(f, e.target.value)} />
                   ) : (
                     <input id={id} className="input" type={plain.type ?? "text"} inputMode={plain.inputMode} value={(value as string) ?? ""} required={f.required}
-                      aria-invalid={!!errors[f.id]} {...nativeContextMenu} onChange={(e) => set(f, e.target.value)} />
+                      aria-invalid={!!errors[f.id]} aria-describedby={described} {...nativeContextMenu} onChange={(e) => set(f, e.target.value)} />
                   )) : (
-                    <div className={cx("form-q-cell cell", ui.panelCenter && "center")}>
+                    // The usual editors have no one input to label: the group takes the question's name.
+                    <div className={cx("form-q-cell cell", ui.panelCenter && "center")} role="group" aria-labelledby={`${id}-label`}
+                      aria-describedby={described} aria-invalid={!!errors[f.id] || undefined}>
                       <ui.Editor field={f} row={fake} mode="panel" value={value} onChange={async (raw, shown) => set(f, raw, shown ?? raw)} />
                     </div>
                   )}
-                  {errors[f.id] && <span className="error-text">{errors[f.id]}</span>}
+                  {errors[f.id] && <span id={`${id}-error`} className="error-text">{errors[f.id]}</span>}
                 </div>
               );
             })}
-            {failure && <p className="error-text">{failure}</p>}
+            {failure && <p className="error-text" role="alert">{failure}</p>}
             <button className="btn primary public-form-send" disabled={busy}>{busy ? "Sending…" : "Send"}</button>
           </BoardContext.Provider>
         )}
       </form>
     </FormShell>
   );
+}
+
+/** The question of a form that a failed submit names first, in the form's order. */
+export function firstInvalid(fields: { id: string }[], errors: Record<string, string>): string | null {
+  return fields.find((f) => errors[f.id])?.id ?? null;
+}
+
+/** Move the focus to the first question with an error, after the render that shows the errors: its input, else the
+ *  first control of its editor. */
+function focusFirstInvalid(fields: { id: string }[], errors: Record<string, string>) {
+  const id = firstInvalid(fields, errors);
+  if (!id) return;
+  window.setTimeout(() => {
+    const q = document.getElementById(`q-${id}-q`);
+    const target = document.getElementById(`q-${id}`) ?? q?.querySelector<HTMLElement>("input, textarea, button, [tabindex]:not([tabindex='-1'])");
+    target?.focus();
+    q?.scrollIntoView?.({ block: "center" });
+  });
 }
 
 function FormShell({ brand, children }: { brand?: React.ReactNode; children: React.ReactNode }) {

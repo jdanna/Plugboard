@@ -5,7 +5,7 @@ import { useConfirm } from "../components/ui/confirm";
 import { WithContextMenu, type MenuEntry } from "../components/ui/menu";
 import { Spinner, Switch } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
-import { api } from "../lib/api";
+import { ApiError, api, errorMessage } from "../lib/api";
 import { useAutomations, useMeta } from "../lib/hooks";
 import type { Automation, AutomationRun, Board } from "../lib/types";
 import { timeAgo, timeUntil } from "../lib/util";
@@ -95,7 +95,9 @@ function AutomationCard({ board, a, onEdit }: { board: Board; a: Automation; onE
       {showRuns && (
         <div className="run-log">
           {runs.isLoading && <Spinner />}
-          {runs.isError && <span className="hint">Only a person who can change this automation can see its runs.</span>}
+          {runs.isError && (runs.error instanceof ApiError && runs.error.status === 403
+            ? <span className="hint">Only a person who can change this automation can see its runs.</span>
+            : <span className="error-text" role="alert">{errorMessage(runs.error)} <button className="link-btn" onClick={() => runs.refetch()}>Retry</button></span>)}
           {runs.data && !runs.data.length && <span className="hint">No runs yet.</span>}
           {runs.data?.map((r) => (
             <details key={r.id}>

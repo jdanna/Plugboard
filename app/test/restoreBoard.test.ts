@@ -4,13 +4,15 @@ import { describe, expect, it } from "vitest";
 import { writeFullExport } from "../src/backups/export";
 import { type BoardSnapshot, applyBoard, listBoards, readBoard } from "../src/backups/restore";
 import { r2Source } from "../src/backups/sources";
+import type { Activity } from "../src/models";
+import { withTexts } from "../src/services/activity";
 import { actor } from "../src/services/actor";
 import { type FakeBucket, bucket } from "./bucket";
-import { T0, addRow, ctx, db, field, link, seed, uid } from "./rowQueryWorld";
+import { T0, addRow, board, ctx, db, field, link, seed, uid } from "./rowQueryWorld";
 
 type World = ReturnType<typeof seed>;
 
-async function snapshot(w: World): Promise<BoardSnapshot> {
+async function snapshot(w: World, opts: { history?: boolean } = {}): Promise<BoardSnapshot> {
   (ctx.env as unknown as { FILES: FakeBucket }).FILES = bucket();
   Object.assign(ctx.tenant, { slug: "acme", origin: "https://acme.example" });
   // The seed numbers its items by itself; the counter the app uses must be past them, as it is in a real database.
@@ -19,7 +21,7 @@ async function snapshot(w: World): Promise<BoardSnapshot> {
   const source = r2Source(ctx, "nightly", "exports/nightly/", ["nightly"]);
   const archive = (await source.open((await source.list())[0].id.split(".")[1]))!;
   expect((await listBoards(archive, w.ws)).map((b) => b.id).sort()).toEqual([w.main.id, w.clients.id, w.sub.id].sort());
-  return readBoard(archive, w.ws, w.main.id);
+  return readBoard(archive, w.ws, w.main.id, opts);
 }
 
 const me = (w: World) => actor({ type: "user", user_id: w.users[0], label: "Ana" });
@@ -151,6 +153,37 @@ describe("a board restored in place", () => {
     expect(content(w.main.id).items.filter((i) => !i.trashed)).toEqual(before.items);
   });
 
+  it("leaves an item that was moved to another board since where it is, with its values, subitems and comments", async () => {
+    const w = seed(30);
+    // An item with subitems and links.
+    const x = w.rows.find((id) => db.value<number>('SELECT COUNT(*) FROM "row" WHERE parent_row_id = ?', id)! > 0
+      && db.value<number>("SELECT COUNT(*) FROM row_link WHERE source_row_id = ?", id)! > 0)!;
+    expect(x).toBeTruthy();
+    const snap = await snapshot(w);
+
+    // Since the snapshot: x moves to board B (a move keeps the ids; its subitems go to B's subitems board, its links go).
+    const b = board(w.ws, "Other");
+    const name = field(b, "Name", "text", {}, true);
+    const bSub = board(w.ws, "Other subitems", { kind: "subitems", parent_board_id: b.id });
+    db.run("DELETE FROM row_link WHERE source_row_id = ? OR target_row_id = ?", x, x);
+    db.run(`UPDATE "row" SET board_id = ?, group_id = NULL, title = 'on B', data = ? WHERE id = ?`, b.id, JSON.stringify({ [name]: "on B" }), x);
+    db.run('UPDATE "row" SET board_id = ? WHERE parent_row_id = ?', bSub.id, x);
+    const subs = db.value<number>('SELECT COUNT(*) FROM "row" WHERE parent_row_id = ? AND board_id = ?', x, bSub.id);
+    db.insert("row_comment", { id: uid(), row_id: x, body: "on B", author_label: "Ben", created_at: "2099-01-01T00:00:00.000Z", updated_at: T0 });
+
+    const r = db.tx(() => applyBoard(ctx, me(w), w.ws, snap, "replace"));
+    expect(r.items_elsewhere).toBe(1);
+    expect(r.items_trashed).toBe(0);
+    const row = db.one<{ board_id: string; title: string; deleted_at: string | null; data: Record<string, unknown> }>("row", 'SELECT board_id, title, deleted_at, data FROM "row" WHERE id = ?', x)!;
+    expect(row).toMatchObject({ board_id: b.id, title: "on B", deleted_at: null, data: { [name]: "on B" } });
+    expect(db.value<number>('SELECT COUNT(*) FROM "row" WHERE parent_row_id = ? AND board_id = ? AND deleted_at IS NULL', x, bSub.id)).toBe(subs);
+    expect(db.raw<{ body: string }>("SELECT body FROM row_comment WHERE row_id = ?", x).map((c) => c.body)).toContain("on B");
+    // No column of the restored board links the item that is on B now.
+    expect(db.value<number>("SELECT COUNT(*) FROM row_link WHERE source_row_id = ? OR target_row_id = ?", x, x)).toBe(0);
+    expect(r.counts.items).toBe(29);
+    sound();
+  });
+
   it("brings back a board that was deleted for good, with the ids it had", async () => {
     const w = seed(15);
     const before = content(w.main.id);
@@ -164,6 +197,51 @@ describe("a board restored in place", () => {
     expect(r.board_id).toBe(w.main.id);
     expect(content(w.main.id)).toEqual(before);
     expect(db.value("SELECT parent_board_id FROM board WHERE id = ?", w.sub.id)).toBe(w.main.id);
+    sound();
+  });
+
+  it("gives a board that was deleted for good its history, inbound hooks and public links back", async () => {
+    const w = seed(15);
+    const sub = db.value<string>('SELECT id FROM "row" WHERE board_id = ? LIMIT 1', w.sub.id)!;
+    for (const [row, board] of [[w.rows[0], w.main.id], [w.rows[1], w.main.id], [sub, w.sub.id]]) {
+      db.insert("row_activity", { row_id: row, board_id: board, actor_type: "user", actor_id: w.users[0], actor_label: "Ana", action: "updated",
+        field_id: w.f.name, field_name: "Name", old_value: { v: "a" }, new_value: { v: "b" }, meta: {}, created_at: T0 });
+    }
+    // A text column's entry keeps a text that equals its value only once (`text_is_value`): the restore keeps both texts.
+    db.insert("row_activity", { row_id: w.rows[2], board_id: w.main.id, actor_type: "user", actor_id: w.users[0], actor_label: "Ana", action: "updated",
+      field_id: w.f.name, field_name: "Name", old_value: "before", new_value: "after", old_text: null, new_text: null,
+      meta: { field_type: "text", text_is_value: ["old", "new"] }, created_at: T0 });
+    const hook = uid();
+    db.insert("inbound_hook", { id: hook, board_id: w.main.id, name: "Form", token: "hook-token", mode: "create", config: { map: {} }, enabled: true,
+      created_by: w.users[0], created_at: T0, updated_at: T0 });
+    db.insert("public_link", { id: uid(), workspace_id: w.ws, kind: "board", board_id: w.main.id, token: "link-token", created_by: w.users[0], created_at: T0, updated_at: T0 });
+    const read = () => db.all<Activity>("row_activity", "SELECT * FROM row_activity ORDER BY id").map(withTexts);
+    const history = read();
+    expect(history[3]).toMatchObject({ old_text: "before", new_text: "after" });
+    const snap = await snapshot(w, { history: true });
+    expect(snap.activity).toHaveLength(4);
+    for (const b of [w.sub.id, w.main.id]) {
+      db.run('DELETE FROM row_link WHERE field_id IN (SELECT id FROM field WHERE board_id = ?)', b);
+      for (const t of ["inbound_hook", "public_link", '"row"', "field", "board_group", "board_view", "board_preset", "automation"]) db.run(`DELETE FROM ${t} WHERE board_id = ?`, b);
+      db.run("DELETE FROM board WHERE id = ?", b);
+    }
+    db.run("DELETE FROM row_activity"); // the rows' cascade
+    db.tx(() => applyBoard(ctx, me(w), w.ws, snap, "replace"));
+    expect(read()).toEqual(history);
+    expect(db.one<{ token: string; enabled: boolean; config: unknown }>("inbound_hook", "SELECT token, enabled, config FROM inbound_hook WHERE id = ?", hook))
+      .toEqual({ token: "hook-token", enabled: true, config: { map: {} } });
+    expect(db.value("SELECT token FROM public_link WHERE board_id = ?", w.main.id)).toBe("link-token");
+    sound();
+  });
+
+  it("does not put history back on a board that still exists, and reads an archive without the newer keys", async () => {
+    const w = seed(10);
+    db.insert("row_activity", { row_id: w.rows[0], board_id: w.main.id, actor_type: "user", actor_id: w.users[0], action: "updated", meta: {}, created_at: T0 });
+    const snap = await snapshot(w, { history: true });
+    db.run("DELETE FROM row_activity");
+    delete (snap.main as { inbound_hooks?: unknown }).inbound_hooks;
+    db.tx(() => applyBoard(ctx, me(w), w.ws, snap, "replace"));
+    expect(db.value<number>("SELECT COUNT(*) FROM row_activity")).toBe(0);
     sound();
   });
 

@@ -9,7 +9,7 @@ import { ids, nowIso, uuid } from "../../db/sql";
 import type { ApiKey, Board, Field, InboundHook, Row, WebhookDelivery, WebhookSubscription, Workspace } from "../../models";
 import { ROW_COLUMNS } from "../../models";
 import { canSeeBoard, requireBoard, requireWorkspace, rowGate } from "../../services/access";
-import { type Actor, actor as makeActor } from "../../services/actor";
+import { type Actor, hopDepth, actor as makeActor } from "../../services/actor";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
 import { PUBLIC_EVENTS, enqueue } from "../../services/events";
 import { DataGraph } from "../../services/graph";
@@ -19,10 +19,11 @@ import * as ratelimit from "../../services/ratelimit";
 import { isUuid } from "../../services/refs";
 import { RowService, getRow } from "../../services/rows";
 import { sha256Hex, tokenUrlsafe } from "../../services/validation";
-import { BlockedURL, checkUrl, isAdmin, newSecret } from "../../services/webhooks";
+import { BlockedURL, checkUrl, isAdmin, newSecret, outbound } from "../../services/webhooks";
 import type { HonoEnv } from "../app";
 import { accountUser, actorOf } from "../deps";
 import { body, query, uuidParam } from "../validate";
+import { takeOver } from "../../services/handOver";
 
 export const router = new Hono<HonoEnv>();
 /** Routes without a signed-in user (mounted at /api). */
@@ -160,10 +161,10 @@ function checkEvents(events: string[]): string[] {
   return events.length ? events : ["*"];
 }
 
-function checkedUrl(url: string): string {
+function checkedUrl(ctx: Ctx, url: string): string {
   if (!url.startsWith("http://") && !url.startsWith("https://")) throw new Invalid("URL must start with http:// or https://");
   try {
-    checkUrl(url);
+    checkUrl(url, outbound(ctx));
   } catch (e) {
     if (e instanceof BlockedURL) throw new Invalid(`URL not allowed: ${e.message}`);
     throw e;
@@ -192,7 +193,7 @@ router.post("/workspaces/:workspace_id/webhooks", async (c) => {
     if (boardId) checkWebhookBoard(ctx, wsId, boardId, act);
     const now = nowIso();
     const w: WebhookSubscription = {
-      id: uuid(), workspace_id: wsId, board_id: boardId, name: b.name, url: checkedUrl(b.url), events: checkEvents(b.events),
+      id: uuid(), workspace_id: wsId, board_id: boardId, name: b.name, url: checkedUrl(ctx, b.url), events: checkEvents(b.events),
       secret: newSecret(), enabled: b.enabled, created_by: act.user_id, created_at: now, updated_at: now,
     };
     ctx.db.insert("webhook_subscription", w);
@@ -215,9 +216,10 @@ router.patch("/webhooks/:webhook_id", async (c) => {
   const data = await body(c, WebhookPatch);
   const w = ctx.db.tx(() => {
     const w = getWh(ctx, id, act);
+    const before = { url: w.url, events: JSON.stringify(w.events), enabled: w.enabled, board: w.board_id, name: w.name };
     // Only the keys the caller sent change (pydantic's exclude_unset).
     if (typeof data.name === "string") w.name = data.name;
-    if (typeof data.url === "string") w.url = checkedUrl(data.url);
+    if (typeof data.url === "string") w.url = checkedUrl(ctx, data.url);
     if (Array.isArray(data.events)) w.events = checkEvents(data.events);
     if (typeof data.enabled === "boolean") w.enabled = data.enabled;
     if ("board_id" in data) {
@@ -228,6 +230,11 @@ router.patch("/webhooks/:webhook_id", async (c) => {
     }
     ctx.db.update("webhook_subscription", { name: w.name, url: w.url, events: w.events, enabled: w.enabled, updated_at: nowIso() }, "id = ?", w.id);
     ctx.db.run("UPDATE webhook_subscription SET board_id = ? WHERE id = ?", w.board_id, w.id);
+    // The detail names what changed, never the address (it can hold a secret).
+    audit.record(ctx, act, "webhook.changed", { kind: "webhook", id: w.id, label: w.name, workspace_id: w.workspace_id }, {
+      url_changed: before.url !== w.url, events_changed: before.events !== JSON.stringify(w.events), board_changed: before.board !== w.board_id,
+      name_changed: before.name !== w.name, enabled: Boolean(w.enabled),
+    });
     return w;
   });
   return c.json(wh(w));
@@ -246,9 +253,13 @@ router.delete("/webhooks/:webhook_id", (c) => {
 
 router.post("/webhooks/:webhook_id/rotate-secret", (c) => {
   const ctx = c.get("ctx");
-  const w = getWh(ctx, uuidParam(c, "webhook_id"), actorOf(c));
+  const act = actorOf(c);
+  const w = getWh(ctx, uuidParam(c, "webhook_id"), act);
   w.secret = newSecret();
-  ctx.db.update("webhook_subscription", { secret: w.secret, updated_at: nowIso() }, "id = ?", w.id);
+  ctx.db.tx(() => {
+    ctx.db.update("webhook_subscription", { secret: w.secret, updated_at: nowIso() }, "id = ?", w.id);
+    audit.record(ctx, act, "webhook.secret_rotated", { kind: "webhook", id: w.id, label: w.name, workspace_id: w.workspace_id });
+  });
   return c.json(wh(w, true));
 });
 
@@ -317,6 +328,9 @@ router.post("/boards/:board_id/inbound-hooks", async (c) => {
       created_by: act.user_id, last_used_at: null, created_at: now, updated_at: now,
     };
     ctx.db.insert("inbound_hook", h);
+    // An address that writes items without a session: the log names it, never its token.
+    audit.record(ctx, act, "inbound_hook.created", { kind: "inbound_hook", id: h.id, label: h.name, workspace_id: board.workspace_id },
+      { board: board.name, mode: h.mode });
     return h;
   });
   return c.json(hookOut(ctx, h), 201);
@@ -324,10 +338,14 @@ router.post("/boards/:board_id/inbound-hooks", async (c) => {
 
 router.delete("/inbound-hooks/:hook_id", (c) => {
   const ctx = c.get("ctx");
+  const act = actorOf(c);
   const h = ctx.db.get<InboundHook>("inbound_hook", uuidParam(c, "hook_id"));
   if (!h) throw new NotFound("Hook not found");
-  requireBoard(ctx, h.board_id, actorOf(c), { write: true });
-  ctx.db.run("DELETE FROM inbound_hook WHERE id = ?", h.id);
+  const board = requireBoard(ctx, h.board_id, act, { write: true });
+  ctx.db.tx(() => {
+    ctx.db.run("DELETE FROM inbound_hook WHERE id = ?", h.id);
+    audit.record(ctx, act, "inbound_hook.deleted", { kind: "inbound_hook", id: h.id, label: h.name, workspace_id: board.workspace_id }, { board: board.name });
+  });
   return c.json({ ok: true });
 });
 
@@ -391,10 +409,16 @@ publicRouter.post("/hooks/:token", async (c) => {
     if (!h || !h.enabled) throw new NotFound("Unknown hook");
     const board = ctx.db.get<Board>("board", h.board_id);
     if (!board || board.deleted_at !== null) throw new NotFound("Board no longer exists");
+    // The hook never acts as a deactivated person: it passes to an owner at its first use (services/handOver.ts).
+    if (h.created_by) {
+      const holder = takeOver(ctx, h.created_by);
+      if (!holder) throw new NotFound("Unknown hook");
+      h.created_by = holder;
+    }
     // The hook acts on behalf of its creator: stop working if they lost write access.
     const m = h.created_by ? getMembership(ctx, board.workspace_id, h.created_by) : undefined;
     if (!m || (ROLE_RANK[m.role] ?? 0) < ROLE_RANK.member || !canSeeBoard(ctx, board, m)) throw new NotFound("Unknown hook");
-    const act = makeActor({ type: "hook", user_id: h.created_by, label: `Webhook · ${h.name}` });
+    const act = makeActor({ type: "hook", user_id: h.created_by, label: `Webhook · ${h.name}`, depth: hopDepth(c.req.raw.headers) });
     // A creator limited to some views can only update the rows those views show.
     const gate = rowGate(ctx, board, act);
     const items: unknown[] = Array.isArray(payload) ? payload : [payload || {}];

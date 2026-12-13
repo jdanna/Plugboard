@@ -3,16 +3,20 @@
  *  (click one to remove it, red when the second item starts before the first ends). Moving an item carries those waiting
  *  for it along (`shift`, ganttLayout.ts `cascade`), shown as it drags. Items with no dates wait under "Not scheduled",
  *  where dragging along a line gives them dates. A press on a touch screen scrolls, so there bars only open.
+ *  The arrow keys move a focused bar as a preview and write it once when the keys stop (ganttKeys.ts): Alt moves the
+ *  start, Shift the end. "Schedule from today" gives an unscheduled item dates, and the bar's context menu adds and
+ *  removes dependencies (ganttDeps.ts): the keyboard's ways to do what the drags do.
  *
  *  One scroller holds it all, the side list and header sticking to its edges; only the lines, ticks and arrows near the
  *  viewport are drawn. A pointer move during a drag redraws what it changed and no more: lines are memoized on plain values,
  *  so everything they call is stable (`GanttActions`), and the header and arrows sit apart from them. Pure logic is in
  *  ganttLayout.ts. */
-import { ChevronRightIcon } from "@radix-ui/react-icons";
+import { CalendarIcon, ChevronRightIcon } from "@radix-ui/react-icons";
 import { Popover } from "radix-ui";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useStableFn } from "../board/gridShared";
 import { PopoverBox } from "../components/ui/HoverScroll";
+import { WithContextMenu, type MenuEntry } from "../components/ui/menu";
 import { Segmented } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
 import { useUpdateRow } from "../lib/hooks";
@@ -23,6 +27,8 @@ import {
   arrowPath, cascade, chartRange, clipSpan, DAY_WIDTH, dayDate, dayNumber, dragged, extent, ganttGraph, ganttLines, inConflict, scaleTicks, SCALES, scheduleValues, shiftValues,
   UNSCHEDULED, waitsFor, type DragKind, type GanttItem, type GanttLine, type GanttSection, type Span,
 } from "./ganttLayout";
+import { dependencyEntries } from "./ganttDeps";
+import { keyKind, keyMover, type KeyMove } from "./ganttKeys";
 
 const ROW = 34, HEAD = 52;  // px: a line, the time header
 const LIST = 260, LIST_NARROW = 132;  // px: the side list
@@ -46,7 +52,14 @@ interface GanttActions {
   begin: (e: ReactPointerEvent, kind: Press["kind"], item: GanttItem) => void;
   open: (rowId: string) => void;
   nudge: (e: ReactKeyboardEvent, item: GanttItem) => void;
+  /** A key came up on a bar, or the bar lost focus: the keyboard move may be written now. */
+  release: (e: ReactKeyboardEvent) => void;
+  settle: () => void;
   toggle: (line: Extract<GanttLine, { kind: "section" }>) => void;
+  /** Give an unscheduled item one day: today. */
+  schedule: (item: GanttItem) => void;
+  /** The bar's right-click menu (also the keyboard's context-menu key): what the dot and the arrows do. */
+  menu: (item: GanttItem) => MenuEntry[];
 }
 
 const dayX = (g: Geometry, day: number) => (day - g.from) * g.dayWidth;
@@ -81,7 +94,7 @@ const ItemLine = memo(function ItemLine({ item, top, geo, start, end, linking, m
   item: GanttItem; top: number; geo: Geometry; start: number | null; end: number | null; linking: boolean;
   moved: boolean; held: boolean; target: boolean; draft: Span | null; actions: GanttActions;
 }) {
-  const { begin, open, nudge } = actions;
+  const { begin, open, nudge, release, settle, schedule, menu } = actions;
   const s = start === null ? null : { from: start, to: end! };
   const left = s ? barLeft(geo, item, s) : 0, barWidth = s ? Math.max(barRight(geo, item, s) - left, MIN_BAR) : 0;
   const cut = s ? clipSpan(s, geo) : null, cutStart = !!cut?.cutStart, cutEnd = !!cut?.cutEnd;
@@ -92,15 +105,23 @@ const ItemLine = memo(function ItemLine({ item, top, geo, start, end, linking, m
         <span className="truncate">{item.title}</span>
       </button>
       <div className={cx("gantt-lane", !s && item.movable && "open")} style={{ width: geo.width }} onPointerDown={!s && item.movable ? (e) => begin(e, "new", item) : undefined}>
+        {/* The keyboard's way to give an item dates (a pointer draws them along the lane). */}
+        {!s && !draft && item.movable && (
+          <button className="btn ghost sm gantt-sticky gantt-schedule" style={{ left: geo.list + 8 }} onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => schedule(item)} aria-label={`Schedule ${item.title} from today`}><CalendarIcon /> Schedule from today</button>
+        )}
         {s && <>
           <div className={cx("gantt-bar", item.milestone && "milestone", held && "held", moved && "moved", target && "target")}
             style={{ ...colorStyle(item.color), left, width: barWidth }}>
-            <button className="gantt-bar-body" title={`${item.title}\n${spanLabel(s)} · ${daysLabel(s.to - s.from + 1)}${cutStart || cutEnd ? "\nGoes on past the edge of the chart" : ""}\n${item.source}`}
-              aria-label={`${item.title}, ${spanLabel(s)}`} aria-keyshortcuts={item.movable ? "ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight" : undefined}
-              style={{ ...(item.movable && { cursor: "grab" }), ...cutMask(cutStart, cutEnd) }} onClick={() => open(item.rowId)} onKeyDown={(e) => nudge(e, item)}
-              onPointerDown={item.movable ? (e) => begin(e, "move", item) : undefined}>
-              {fits && <span className="truncate">{item.title}</span>}
-            </button>
+            <WithContextMenu items={() => menu(item)} disabled={!(linking && item.canEdit)}>
+              <button className="gantt-bar-body" title={`${item.title}\n${spanLabel(s)} · ${daysLabel(s.to - s.from + 1)}${cutStart || cutEnd ? "\nGoes on past the edge of the chart" : ""}\n${item.source}`}
+                aria-label={`${item.title}, ${spanLabel(s)}`}
+                aria-keyshortcuts={item.movable ? `ArrowLeft ArrowRight${item.milestone ? "" : " Alt+ArrowLeft Alt+ArrowRight Shift+ArrowLeft Shift+ArrowRight"}` : undefined}
+                style={{ ...(item.movable && { cursor: "grab" }), ...cutMask(cutStart, cutEnd) }} onClick={() => open(item.rowId)} onKeyDown={(e) => nudge(e, item)} onKeyUp={release} onBlur={settle}
+                onPointerDown={item.movable ? (e) => begin(e, "move", item) : undefined}>
+                {fits && <span className="truncate">{item.title}</span>}
+              </button>
+            </WithContextMenu>
             {/* A cut end is not where the item ends: it has no grip. */}
             {item.movable && !item.milestone && <>
               {!cutStart && <span className="gantt-grip start" onPointerDown={(e) => begin(e, "start", item)} />}
@@ -143,7 +164,7 @@ const SectionLine = memo(function SectionLine({ line, top, geo, hint, actions }:
             title={`${line.name}: ${spanLabel(line.span)}`} />
         );
       })()}
-      {hint && <span className="hint gantt-sticky gantt-hint" style={{ left: geo.list + 12, marginLeft: 12 }}>Drag along a line to give an item its dates</span>}
+      {hint && <span className="hint gantt-sticky gantt-hint" style={{ left: geo.list + 12, marginLeft: 12 }}>Drag along a line, or use Schedule from today, to give an item its dates</span>}
     </div>
   );
 });
@@ -186,6 +207,8 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
   const [port, setPort] = useState({ x: 0, y: 0 });  // the scroll position in CHUNKs and LINES
   const [unscheduled, setUnscheduled] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
+  // An arrow-key move of a bar, shown as a preview until the keys stop (widgets/ganttKeys.ts).
+  const [keyMove, setKeyMove] = useState<KeyMove<GanttItem> | null>(null);
   const [arrow, setArrow] = useState<{ before: GanttItem; after: GanttItem; x: number; y: number } | null>(null);
   const press = useRef<Press | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
@@ -336,6 +359,7 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
   const begin = useStableFn((e: ReactPointerEvent, kind: Press["kind"], item: GanttItem) => {
     if (e.button !== 0 || e.pointerType === "touch") return;
     e.stopPropagation();
+    keys.settle();  // a keyboard move still on screen is written first
     press.current = { kind, item, x: e.clientX, y: e.clientY, day: dayAt(e.clientX), started: false };
     pointer.current = { x: e.clientX, y: e.clientY };
     const move = (ev: PointerEvent) => track(ev.clientX, ev.clientY);
@@ -350,16 +374,35 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
     window.addEventListener("pointercancel", stop);
   });
   const open = useStableFn((rowId: string) => { if (!clicked.current) openRow(rowId); });
-  const nudge = useStableFn((e: ReactKeyboardEvent, item: GanttItem) => {
-    if (!item.movable || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
-    e.preventDefault();
-    moveItem(item, dragged(item.span!, e.shiftKey && !item.milestone ? "end" : "move", e.key === "ArrowLeft" ? -1 : 1));
+  // The item as the chart holds it now: a live update may have changed it since the first press.
+  const commitKey = useStableFn((m: KeyMove<GanttItem>) => {
+    const item = graph.byRow.get(m.item.rowId) ?? m.item;
+    if (item.span) moveItem(item, dragged(item.span, m.kind, m.delta));
   });
+  const keys = useMemo(() => keyMover<GanttItem>({ show: setKeyMove, same: (a, b) => a.rowId === b.rowId, commit: commitKey }), [commitKey]);
+  useEffect(() => () => keys.settle(), [keys]);
+  const nudge = useStableFn((e: ReactKeyboardEvent, item: GanttItem) => {
+    if (e.key === "Escape" && keys.cancel()) { e.preventDefault(); e.stopPropagation(); return; }
+    if (!item.movable || !item.span || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    e.preventDefault();  // also the browser's Alt+← and Alt+→ (back and forward)
+    keys.press(item, keyKind(e, item.milestone), e.key === "ArrowLeft" ? -1 : 1, e.repeat);
+  });
+  const release = useStableFn((e: ReactKeyboardEvent) => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") keys.release(); });
+  const settle = useStableFn(() => keys.settle());
   const toggle = useStableFn((line: Extract<GanttLine, { kind: "section" }>) => {
     if (line.id === UNSCHEDULED) setUnscheduled((v) => !v);
     else onCollapsed(closed.has(line.id) ? collapsed.filter((id) => id !== line.id) : [...collapsed, line.id]);
   });
-  const actions = useMemo<GanttActions>(() => ({ begin, open, nudge, toggle }), [begin, open, nudge, toggle]);
+  const schedule = useStableFn((item: GanttItem) => {
+    update.mutate({ rowId: item.rowId, values: scheduleValues(item.columns, { from: today, to: today }) });
+  });
+  const menu = useStableFn((item: GanttItem): MenuEntry[] => [
+    { label: "Open", onSelect: () => openRow(item.rowId) },
+    { kind: "separator" },
+    ...dependencyEntries(graph.byRow.get(item.rowId) ?? item, graph.byRow.values(), graph.byRow, { canLink, add: addLink, remove: removeLink }),
+  ]);
+  const actions = useMemo<GanttActions>(() => ({ begin, open, nudge, release, settle, toggle, schedule, menu }),
+    [begin, open, nudge, release, settle, toggle, schedule, menu]);
   const pick = useStableFn((before: GanttItem, after: GanttItem, x: number, y: number) => setArrow({ before, after, x, y }));
 
   const dragging = !!drag;
@@ -388,10 +431,11 @@ export function Gantt({ sections, scale, onScale, shift, openRow, collapsed, onC
 
   // ── drawing ──────────────────────────────────────────────────────────
   const preview = useMemo((): Preview | null => {
-    if (!drag || drag.kind === "new" || drag.kind === "link") return null;
-    const next = dragged(drag.item.span!, drag.kind, drag.delta);
-    return { rowId: drag.item.rowId, next, moves: cascade(graph, drag.item.rowId, next, shift) };
-  }, [drag, graph, shift]);
+    const held = drag && drag.kind !== "new" && drag.kind !== "link" ? drag : !drag && keyMove?.item.span ? keyMove : null;
+    if (!held) return null;
+    const next = dragged(held.item.span!, held.kind, held.delta);
+    return { rowId: held.item.rowId, next, moves: cascade(graph, held.item.rowId, next, shift) };
+  }, [drag, keyMove, graph, shift]);
 
   const lineOf = useMemo(() => {
     const at = new Map<string, number>();

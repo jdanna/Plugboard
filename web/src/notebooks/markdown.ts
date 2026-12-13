@@ -40,16 +40,63 @@ export function tidyEnd(md: string): string {
 export const refToken = (kind: RefKind, id: string) => `{{${kind}:${id}}}`;
 const attr = (v: unknown) => String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
+/** `![alt](src "title")` that reads back as the same picture. A file name can hold `[` or `]`, which would end the alt
+ *  text early: they get a backslash. The editor reads a backslash before other text as itself, so a backslash stays,
+ *  but one before a bracket or at the end is left out (the alt text is only a label). An address with spaces,
+ *  parentheses or angle brackets goes in `<…>`. */
+export function imageMarkdown(src: unknown, alt: unknown, title?: unknown): string {
+  const a = String(alt ?? "").replace(/\n/g, " ").replace(/\\+(?=[[\]]|$)/g, "").replace(/[[\]]/g, "\\$&");
+  let s = String(src ?? "");
+  if (/[\s()<>]/.test(s)) s = `<${s.replace(/</g, "%3C").replace(/>/g, "%3E").replace(/\n/g, "")}>`;
+  const t = title ? ` "${String(title).replace(/["\\]/g, "\\$&")}"` : "";
+  return `![${a}](${s}${t})`;
+}
+
 /** Images keep plain Markdown until resized; a width needs HTML (`<img … width="…">`, which GFM renders too). */
 const SizedImage = Image.extend({
   renderMarkdown: (node) => {
     const { src, alt, title, width } = node.attrs ?? {};
     const px = Math.round(Number(width));
     if (px > 0) return `<img src="${attr(src)}" alt="${attr(alt)}" width="${px}">`;
-    return title ? `![${alt ?? ""}](${src ?? ""} "${title}")` : `![${alt ?? ""}](${src ?? ""})`;
+    return imageMarkdown(src, alt, title);
   },
 });
 export const fileUrl = (id: string) => `/api/v1/files/${id}`;
+
+/** Whether a paste holds text to insert. Office programs put a picture of the copied cells next to their HTML and
+ *  text: that paste is text, not a file. A picture copied from a page comes with HTML that holds only the `<img>`, which
+ *  is no text. Without HTML, the plain text decides, but a file copied in a file manager comes with its name, its path
+ *  or its `file://` address as plain text: text that only names the pasted files (`fileNames`) is no text. */
+export function pasteHasText(html: string, plain: string, fileNames: string[] = []): boolean {
+  if (html.trim()) {
+    const text = html
+      .replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, "")
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<[^>]*>/g, "")
+      .replace(/&nbsp;|&#160;|&#xa0;/gi, " ");
+    return text.trim().length > 0;
+  }
+  if (!plain.trim()) return false;
+  return !(fileNames.length && namesOnlyFiles(plain, fileNames));
+}
+
+// The lines that GNOME's file manager adds before the addresses of copied files.
+const FILE_MANAGER_LINES = new Set(["x-special/nautilus-clipboard", "copy", "cut"]);
+
+/** Whether every line of `plain` is the name, the path or the `file://` address of one of the files. */
+function namesOnlyFiles(plain: string, fileNames: string[]): boolean {
+  const names = new Set(fileNames.map((n) => n.toLowerCase()));
+  const lines = plain.split(/\r?\n/).map((l) => l.trim().replace(/^["']|["']$/g, "")).filter((l) => l && !FILE_MANAGER_LINES.has(l));
+  if (!lines.length) return true;
+  return lines.every((line) => {
+    let path = line;
+    if (/^file:\/\//i.test(path)) {
+      try { path = decodeURIComponent(new URL(path).pathname); } catch { return true; }
+    }
+    const base = path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+    return names.has(base.toLowerCase());
+  });
+}
 
 /** A pasted link to a row or page of this Plugboard (`/rows/<id>`, `/boards/<id>`, `/notebooks/<id>`, `/panes/<id>`, or any
  *  page with `?row=<id>`), which the editor turns into a reference like the @ picker does; anything else is null. */

@@ -17,6 +17,8 @@ import { FieldService, boardFields } from "./fields";
 import { nextNavPosition, nextPosition } from "./positions";
 import { isUuid } from "./refs";
 import { RowService } from "./rows";
+import * as audit from "./audit";
+import { wakeBoards } from "../integrations/wake";
 
 /** View layouts the web client can render. */
 export const VIEW_TYPES = ["table", "kanban", "calendar", "gantt", "files"];
@@ -223,10 +225,13 @@ export class BoardService {
         actions: remap(a.actions ?? []), created_by: this.actor.user_id, run_count: 0, created_at: now, updated_at: now,
       });
     }
+    // The copy's record columns and enabled automations use their connections (`wake.ts`).
+    wakeBoards(this.ctx, [target.id]);
   }
 
   update(board: Board, changes: Record<string, any>): Board {
     const oldScope = boardScope(this.ctx, board);
+    const oldVisibility = board.visibility;
     const oldFolder = board.folder_id;
     const { visibility, ...rest } = changes;
     if ("default_view_id" in rest) {
@@ -259,6 +264,7 @@ export class BoardService {
       if (rest[key] !== null && rest[key] !== undefined) (board as any)[key] = key === "name" && typeof rest[key] === "string" ? rest[key].trim() : rest[key];
     }
     if (!board.name) throw new Invalid("Board name is required");
+    if (board.kind === "board") audit.visibilityChanged(this.ctx, this.actor, "board", board, oldVisibility);
     forgetBoard(this.ctx, board.id);
     let newScope = boardScope(this.ctx, board);
     if (newScope !== oldScope) {

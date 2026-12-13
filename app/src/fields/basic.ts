@@ -11,7 +11,7 @@ import {
   type ConfigContext, FieldConfigError, FieldType, FieldValueError, SUMMARY_COUNTS, SUMMARY_NUMERIC, type WriteContext,
   register,
 } from "./base";
-import { canReadFile, markForCheck } from "../services/files";
+import { canReadFile, markForCheck, markHeld } from "../services/files";
 
 export const TEXT_OPS = ["eq", "neq", "contains", "not_contains", "empty", "not_empty"];
 export const NUM_OPS = ["eq", "neq", "gt", "gte", "lt", "lte", "empty", "not_empty"];
@@ -62,6 +62,8 @@ export class LongTextField extends TextField {
       const now = new Set(fileIds(ch.new));
       const dropped = fileIds(ch.old).filter((f) => !now.has(f));
       if (dropped.length) markForCheck(w.ctx, dropped);
+      const had = new Set(fileIds(ch.old));
+      markHeld(w.ctx, w.workspaceId, [...now].filter((f) => !had.has(f)));
     }
     return ch;
   }

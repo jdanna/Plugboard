@@ -32,7 +32,7 @@ export function getMembership(ctx: Ctx, workspaceId: string, userId: string | nu
 
 /** Forget cached memberships (after changing members or grants). */
 export function forgetMemberships(ctx: Ctx): void {
-  for (const k of [...ctx.info.keys()]) if (k.startsWith("member:") || k.startsWith("vis:")) ctx.info.delete(k);
+  for (const k of [...ctx.info.keys()]) if (/^(member|members|present|vis):/.test(k)) ctx.info.delete(k);
 }
 
 export function requireMember(ctx: Ctx, workspaceId: string, userId: string): WorkspaceMember {

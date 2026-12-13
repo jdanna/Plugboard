@@ -41,7 +41,7 @@
 .input:focus, .textarea:focus, .select-trigger:focus-visible {
   border-color: rgba(var(--accent-rgb), 0.6); box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.15);
 }
-.input::placeholder, .textarea::placeholder { color: var(--subtle); }
+.input::placeholder, .textarea::placeholder { color: var(--hint); }
 .textarea { min-height: 90px; resize: vertical; line-height: 1.5; }
 .textarea.code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 14px; }
 .input.bare { border-color: transparent; background: transparent; padding: 4px 6px; min-height: 0; }
@@ -50,7 +50,7 @@
 label.field, div.field { display: flex; flex-direction: column; gap: 6px; }
 div.field > .segmented { align-self: flex-start; }
 label.field > span:first-child, div.field > span:first-child { font-size: 13.5px; font-weight: 600; color: var(--muted); }
-.hint { font-size: 13px; color: var(--subtle); }
+.hint { font-size: 13px; color: var(--hint); }
 .error-text { font-size: 13.5px; color: var(--danger); }
 
 .select-trigger { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; cursor: pointer; white-space: nowrap; }
@@ -280,6 +280,8 @@ label.field > span:first-child, div.field > span:first-child { font-size: 13.5px
 .empty {
   border: 1px dashed var(--border-strong); border-radius: var(--radius-lg); padding: 32px; text-align: center; color: var(--muted);
 }
+.load-error p { margin: 0 0 6px; }
+.load-error .btn { margin-top: 8px; }
 
 /* ─── Toasts ───────────────────────────────────────────────────────── */
 .toast-viewport {
@@ -341,6 +343,16 @@ label.field > span:first-child, div.field > span:first-child { font-size: 13.5px
 .sk-bar.sk-tools { width: 320px; max-width: 70%; height: 30px; border-radius: 8px; }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .sk-bar { animation: none; } * { scroll-behavior: auto !important; } }
+/* A person who asked for less motion: dialogs, popovers, toasts and the item panel appear without sliding or scaling.
+   A short duration, not "none": Radix waits for an animation's end before it removes a closing layer. The spinner
+   still turns, because it says that something works. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; transition-delay: 0s !important;
+  }
+  .spinner { animation-duration: 0.7s !important; animation-iteration-count: infinite !important; }
+}
 .popover.wide { width: 420px; }
 /* Wide enough for a date filter's day picker ("exact date" and the date) beside the column and condition. */
 .popover.filters { width: 740px; max-width: calc(100vw - 16px); }

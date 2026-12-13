@@ -188,6 +188,10 @@ docker compose up -d --build
 
 Database changes apply on their own when the server starts using the new version.
 
+`./scripts/setup.sh --force` writes a new `.env` with new secrets. It first copies the old file to
+`.env.bak-<time>`. It refuses a server whose data volumes exist, because new secrets cannot open its files, its stored
+credentials or its encrypted backups. Use `--force --new-server` only for a new, empty server.
+
 ### From a version that ran in `wrangler dev`
 
 Versions before December 2026 ran the server in `wrangler dev` and kept the files in the `plugboard-data` volume. The
@@ -319,6 +323,12 @@ the storage credentials and the passphrase. Keep both in a safe place that is no
 
 ## Limits
 
+- Webhooks and the automation step "Send a webhook" reach only the internet. To let them reach addresses of your own
+  network (such as `192.168.1.20` or a name without a dot), an owner turns on "Allow webhooks to private addresses" in
+  Settings → Retention. Some names stay blocked: the containers of the stack (`app`, `mailer`, `garage`, `web`,
+  `caddy`, `migrate-files`), `localhost`, names that end in `.localhost`, `.internal` or `.local`, and loopback
+  addresses such as `127.0.0.1`. For an answer from a private address, Plugboard can show only its status and hide
+  its body.
 - Preview pictures: the browser draws them for the pictures it shows (PNG, JPEG, GIF, WebP, AVIF) and for PDFs. HEIC, TIFF
   and Office files have none (they need Cloudflare Images). Files open as usual.
 - One server, one machine: it does not scale out across several containers.

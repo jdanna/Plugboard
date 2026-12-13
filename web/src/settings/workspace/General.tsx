@@ -7,6 +7,7 @@ import { useWorkspace } from "../../layout/workspace";
 import { api } from "../../lib/api";
 import { useApiAction } from "../../lib/hooks";
 import { SettingsCard, SettingsSection } from "../Section";
+import { isEnter } from "../../lib/util";
 
 /** Name, icon and link previews. Deleting a workspace is a superadmin action under Server → Workspaces. */
 export function WorkspaceGeneralSection() {
@@ -52,7 +53,7 @@ export function WorkspaceGeneralSection() {
         </div>
         <div className="settings-form-row">
           <Field label="Name"><input className="input" value={name ?? ws.name} onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && name?.trim() && save()} /></Field>
+            onKeyDown={(e) => isEnter(e) && name?.trim() && save()} /></Field>
           <button className="btn" disabled={!name?.trim() || name === ws.name} onClick={save}>Save</button>
         </div>
       </SettingsCard>

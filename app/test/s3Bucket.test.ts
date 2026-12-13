@@ -255,6 +255,28 @@ function suite(name: string, make: () => { b: S3Bucket; prefix: string }) {
       await other.abort();
       expect(await b.head(`${prefix}aborted.tar`)).toBeNull();
     });
+
+    it("an upload resumed by its id (a later slice of an export) goes on with the same upload, and can abort it", async () => {
+      const { b, prefix } = make();
+      const key = `${prefix}resumed.tar`;
+      const first = await b.createMultipartUpload(key, { httpMetadata: { contentType: "application/x-tar" } });
+      const p1 = new Uint8Array(5 * 2 ** 20).fill(66);
+      const part1 = await first.uploadPart(1, p1);
+      // A new invocation knows only the key and the upload id.
+      const later = b.resumeMultipartUpload(key, first.uploadId);
+      expect(later.uploadId).toBe(first.uploadId);
+      expect(later.key).toBe(key);
+      const part2 = await later.uploadPart(2, text("end"));
+      const done = await later.complete([part1, part2]);
+      expect(done.size).toBe(p1.byteLength + 3);
+      expect(await (await b.get(key, { range: { offset: p1.byteLength - 1, length: 4 } }))?.text()).toBe("Bend");
+      await b.delete(key);
+
+      const other = await b.createMultipartUpload(`${prefix}resumed-aborted.tar`);
+      await other.uploadPart(1, text("x"));
+      await b.resumeMultipartUpload(`${prefix}resumed-aborted.tar`, other.uploadId).abort();
+      expect(await b.head(`${prefix}resumed-aborted.tar`)).toBeNull();
+    });
   });
 }
 
@@ -302,6 +324,14 @@ describe("S3Bucket errors", () => {
     const up = await b.createMultipartUpload("k");
     const part = await up.uploadPart(1, new Uint8Array(3));
     await expect(up.complete([part])).rejects.toThrow(/Try again/);
+  });
+
+  it("a key with a segment of dots is refused, so it cannot reach another key", async () => {
+    const s3 = fakeS3();
+    const b = new S3Bucket(config, s3.fetcher as typeof fetch);
+    await expect(b.put("t/selfhost/w/f/..", "v")).rejects.toBeInstanceOf(S3BucketError);
+    await expect(b.head("t/./x")).rejects.toThrow(/segment of dots/);
+    expect(s3.log).toHaveLength(0);
   });
 
   it("a failed delete of many keys throws", async () => {

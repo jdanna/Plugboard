@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Board } from "../lib/types";
-import { defaultMapping, mappingProblems } from "./importMapping";
+import { defaultMapping, groupCount, mappingProblems } from "./importMapping";
 
 const cols = (...names: string[]) => names.map((name) => ({ name, type: name === "Due" ? "date" : "text" }));
 const board = {
@@ -32,5 +32,14 @@ describe("mappingProblems", () => {
     expect(mappingProblems([{ target: "skip" }])).toEqual({ "": "Choose at least one column to import." });
     expect(mappingProblems([{ target: "primary" }, { target: "primary" }, { target: "new", name: " ", type: "text" }, { target: "field", field_id: "s" }]))
       .toEqual({ 1: "Another column already goes here.", 2: "Name the new column." });
+  });
+
+  it("flags a group column with more than 200 different values, and names the count", () => {
+    const rows = Array.from({ length: 250 }, (_, i) => [`Item ${i}`, `Order ${i}`]);
+    expect(mappingProblems([{ target: "primary" }, { target: "group" }], rows))
+      .toEqual({ 1: "This column has 250 different values; a board works with up to 200 groups." });
+    const few = Array.from({ length: 250 }, (_, i) => [`Item ${i}`, i % 2 ? " East" : "east "]);
+    expect(groupCount(few, 1)).toBe(1);
+    expect(mappingProblems([{ target: "primary" }, { target: "group" }], few)).toEqual({});
   });
 });

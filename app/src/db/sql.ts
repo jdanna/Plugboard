@@ -61,6 +61,73 @@ function quote(name: string): string {
   return `"${name.replaceAll('"', '""')}"`;
 }
 
+/** `_meta` key that the first write to a data table sets: the data may differ from the newest export since the key was
+ *  last cleared (src/saas/backups/nightly.ts). It lives in the database, so a write of any path counts: a request, an
+ *  alarm, an RPC method, Better Auth. */
+export const CHANGED_KEY = "data_changed";
+
+/** Tables whose writes never change what an export holds: bookkeeping, sign-in, logs, caches and the settings that an
+ *  export leaves out. A table that is not named here counts as data. A write that names no table we can read counts too. */
+const QUIET_TABLES = new Set([
+  "_meta", "_schema", "seq", "job", "session", "verification", "password_reset", "api_key", "account", "twofactor", "passkey",
+  "row_dirty", "board_dirty", "board_cache", "board_change", "audit_event", "automation_run", "webhook_delivery", "notification",
+  "external_record", "integration_connection", "integration_identity", "user_setting", "nav_position", "user_dashboard",
+  "instance_setting", "invite", "field_width", "webhook_subscription",
+]);
+/** The table a write statement names first (INSERT INTO, REPLACE INTO, UPDATE, DELETE FROM). */
+const WRITE_TABLE = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+["`]?(\w+)/i;
+
+/** Columns whose updates never change what an export holds: the bookkeeping of the file sweep (services/retention.ts)
+ *  and of preview pictures. An UPDATE of such a table that sets only these columns is quiet. The export's `files.json`
+ *  leaves them out. */
+const QUIET_COLUMNS: Record<string, Set<string>> = {
+  stored_file: new Set(["needs_check", "unreferenced_since", "preview", "updated_at"]),
+};
+const UPDATE_SET = /^\s*UPDATE(?:\s+OR\s+\w+)?\s+["`]?(\w+)["`]?\s+SET\s+/i;
+
+/** The columns that an UPDATE sets, or null when the SET part cannot be read. */
+function setColumns(query: string, from: number): string[] | null {
+  const cols: string[] = [];
+  let depth = 0;
+  let start = from;
+  let quote: string | null = null;
+  const take = (end: number) => {
+    const name = /^\s*["`]?(\w+)["`]?\s*=/.exec(query.slice(start, end))?.[1];
+    if (!name) return false;
+    cols.push(name.toLowerCase());
+    return true;
+  };
+  for (let i = from; i < query.length; i++) {
+    const ch = query[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') quote = ch;
+    else if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    else if (depth === 0 && ch === ",") {
+      if (!take(i)) return null;
+      start = i + 1;
+    } else if (depth === 0 && /\s/.test(ch) && /^\s(?:WHERE|FROM|RETURNING)\b/i.test(query.slice(i, i + 11))) {
+      return take(i) ? cols : null;
+    }
+  }
+  return take(query.length) ? cols : null;
+}
+
+/** Whether a statement that wrote rows can change what an export holds. */
+export function writesData(query: string): boolean {
+  const table = WRITE_TABLE.exec(query)?.[1]?.toLowerCase();
+  if (!table) return true;
+  if (QUIET_TABLES.has(table)) return false;
+  const quiet = QUIET_COLUMNS[table];
+  const set = quiet ? UPDATE_SET.exec(query) : null;
+  if (!quiet || !set) return true;
+  const cols = setColumns(query, set[0].length);
+  return !cols || !cols.length || cols.some((c) => !quiet.has(c));
+}
+
 export class Db {
   constructor(readonly sql: SqlStorage, readonly storage?: DurableObjectStorage) {}
 
@@ -69,11 +136,40 @@ export class Db {
    *  background work is due (TenantDO.afterRequest), and kept answers (formula tiles) are valid only while it stays. */
   writes = 0;
 
+  /** Count the rows a statement wrote, and set CHANGED_KEY at each write to a data table. No flag in memory says that
+   *  the key is set: a rollback, a move's reset or any other `DELETE FROM _meta` can take the key away. */
+  private wrote(query: string, rows: number): void {
+    if (rows <= 0) return;
+    this.writes += rows;
+    if (!writesData(query)) return;
+    try {
+      // A conflict writes no row, so a key that is set costs one index read.
+      this.sql.exec("INSERT INTO _meta (key, value) VALUES (?, 'true') ON CONFLICT(key) DO NOTHING", CHANGED_KEY);
+    } catch {
+      // No `_meta` yet (a test database, an object before its first migration): the next write tries again.
+    }
+  }
+
+  /** Whether the data may have changed since `clearChanged` (CHANGED_KEY is set). */
+  changed(): boolean {
+    return this.value("SELECT 1 FROM _meta WHERE key = ?", CHANGED_KEY) !== undefined;
+  }
+
+  /** Clear CHANGED_KEY: the next write to a data table sets it again. */
+  clearChanged(): void {
+    this.run("DELETE FROM _meta WHERE key = ?", CHANGED_KEY);
+  }
+
+  /** Set CHANGED_KEY by hand: the data must count as changed (an export failed, the database came back from a restore). */
+  markChanged(): void {
+    this.setMeta(CHANGED_KEY, true);
+  }
+
   /** Run a statement, read all its rows, and count the rows it wrote. */
   exec(query: string, ...params: Param[]): { rows: Record<string, SqlValue>[]; rowsWritten: number } {
     const cur = this.sql.exec(query, ...params.map(bind));
     const rows = cur.toArray() as Record<string, SqlValue>[];
-    this.writes += cur.rowsWritten;
+    this.wrote(query, cur.rowsWritten);
     return { rows, rowsWritten: cur.rowsWritten };
   }
 
@@ -96,7 +192,7 @@ export class Db {
       break;
     }
     // A write with RETURNING does all its writes before the first row comes.
-    this.writes += cur.rowsWritten;
+    this.wrote(query, cur.rowsWritten);
     return first === undefined ? undefined : decode<T>(table, first);
   }
 
@@ -108,7 +204,7 @@ export class Db {
       first = r[0] as T;
       break;
     }
-    this.writes += cur.rowsWritten;
+    this.wrote(query, cur.rowsWritten);
     return first;
   }
 
@@ -219,6 +315,8 @@ export class Db {
       const run = () => {
         this.sql.exec(m.sql);
         this.run("INSERT INTO _schema (version, name, applied_at) VALUES (?, ?, ?)", m.version, m.name, nowIso());
+        // The migration's own SQL does not pass `wrote`, and it can change what an export holds.
+        this.markChanged();
       };
       if (this.storage) this.storage.transactionSync(run);
       else run();

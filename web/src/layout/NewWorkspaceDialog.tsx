@@ -6,6 +6,7 @@ import { PlanNote } from "../components/PlanNote";
 import { api } from "../lib/api";
 import { useMe } from "../lib/hooks";
 import { hasRoom, planLimits } from "../lib/plan";
+import { isEnter } from "../lib/util";
 
 /** Superadmins create workspaces from the workspace switcher and from Server → Workspaces. */
 export function NewWorkspaceDialog({ open, onOpenChange, onCreated }: {
@@ -32,7 +33,7 @@ export function NewWorkspaceDialog({ open, onOpenChange, onCreated }: {
     <Modal open={open} onOpenChange={onOpenChange} title="New workspace"
       footer={<><button className="btn ghost" onClick={() => onOpenChange(false)}>Cancel</button><button className="btn primary" disabled={!ready} onClick={() => create.mutate()}>Create</button></>}>
       {!room && <PlanNote>Your plan allows {used!.limit} workspace{used!.limit === 1 ? "" : "s"}.</PlanNote>}
-      <Field label="Name"><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ready && create.mutate()} /></Field>
+      <Field label="Name"><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => isEnter(e) && ready && create.mutate()} /></Field>
     </Modal>
   );
 }

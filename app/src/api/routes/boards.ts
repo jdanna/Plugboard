@@ -1,4 +1,5 @@
 /** api/routes/boards.py, mounted at /api/v1: the catalog (/meta), boards, their columns, groups and views. */
+import { dropBoardCache } from "../../boardCache/index";
 import { Hono } from "hono";
 import { z } from "zod";
 // The package's index registers every trigger and action when it loads.
@@ -171,6 +172,8 @@ router.delete("/boards/:board_id", (c) => {
     const board = requireBoard(ctx, boardId, act, { write: true });
     if (board.kind !== "board") throw new Invalid("Subitem boards are removed with their parent board");
     new BoardService(ctx, act).delete(board);
+    // A copy of a board in the trash has no use. Without it, the purge later logs no change of each deleted row.
+    dropBoardCache(ctx, [board.id, ...ctx.db.raw<{ id: string }>("SELECT id FROM board WHERE parent_board_id = ?", board.id).map((b) => b.id)]);
     audit.record(ctx, act, "board.trashed", { kind: "board", id: board.id, label: board.name, workspace_id: board.workspace_id });
   });
   return c.json({ ok: true });
@@ -280,6 +283,24 @@ router.patch("/fields/:field_id", async (c) => {
     });
   });
   return c.json(fieldOut(ctx, f, null));
+});
+
+const TypeCheckIn = z.object({
+  type: z.string().min(1).max(100),
+  config: z.record(z.string(), z.any()).nullable().optional(),
+});
+
+/** What a change of the column's type would lose, before the change: `values` items hold a value now (trashed ones
+ *  too), and `lost` of these values the new type cannot hold (`lost_in_trash` of them on trashed items). Changes
+ *  nothing. Send the `type` and `config` that the PATCH will send. A change that the PATCH would refuse answers the
+ *  same error here. */
+router.post("/fields/:field_id/type-check", async (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const fieldId = uuidParam(c, "field_id");
+  const b = await body(c, TypeCheckIn);
+  const [field] = fieldAndBoard(ctx, fieldId, act);
+  return c.json(new FieldService(ctx, act).typeChangeLoss(field, b.type, b.config));
 });
 
 router.delete("/fields/:field_id", (c) => {

@@ -11,23 +11,32 @@ export const ROLE_RANK: Record<string, number> = { viewer: 0, member: 1, admin: 
 
 type Limits = { days?: number | null; count?: number | null };
 export const RETENTION_DEFAULTS: Record<string, Limits> = {
-  row_activity: { days: null, count: 30 },
-  notifications: { days: 90, count: 500 },
+  // The last edits of each item, whole: nothing in them is cut. A count, not an age: a quiet item keeps its history.
+  row_activity: { days: null, count: 10 },
+  // The inbox of each person: the newest 100, which is also the most.
+  notifications: { days: 90, count: 100 },
   automation_runs: { days: 30, count: 10 },
   webhook_deliveries: { days: 30, count: 10 },
-  failed_jobs: { days: 30, count: null },
+  failed_jobs: { days: 30, count: 10_000 },
   finished_jobs: { days: 7, count: null },
   // As long as Durable Object point-in-time recovery reaches back (30 days): a restore finds its files still there.
   orphaned_files: { days: 30 },
   trash: { days: 30 },
-  audit_events: { days: 365 },
+  audit_events: { days: 365, count: 500_000 },
 };
 export const RETENTION_MAX: Record<string, number> = { days: 36500, count: 1_000_000 };
+/** Lower maximums of some kinds, each equal to its default: owners can only lower them. Item history keeps whole
+ *  values, so its count bounds its size: at most 10 edits an item. Notifications: at most 100 a person. A stored count
+ *  over a maximum (set before it) counts as the maximum. */
+export const RETENTION_KIND_MAX: Record<string, Partial<Record<"days" | "count", number>>> = { row_activity: { count: 10 }, notifications: { count: 100 } };
+const maxOf = (kind: string, k: string) => RETENTION_KIND_MAX[kind]?.[k as "days" | "count"] ?? RETENTION_MAX[k];
 
 /** The settings a superadmin can change. */
 export function defaults(ctx: Pick<Ctx, "env">): Record<string, unknown> {
   return {
     retention: RETENTION_DEFAULTS,
+    // Self-hosted only: "Allow webhooks to private addresses" (services/webhooks.ts `outbound`).
+    ...(ctx.env.MODE === "selfhost" ? { webhooks_private: false } : {}),
   };
 }
 
@@ -78,6 +87,12 @@ export const PLAN_CAPPED = ["trash", "orphaned_files"] as const;
  *  nothing is stored (they follow the plan, so an upgrade raises them), else the stored days or "no limit" cut to it. */
 export function effectiveRetention(ctx: Pick<Ctx, "db">, stored = storedRetention(ctx)): Record<string, Limits> {
   const out = mergeRetention(stored);
+  for (const [kind, maxes] of Object.entries(RETENTION_KIND_MAX)) {
+    for (const [k, max] of Object.entries(maxes)) {
+      const v = (out[kind] as Record<string, number | null | undefined>)[k];
+      if (v === null || v === undefined || v > max!) (out[kind] as Record<string, number | null | undefined>)[k] = max;
+    }
+  }
   const max = retentionMaxDays(ctx.db);
   if (max === null) return out;
   for (const kind of PLAN_CAPPED) {
@@ -114,8 +129,11 @@ function checkRetentionChanges(changes: unknown): Record<string, Record<string, 
     if (!(kind in RETENTION_DEFAULTS) || !limits || typeof limits !== "object") throw new Invalid(`Unknown retention setting '${kind}'`);
     for (const [k, v] of Object.entries(limits as Record<string, unknown>)) {
       if (!(k in RETENTION_DEFAULTS[kind])) throw new Invalid(`'${kind}' has no '${k}' limit`);
-      if (v !== null && v !== "plan" && (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > RETENTION_MAX[k])) {
-        throw new Invalid(`Retention ${k} must be a whole number from 1 to ${RETENTION_MAX[k].toLocaleString("en-US")}, or empty for no limit`);
+      const max = maxOf(kind, k);
+      // A kind with a maximum of its own has no "no limit".
+      if (v === null && max !== RETENTION_MAX[k]) throw new Invalid(`Retention ${k} of '${kind}' must be a whole number from 1 to ${max.toLocaleString("en-US")}`);
+      if (v !== null && v !== "plan" && (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > max)) {
+        throw new Invalid(`Retention ${k} must be a whole number from 1 to ${max.toLocaleString("en-US")}, or empty for no limit`);
       }
     }
   }
@@ -158,6 +176,7 @@ export function updateSettings(ctx: Ctx, changes: Record<string, unknown>): Reco
   for (let [key, value] of Object.entries(changes)) {
     if (!(key in known)) throw new Invalid(`Unknown setting '${key}'`);
     if (key === "retention") value = withRetentionChanges(storedRetention(ctx), value);
+    if (key === "webhooks_private" && typeof value !== "boolean") throw new Invalid("webhooks_private must be true or false");
     ctx.db.run(
       "INSERT INTO instance_setting (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
       key, JSON.stringify(value), nowIso(),

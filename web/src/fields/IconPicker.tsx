@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Popover } from "radix-ui";
 import { useMemo, useState } from "react";
 import { HoverScroll, PopoverBox } from "../components/ui/HoverScroll";
-import { cx } from "../lib/util";
+import { cx, isEnter } from "../lib/util";
 import { MdiIcon, TypeIcon } from "./icons";
 
 interface Entry { name: string; words: string }
@@ -67,7 +67,7 @@ export function IconPicker({ type, value, onChange }: { type: string; value: str
       <Popover.Portal>
         <PopoverBox collisionPadding={8} className="popover icon-picker" sideOffset={4} align="start">
           <input className="input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search Material Design Icons"
-            onKeyDown={(e) => { if (e.key === "Enter" && results[0]) { e.preventDefault(); pick(results[0]); } }} />
+            onKeyDown={(e) => { if (isEnter(e) && results[0]) { e.preventDefault(); pick(results[0]); } }} />
           <HoverScroll className="icon-grid">
             {results.slice(0, SHOWN).map((name) => (
               <button key={name} className={cx("icon-cell", name === value && "active")} title={name} aria-label={name} onClick={() => pick(name)}>

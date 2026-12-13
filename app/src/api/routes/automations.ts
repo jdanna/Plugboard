@@ -9,9 +9,11 @@ import { TRIGGERS } from "../../automations/triggers";
 import type { Ctx } from "../../ctx";
 import { nowIso, uuid } from "../../db/sql";
 import type { Automation, AutomationRun, Board, Group, Notebook, Row } from "../../models";
+import { wakeNamed } from "../../integrations/connections";
 import * as audit from "../../services/audit";
 import { boardScope, isRestricted, notebookScope, requireBoard, requireNotebook, requireRow, visibleViews } from "../../services/access";
 import { type Actor, trusted } from "../../services/actor";
+import { checkBoardAutomations } from "../../services/entitlements";
 import { Forbidden, Invalid, NotFound } from "../../services/errors";
 import { AUTOMATION_TEST, domainEvent } from "../../services/events";
 import { getMembership } from "../../services/memberships";
@@ -38,6 +40,42 @@ const AutomationPatch = z.object({
   conditions: z.array(Dict).nullable().optional(),
   actions: z.array(Dict).nullable().optional(),
 });
+
+/** The longest name of an automation, and the longest text in one of its steps (a template, a body). A saved automation
+ *  over a limit keeps working: only a save that brings a new name or text over the limit is refused. */
+export const MAX_NAME = 200;
+export const MAX_STEP_TEXT = 20_000;
+
+/** Every text in the steps (branches' paths too), deep. */
+function stepTexts(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) for (const v of value) stepTexts(v, out);
+  else if (value && typeof value === "object") for (const v of Object.values(value)) stepTexts(v, out);
+  return out;
+}
+
+/** Refuse a name or a step text over the limits, unless the automation held the same text before (`old`). */
+export function checkLengths(name: string | null | undefined, actions: unknown, old?: { name: string; actions: unknown }): void {
+  if (typeof name === "string" && name.length > MAX_NAME && name !== old?.name) {
+    throw new Invalid(`The name of an automation has at most ${MAX_NAME} characters`);
+  }
+  if (actions === undefined) return;
+  const had = new Set(old ? stepTexts(old.actions).filter((t) => t.length > MAX_STEP_TEXT) : []);
+  if (stepTexts(actions).some((t) => t.length > MAX_STEP_TEXT && !had.has(t))) {
+    throw new Invalid(`A text in a step has at most ${MAX_STEP_TEXT.toLocaleString("en-US")} characters`);
+  }
+}
+
+/** A PATCH's steps in the stored form (column ids), after `checkLengths` against the stored steps. The stored steps
+ *  name columns by id and the client sends names, so both sides are compared in the stored form. */
+export function storedChecked(ctx: Ctx, boardId: string, name: string | undefined, actions: Step[] | undefined,
+  old: { name: string; actions: unknown }): Step[] | undefined {
+  const stored = actions === undefined ? undefined : columns.stored(ctx, boardId, actions);
+  checkLengths(name, stored, old);
+  return stored;
+}
+
+const isSchedule = (trigger: Record<string, any> | null | undefined) => (trigger ?? {}).type === schedule.TRIGGER;
 
 /** `actions` as `columns.shown` gives them: the columns their text names by id, by name. */
 function out(a: Automation, actions: Step[]): Record<string, unknown> {
@@ -122,6 +160,8 @@ router.post("/boards/:board_id/automations", async (c) => {
     const board = requireBoard(ctx, boardId, act, { write: true });
     fullAccess(ctx, board, act);
     const trigger = validateDefinition(b.trigger, b.actions, b.conditions);
+    checkLengths(b.name.trim(), b.actions);
+    checkBoardAutomations(ctx, boardId, { adds: true, addsSchedule: b.enabled && isSchedule(trigger) });
     checkTargets(ctx, board, b.actions, act, trigger);
     const now = nowIso();
     const a: Automation = {
@@ -131,6 +171,7 @@ router.post("/boards/:board_id/automations", async (c) => {
     };
     a.next_run_at = schedule.nextFor(a);
     ctx.db.insert("automation", a);
+    if (a.enabled) wakeNamed(ctx, board.workspace_id, JSON.stringify([a.trigger, a.actions]));
     audit.record(ctx, act, "automation.created", { kind: "automation", id: a.id, label: a.name, workspace_id: board.workspace_id }, { board: board.name, enabled: a.enabled });
     return a;
   });
@@ -208,6 +249,7 @@ router.patch("/automations/:automation_id", async (c) => {
   const a = ctx.db.tx(() => {
     const a = get(ctx, id, act);
     const wasOn = a.enabled;
+    const before = { name: a.name, actions: a.actions, scheduleOn: Boolean(a.enabled) && isSchedule(a.trigger) };
     // Only the keys the caller sent change (pydantic's exclude_unset).
     if ("name" in data) a.name = (data.name || "").trim() || defaultName((data.actions as Step[] | null | undefined) || a.actions);
     if ("enabled" in data && data.enabled !== null && data.enabled !== undefined) a.enabled = data.enabled;
@@ -215,19 +257,23 @@ router.patch("/automations/:automation_id", async (c) => {
     if ("conditions" in data) a.conditions = data.conditions ?? [];
     if ("actions" in data) a.actions = data.actions as Step[];
     a.trigger = validateDefinition(a.trigger, a.actions, a.conditions);
+    const storedActions = storedChecked(ctx, a.board_id, "name" in data ? a.name : undefined, "actions" in data ? a.actions : undefined, before);
+    if (!before.scheduleOn && a.enabled && isSchedule(a.trigger)) checkBoardAutomations(ctx, a.board_id, { addsSchedule: true, except: a.id });
     if ("trigger" in data || "enabled" in data) a.next_run_at = schedule.nextFor(a);
     if ("actions" in data || "trigger" in data) {
       const board = ctx.db.get<Board>("board", a.board_id)!;
       checkTargets(ctx, board, a.actions, act, a.trigger);
     }
-    if ("actions" in data) a.actions = columns.stored(ctx, a.board_id, a.actions);
+    if (storedActions) a.actions = storedActions;
     ctx.db.update("automation", {
       name: a.name, enabled: a.enabled, trigger: a.trigger, conditions: a.conditions, actions: a.actions, updated_at: nowIso(),
     }, "id = ?", a.id);
     // `update` skips nothing here on purpose: a schedule that was switched off loses its next time.
     ctx.db.run("UPDATE automation SET next_run_at = ? WHERE id = ?", a.next_run_at, a.id);
+    const ws = audit.boardWorkspace(ctx, a.board_id);
+    if (a.enabled && ws) wakeNamed(ctx, ws, JSON.stringify([a.trigger, a.actions]));
     const defined = "trigger" in data || "conditions" in data || "actions" in data || "name" in data;
-    const what = { kind: "automation", id: a.id, label: a.name, workspace_id: audit.boardWorkspace(ctx, a.board_id) };
+    const what = { kind: "automation", id: a.id, label: a.name, workspace_id: ws };
     if (wasOn !== a.enabled) audit.record(ctx, act, a.enabled ? "automation.turned_on" : "automation.turned_off", what);
     if (defined) audit.record(ctx, act, "automation.changed", what);
     return a;

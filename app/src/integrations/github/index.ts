@@ -23,7 +23,7 @@ import { type AppTokenRequest, edition } from "../../edition";
 import type { IntegrationConnection } from "../../models";
 import {
   type ChangeSet, type Choice, type ConnectionDetails, type CursorHints, IntegrationError, type LightHit, OAuthError, Provider, type RecordData, type RemoteChange,
-  type Snapshot, type SyncHints, usesPlatformApp,
+  type Snapshot, sinceAt, type SyncHints, usesPlatformApp,
 } from "../base";
 import type { ActionContext } from "../../automations/actions";
 import type { Api, ApiResponse } from "../http";
@@ -39,6 +39,7 @@ import { hintsOf, installationOf, verifySignature } from "./hints";
 import { isGraphqlRead } from "./isWrite";
 import { OUTSIDE_PULLS_FIELD, namesItems, normalizeOpts, prefixOf, prefixSettings, pullMentions, pullsOfRefs, resolveItemKey } from "./namedItems";
 import { notApplied } from "./applied";
+import { escapeValue } from "./markdown";
 import { coreHintsWanted } from "./hintFilter";
 import { appJwt } from "./jwt";
 import { RepoIndex, listRepos, renamedRepos } from "./repos";
@@ -69,6 +70,15 @@ const PAGE = 100;
 const REF_REPOS = 10;
 /** Search requests one count of an import sends at most. */
 export const COUNT_QUERIES = 10;
+
+/** The `Api` objects (one for each sync or step) whose connection read the installation's repositories in their life. */
+const FRESH_REPOS = new WeakSet<Api>();
+
+/** The writable fields whose board values pass `escapeValue` in the generic steps (`valueEscape`): an issue's title,
+ *  the Markdown of a description, and a release's notes. A release's name is plain text and is not in the list. */
+const MARKDOWN_FIELDS = new Set(["title", "body", "description", "notes"]);
+/** Fields of that list that GitHub shows as plain text: a zero-width space there would change the name (`valueEscape`). */
+const PLAIN_FIELDS = new Set(["Milestone.title"]);
 
 /** The installation's permissions that a read-only connection keeps, as read permissions. */
 const READ_PERMISSIONS = ["metadata", "issues", "pull_requests", "checks", "statuses", "contents", "actions"];
@@ -499,6 +509,7 @@ export class GitHub extends Provider {
   /** The repositories again, kept on the connection at once (an `installation_repositories` webhook, or once a day). */
   async refreshRepos(api: Api): Promise<void> {
     const { repos, selection } = await this.installationRepos(api);
+    FRESH_REPOS.add(api);
     this.keepRenames(api, reposOf(api.settings), repos);
     api.settings.repos = repos;
     if (selection) api.settings.repository_selection = selection;
@@ -694,7 +705,13 @@ export class GitHub extends Provider {
     if (!clean.length || !kindReadable(api.settings, entity)) return [];
     const nodes = await this.readNodes(api, clean);
     // A record out of reach (a repository taken out of the installation's selection) is not gone: no record for it.
-    const reach = clean.map((id, i) => [id, nodes[i]] as const).filter(([, n]) => n !== UNREACHABLE);
+    let reach = clean.map((id, i) => [id, nodes[i]] as const).filter(([, n]) => n !== UNREACHABLE);
+    // A NOT_FOUND node of a cached record whose repository left the installation is out of reach too (INTG-2).
+    const gone = reach.filter(([, n]) => n === null || n === undefined).map(([id]) => id);
+    if (gone.length) {
+      const away = await this.outOfReach(api, this.cachedOf(api, gone));
+      if (away.size) reach = reach.filter(([id]) => !away.has(id));
+    }
     const recs = recordsOfNodes(entity, reach.map(([id]) => id), reach.map(([, n]) => n), normalizeOpts(api));
     if (entity === "WorkflowRun") await runTimes(this.stage3, api, recs);
     return recs;
@@ -956,12 +973,45 @@ export class GitHub extends Provider {
     });
     await runTimes(this.stage3, api, out.filter((c) => c.entity === "WorkflowRun").map((c) => c.record));
     if (missing.length) {
-      for (const r of api.ctx.db.raw<{ entity: string; external_id: string; display: string }>(
-        `SELECT entity, external_id, display FROM external_record WHERE connection_id = ? AND ${ANY_KIND_SQL} AND deleted = 0
-           AND external_id IN (SELECT value FROM json_each(?))`, api.connId, ids(missing))) {
+      const cached = this.cachedOf(api, missing);
+      const away = await this.outOfReach(api, cached);
+      for (const r of cached) {
+        if (away.has(r.external_id)) continue; // its repository left the installation: out of reach, not gone
         // A workflow run or a release out of reach for want of a permission is not gone.
         if (entities.has(r.entity) && kindReadable(api.settings, r.entity)) out.push({ entity: r.entity, record: { id: r.external_id, display: r.display, fields: {}, status: null, version: null, deleted: true }, op: "deleted" });
       }
+    }
+    return out;
+  }
+
+  /** The live cached records of these ids, with their fields (for their repository). */
+  private cachedOf(api: Api, list: string[]): { entity: string; external_id: string; display: string; fields: Obj }[] {
+    if (!list.length) return [];
+    return api.ctx.db.raw<{ entity: string; external_id: string; display: string; repo_id: string | null; repo: string | null; full_name: string | null }>(
+      `SELECT entity, external_id, display, json_extract(fields, '$.repo_id') AS repo_id, json_extract(fields, '$.repo') AS repo,
+         json_extract(fields, '$.full_name') AS full_name FROM external_record WHERE connection_id = ? AND ${ANY_KIND_SQL} AND deleted = 0
+         AND external_id IN (SELECT value FROM json_each(?))`, api.connId, ids(list))
+      .map(({ repo_id, repo, full_name, ...r }) => ({ ...r, fields: { repo_id, repo, full_name } }));
+  }
+
+  /** The ids of cached records that GitHub gave no node for (NOT_FOUND), whose repository the installation no longer
+   *  reaches. GitHub can answer NOT_FOUND, not FORBIDDEN, for a node of a repository that left the installation's
+   *  selection: such a record is out of reach, not deleted (INTG-2). The installation's list of repositories is read
+   *  again first, once in a sync. When that read fails, every record counts as out of reach: the next sync asks again. */
+  private async outOfReach(api: Api, cached: { entity: string; external_id: string; fields: Obj }[]): Promise<Set<string>> {
+    if (!cached.length) return new Set();
+    if (!FRESH_REPOS.has(api)) {
+      try {
+        await this.refreshRepos(api);
+      } catch {
+        return new Set(cached.map((r) => r.external_id));
+      }
+    }
+    const index = new RepoIndex(api.settings);
+    const out = new Set<string>();
+    for (const r of cached) {
+      const repo = r.entity === "Repository" ? index.resolve(r.external_id) : index.ofRecord(r.fields);
+      if (!repo) out.add(r.external_id);
     }
     return out;
   }
@@ -1108,8 +1158,11 @@ export class GitHub extends Provider {
     }
     const since = time(rot.since) ?? time(start) ?? now.getTime();
     const read: string[] = [];
-    for (const name of others.slice(i, i + POLL_REPOS)) {
-      const r = await this.call(api, "GET", `/repos/${name}/pulls`, { params: { state: "all", sort: "updated", direction: "desc", per_page: PAGE }, ok: [404] });
+    // The repositories are asked together (the connection's `maxConcurrency` limits the requests in flight); the
+    // answers are merged in the repositories' order (PERF2-9).
+    const pages = await Promise.all(others.slice(i, i + POLL_REPOS).map((name) =>
+      this.call(api, "GET", `/repos/${name}/pulls`, { params: { state: "all", sort: "updated", direction: "desc", per_page: PAGE }, ok: [404] })));
+    for (const r of pages) {
       if (r.status === 404) continue;
       const list = ((Array.isArray(r.jsonOr([])) ? r.jsonOr([]) : []) as unknown[]).map(obj).filter((x): x is Obj => x !== null)
         .filter((x) => (time(x.updated_at) ?? 0) >= since && text(x.node_id));
@@ -1253,11 +1306,13 @@ export class GitHub extends Provider {
     const vars = { ...repoVars(repos[i])!, first: PAGE, after: after?.after ?? null };
     const labels = splitList(where.labels);
     const since = /^\d{4}-\d{2}-\d{2}/.test(text(where.since)) ? text(where.since).slice(0, 10) : null;
+    // The day starts at the reader's local midnight when the web app sent it (`since_at`), else at UTC midnight.
+    const from = since ? sinceAt({ since, since_at: where.since_at }) ?? `${since}T00:00:00Z` : null;
     let page: Obj | null = null;
     let stop = false;
     if (entity === "Issue") {
       const { data } = await this.gqlChecked(api, () => REPO_ISSUES_QUERY, { ...vars, states: issueStates(where.statuses), labels: labels.length ? labels : null,
-        since: since ? `${since}T00:00:00Z` : null });
+        since: from });
       page = obj(data?.repository?.issues);
     } else if (entity === "PullRequest") {
       const { data } = await this.gqlChecked(api, (checks) => repoPullsQuery({ checks }), { ...vars, states: pullStates(where.statuses), labels: labels.length ? labels : null });
@@ -1271,7 +1326,7 @@ export class GitHub extends Provider {
       const found = normalizeNode(n, normalizeOpts(api));
       if (!found || found.entity !== entity) continue;
       // Pull requests have no `since` in GraphQL: they come newest change first, so the first older one ends the list.
-      if (entity === "PullRequest" && since && text(obj(n)?.updatedAt).slice(0, 10) < since) {
+      if (entity === "PullRequest" && from && !(Date.parse(text(obj(n)?.updatedAt)) >= Date.parse(from))) {
         stop = true;
         break;
       }
@@ -1312,7 +1367,7 @@ export class GitHub extends Provider {
     if (where.parents?.length) return null;
     if (entity === "Repository") return where.active ? null : reposOf(api.settings).length;
     if (entity !== "Issue" && entity !== "PullRequest") return null;
-    const queries = searchQueries(entity, { statuses: where.statuses, since: where.since, labels: entity === "Issue" ? filterValues(where.labels) : null },
+    const queries = searchQueries(entity, { statuses: where.statuses, since: where.since, sinceAt: sinceAt(where), labels: entity === "Issue" ? filterValues(where.labels) : null },
       this.importRepos(api, where));
     // GitHub's search takes 30 requests a minute: past COUNT_QUERIES the count is unknown (the preview asks to choose
     // repositories).
@@ -1454,6 +1509,14 @@ export class GitHub extends Provider {
     if (text(values.type)) body.type = text(values.type);
     const made = (obj((await this.call(api, "POST", `/repos/${repo}/issues`, { json: body })).jsonOr({})) ?? {}) as Obj;
     return this.reread(api, entity, text(made.node_id));
+  }
+
+  /** Board values in a title, a description or release notes pass `escapeValue` (CLAUDE.md, "Safety rules"): a value
+   *  that a person typed in a cell then mentions nobody and links or closes no issue. Lists and people stay as they are.
+   *  GitHub shows a milestone's title and a release's name as plain text, and a step finds a milestone by its title:
+   *  these stay as they are. */
+  override valueEscape(entity: string, key: string): ((text: string) => string) | null {
+    return MARKDOWN_FIELDS.has(key) && !PLAIN_FIELDS.has(`${entity}.${key}`) ? escapeValue : null;
   }
 
   /** Assignees and asked reviewers name GitHub accounts: a People column's token gives the linked accounts of its

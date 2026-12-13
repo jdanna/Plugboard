@@ -21,8 +21,8 @@ import { fileHref, filePath, openFile, useFileUrl } from "../lib/files";
 import { tabLeaves } from "../lib/indent";
 import type { FileRef, Me, NotebookRefs, Row, User } from "../lib/types";
 import { findRefs, type PagePick, type RefPick } from "../lib/refs";
-import { colorStyle, copy, cx, formatBytes } from "../lib/util";
-import { FILE_URL, fileUrl, notebookExtensions, pastedRef, tidyEnd, type PageRefKind, type RefKind } from "./markdown";
+import { colorStyle, copy, cx, formatBytes, modShortcut } from "../lib/util";
+import { FILE_URL, fileUrl, notebookExtensions, pastedRef, pasteHasText, tidyEnd, type PageRefKind, type RefKind } from "./markdown";
 import { tabKeys } from "./tabKeys";
 
 interface RefActions {
@@ -158,11 +158,12 @@ export const NotebookEditor = forwardRef<NotebookEditorHandle, {
       handlePaste: (view, event) => {
         const files = [...(event.clipboardData?.files ?? [])];
         if (!view.editable || !editorRef.current) return false;
-        if (files.length) {
+        const text = event.clipboardData?.getData("text/plain") ?? "";
+        // Files go up only when the paste holds no text: copied cells come with a picture of themselves too.
+        if (files.length && !pasteHasText(event.clipboardData?.getData("text/html") ?? "", text, files.map((f) => f.name))) {
           void upload(editorRef.current, files);
           return true;
         }
-        const text = event.clipboardData?.getData("text/plain") ?? "";
         const ref = pastedRef(text, location.origin);
         if (!ref || view.state.selection.$from.parent.type.spec.code) return false;
         void pasteRef(editorRef.current, ref, text);
@@ -223,6 +224,18 @@ const isInlineImage = (type: string) => type.startsWith("image/") && type !== "i
 
 /** Images show only when they're Plugboard files; others become a link, so opening a notebook never calls other servers.
  *  While editing, a corner handle sets the width (double-click it for the original size). */
+/** The narrowest an image can be made, in px. */
+const IMAGE_MIN = 60;
+
+/** The width that a key gives the image handle (null: the key does nothing): ← and → step 10 px, Home and End go to the
+ *  ends. Always between IMAGE_MIN and `max` (the editor's width). */
+export function imageKeyWidth(key: string, now: number, max: number): number | null {
+  const step = key === "ArrowLeft" || key === "ArrowDown" ? -10 : key === "ArrowRight" || key === "ArrowUp" ? 10 : 0;
+  const to = key === "Home" ? IMAGE_MIN : key === "End" ? max : step ? now + step : null;
+  if (to === null) return null;
+  return Math.round(Math.min(Math.max(max, IMAGE_MIN), Math.max(IMAGE_MIN, to)));
+}
+
 function ImageView({ node, editor, selected, updateAttributes }: NodeViewProps) {
   const src = String(node.attrs.src ?? "");
   const [dragWidth, setDragWidth] = useState<number | null>(null);
@@ -247,7 +260,7 @@ function ImageView({ node, editor, selected, updateAttributes }: NodeViewProps) 
     const max = editor.view.dom.clientWidth;
     let next = Math.round(startW);
     const move = (ev: PointerEvent) => {
-      next = Math.round(Math.min(max, Math.max(60, startW + ev.clientX - startX)));
+      next = Math.round(Math.min(max, Math.max(IMAGE_MIN, startW + ev.clientX - startX)));
       setDragWidth(next);
     };
     const up = () => {
@@ -263,8 +276,18 @@ function ImageView({ node, editor, selected, updateAttributes }: NodeViewProps) 
     <NodeViewWrapper className={cx("notebook-image", selected && "selected")} data-drag-handle>
       <img src={url ?? undefined} alt={node.attrs.alt ?? ""} loading="lazy" draggable={false} style={width ? { width } : undefined} />
       {editor.isEditable && (
-        <span className="image-resize" role="slider" aria-label="Image width" aria-valuenow={width ?? undefined}
-          title="Drag to resize. Double-click for the original size." onPointerDown={startResize}
+        <span className="image-resize" role="slider" tabIndex={0} aria-label="Image width" aria-valuenow={width ?? undefined}
+          aria-valuemin={IMAGE_MIN} aria-valuemax={editor.view.dom.clientWidth || undefined} aria-valuetext={width ? `${width} pixels` : "Original size"}
+          title="Drag to resize, or use ← and →. Double-click for the original size." onPointerDown={startResize}
+          onKeyDown={(e) => {
+            // The keyboard's way to resize: 10 px a step, Home for the smallest, End for the full width.
+            const img = e.currentTarget.parentElement?.querySelector("img");
+            const next = img && imageKeyWidth(e.key, Math.round(img.getBoundingClientRect().width), editor.view.dom.clientWidth);
+            if (!next) return;
+            e.preventDefault();
+            e.stopPropagation();
+            updateAttributes({ width: next });
+          }}
           onDoubleClick={() => updateAttributes({ width: null })} />
       )}
       {dragWidth !== null && <span className="image-size">{dragWidth}px</span>}
@@ -529,8 +552,8 @@ function Toolbar({ editor, onFiles }: { editor: TEditor; onFiles: (files: File[]
       <B icon="format-header-2" label="Heading 2" on={s.h2} disabled={s.table} run={() => chain().toggleHeading({ level: 2 }).run()} />
       <B icon="format-header-3" label="Heading 3" on={s.h3} disabled={s.table} run={() => chain().toggleHeading({ level: 3 }).run()} />
       <span className="sep" />
-      <B icon="format-bold" label="Bold (⌘B)" on={s.bold} run={() => chain().toggleBold().run()} />
-      <B icon="format-italic" label="Italic (⌘I)" on={s.italic} run={() => chain().toggleItalic().run()} />
+      <B icon="format-bold" label={`Bold (${modShortcut("B")})`} on={s.bold} run={() => chain().toggleBold().run()} />
+      <B icon="format-italic" label={`Italic (${modShortcut("I")})`} on={s.italic} run={() => chain().toggleItalic().run()} />
       <B icon="format-strikethrough" label="Strikethrough" on={s.strike} run={() => chain().toggleStrike().run()} />
       <B icon="code-tags" label="Inline code" on={s.code} run={() => chain().toggleCode().run()} />
       <B icon="link-variant" label="Link" on={s.link} run={setLink} />

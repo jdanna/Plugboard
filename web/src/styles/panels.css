@@ -153,7 +153,10 @@ input.sub-node-title:focus { border-color: rgba(var(--accent-rgb), 0.6); backgro
 }
 .flow-node-title { font-weight: 650; font-size: 13.5px; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .flow-node-detail { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.flow-node-add { align-self: flex-start; margin: 4px 0 -3px -6px; }
+/* A node's own button ("+ Path") is drawn in the card's room at the bottom, but it is not inside the card's element. */
+.flow-node-box { position: relative; flex: none; }
+.flow-node.has-extra { padding-bottom: 42px; }
+.flow-node-extra { position: absolute; left: 6px; bottom: 8px; }
 .flow-path-badge {
   width: 20px; height: 20px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center;
   font-size: 11.5px; font-weight: 800; background: rgb(var(--c)); color: var(--on-fill);

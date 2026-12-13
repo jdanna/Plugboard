@@ -22,7 +22,7 @@ import { sourceColumns, type SourceRows } from "./chartData";
 import { connections, correlateAll, linkOf, unmatched, type Linked } from "./correlate";
 import { NewItemDialog } from "./CorrelateNew";
 import { useFrame, useWidgetSearch, WidgetFrame } from "./frame";
-import { boardsTitle, ColumnList, ColumnSelect, MissingHint, SourceList, SummaryColumns, useSources, useSourceControls, useWidgetSettings, type SetupProps } from "./sources";
+import { boardsTitle, ColumnList, ColumnSelect, MissingHint, SourceList, sourcesFailed, SummaryColumns, useSources, useSourceControls, useWidgetSettings, type SetupProps } from "./sources";
 import { COUNT, type CorrelateWidget, type Source } from "./types";
 
 const PAGE = 100;
@@ -54,7 +54,7 @@ export function CorrelateWidgetView({ widget }: { widget: CorrelateWidget }) {
   const { openRow } = useRowParam();
   const { onChange, editable } = useFrame();
   const search = useWidgetSearch("Search");
-  const { data, loading, missing } = useSources(widget.sources);
+  const { data, loading, missing, error: loadError, retry } = useSources(widget.sources);
   const settings = useWidgetSettings(widget, CorrelateSetup);
   const controls = useSourceControls(widget, data, { sort: true });
   const primary = data[0]?.source === widget.sources[0] ? data[0] : undefined;
@@ -105,7 +105,8 @@ export function CorrelateWidgetView({ widget }: { widget: CorrelateWidget }) {
         editable && { kind: "check", label: "Only items with a match", checked: !!widget.matched_only, onChange: (v) => onChange({ matched_only: v }, true) },
         { kind: "separator" }]}>
       {loading ? <Skeleton rows={Math.max(2, widget.h - 4)} /> : !primary || !others.length || !pctx ? (
-        <p className="hint">{missing ? "The boards this widget reads couldn't be loaded." : "…"}</p>
+        sourcesFailed(loadError) ? <MissingHint count={missing} error={loadError} retry={retry} />
+          : <p className="hint">{missing ? "The boards this widget reads couldn't be loaded." : "…"}</p>
       ) : !linked.length ? (
         <p className="hint">The column linking these boards has been deleted. Choose another in the widget's settings.</p>
       ) : (
@@ -113,7 +114,7 @@ export function CorrelateWidgetView({ widget }: { widget: CorrelateWidget }) {
           {broken.length > 0 && (
             <p className="hint">The column linking {broken.join(" and ")} has been deleted. Choose another in the widget's settings.</p>
           )}
-          <MissingHint count={missing} />
+          <MissingHint count={missing} error={loadError} retry={retry} />
           <table className={cx("corr-table snap-table", [...pf, ...cols.flatMap((fs, j) => (sums[j] ? [] : fs))].some(fills) && "corr-stretch")}>
             <thead>
               <tr className="corr-boards">

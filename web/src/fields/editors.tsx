@@ -1,12 +1,13 @@
 /** Interactive cell editors. Each receives the current value and an async `onChange`. */
 import {
-  CheckIcon, ChevronDownIcon, ClockIcon, Cross2Icon, DotsHorizontalIcon, DownloadIcon, Pencil1Icon, PlayIcon, PlusIcon, StopIcon, TrashIcon, UploadIcon,
+  CheckIcon, ChevronDownIcon, ClockIcon, Cross2Icon, DotsHorizontalIcon, DownloadIcon, EnterFullScreenIcon, Pencil1Icon, PlayIcon, PlusIcon, StopIcon, TrashIcon,
+  UploadIcon,
 } from "@radix-ui/react-icons";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { DropdownMenu, Popover } from "radix-ui";
-import { cloneElement, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { cloneElement, Suspense, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { findField, useBoardCtx } from "../board/context";
+import { BoardContext, findField, useBoardCtx } from "../board/context";
 import { RefTextarea } from "../board/RefTextarea";
 import { FitItems } from "../components/ui/FitItems";
 import { HoverScroll, PopoverBox } from "../components/ui/HoverScroll";
@@ -19,7 +20,7 @@ import { fileHref, openFile } from "../lib/files";
 import { textareaTabKeys } from "../lib/indent";
 import { entityOf, statusColor } from "../lib/integrations";
 import type { Field, FileRef, RecordOption, RecordValue, Row } from "../lib/types";
-import { COLORS, colorStyle, cx, formatBytes } from "../lib/util";
+import { COLORS, colorStyle, cx, formatBytes, isEnter } from "../lib/util";
 import { numberDraft, parseNumber } from "../lib/numbers";
 import { nativeContextMenu } from "../components/ui/menu";
 import { SearchInput } from "../components/ui/SearchInput";
@@ -43,9 +44,10 @@ export interface EditorProps {
   mode: "grid" | "panel";
 }
 
-function Content({ children, wrap, onClick, className }: { children?: ReactNode; wrap?: boolean; onClick?: () => void; className?: string }) {
+/** `edit`: the mark of the element that edits a cell (board/cellTab.ts): Tab focuses what is inside. */
+function Content({ children, wrap, onClick, className, edit }: { children?: ReactNode; wrap?: boolean; onClick?: () => void; className?: string; edit?: "focus" }) {
   return (
-    <div className={cx("cell-content", wrap && "wrap", className)} onClick={onClick}>
+    <div className={cx("cell-content", wrap && "wrap", className)} onClick={onClick} data-cell-edit={edit}>
       {children}
     </div>
   );
@@ -81,13 +83,19 @@ function onClearKey(e: KeyboardEvent, value: unknown, onChange: EditorProps["onC
 }
 
 /** A search box over a list of choices: the body of the option, people and connection pickers. */
-export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loading, onClear, clearLabel = "Clear", children }: {
+export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loading, stale = false, onClear, clearLabel = "Clear", showChosen = false, children }: {
   q: string; setQ: (q: string) => void; placeholder: string; onEnter?: () => void;
+  /** The highlight starts on the chosen choice (a single select's). Without it, the first ↑ or ↓ goes to the first
+   *  chosen choice. Either way the arrow keys start from the current value, not from the top of the list. */
+  showChosen?: boolean;
   /** Shown above the search box (the chosen items of a multi-select). */
   chosen?: ReactNode;
   /** Shown in place of the list when it has nothing to show. */
   empty?: ReactNode;
   loading?: boolean;
+  /** The list is the answer of an earlier search (the new one waits or loads): ↑, ↓ and Enter do nothing, so they never
+   *  pick a choice of the old list. */
+  stale?: boolean;
   /** Offers a button below the list that clears the value. */
   onClear?: () => void;
   clearLabel?: string;
@@ -97,11 +105,21 @@ export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loadi
   // The choice that ↑ and ↓ highlight, by its place in the list; -1: none. Enter picks it.
   const [active, setActive] = useState(-1);
   const byKey = useRef(false);
+  // Where the first arrow key goes when nothing is highlighted: the chosen choice (-1: none).
+  const start = useRef(-1);
   const choices = () => [...(box.current?.querySelectorAll<HTMLElement>(".option-list button.option-main, .option-list button.option-btn") ?? [])];
   useLayoutEffect(() => {
-    if (!searchSeed) return;
-    setQ(searchSeed);
-    searchSeed = "";
+    if (searchSeed) {
+      setQ(searchSeed);
+      searchSeed = "";
+      return;
+    }
+    const at = choices().findIndex((el) => el.closest(".option-btn")?.getAttribute("data-active") === "true");
+    if (at < 0) return;
+    if (showChosen) {
+      byKey.current = true;
+      setActive(at);
+    } else start.current = at;
   }, []);  // eslint-disable-line react-hooks/exhaustive-deps
   // The choices are the callers' own elements, so the mark is set on the DOM after each render.
   useLayoutEffect(() => {
@@ -116,13 +134,16 @@ export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loadi
   });
   const keys = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.nativeEvent.isComposing) return;
+    if (stale && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter")) { e.preventDefault(); return; }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       const n = choices().length;
       if (!n) return;
       e.preventDefault();
       byKey.current = true;
-      setActive((a) => (e.key === "ArrowDown" ? Math.min(a + 1, n - 1) : a < 0 ? n - 1 : Math.max(a - 1, 0)));
-    } else if (e.key === "Enter") {
+      const from = start.current;
+      start.current = -1;
+      setActive((a) => (a < 0 && from >= 0 && from < n ? from : e.key === "ArrowDown" ? Math.min(a + 1, n - 1) : a < 0 ? n - 1 : Math.max(a - 1, 0)));
+    } else if (isEnter(e)) {
       const el = active >= 0 ? choices()[active] : undefined;
       if (el) {
         e.preventDefault();
@@ -133,7 +154,7 @@ export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loadi
   return (
     <div ref={box}>
       {chosen}
-      <input className="input" placeholder={placeholder} autoFocus value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); }} {...nativeContextMenu}
+      <input className="input" placeholder={placeholder} autoFocus value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); start.current = -1; }} {...nativeContextMenu}
         onKeyDown={keys} />
       <HoverScroll className="option-list">
         {loading && <div style={{ padding: 8 }}><Spinner /></div>}
@@ -193,16 +214,18 @@ function LazyPopover({ children, content, className, open, onOpenChange }: {
 
 /** A cell whose editor opens in a popover; always shows a caret so it can be opened even when full. */
 function PopoverCell({
-  children, content, mode, wide, open, onOpenChange, label, caret,
+  children, content, mode, wide, open, onOpenChange, label, caret, tabOpens = true,
 }: {
   children: ReactNode; content: ReactNode; mode: "grid" | "panel"; wide?: boolean; open?: boolean; onOpenChange?: (o: boolean) => void; label: string;
   /** In place of the chevron (long text's expand button, which stops its own clicks). */
   caret?: ReactNode;
+  /** Tab into the cell opens the popover (board/cellTab.ts). Not for long text and files: Tab only focuses them. */
+  tabOpens?: boolean;
 }) {
   return (
     <LazyPopover open={open} onOpenChange={onOpenChange} className={cx("popover", wide && "wide")} content={content}>
       <div className={cx("cell-content popover-cell", mode === "panel" && "wrap")} role="button" tabIndex={0} aria-label={`Edit ${label}`}
-        onKeyDown={(e) => { popoverTriggerKeys(e, mode === "panel", mode === "panel"); }}>
+        data-cell-edit={tabOpens ? "open" : "focus"} onKeyDown={(e) => { popoverTriggerKeys(e, mode === "panel", mode === "panel"); }}>
         {/* One line in tables and cards: what doesn't fit becomes "+N"; the popover lists everything. */}
         {mode === "grid" ? <FitItems>{children}</FitItems> : <span className="cell-items">{children}</span>}
         {caret ?? <span className="cell-caret" aria-hidden><ChevronDownIcon /></span>}
@@ -310,7 +333,7 @@ function PlainTextEditor({ field, value, onChange, mode, inputMode, numeric = fa
         onKeyDown={(e) => {
           // Tab has no commit here: the blur that follows it commits. A commit first would take the input out of the
           // page before the browser moves the focus, and the focus would land on this field again.
-          if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
+          if (isEnter(e) && !e.metaKey && !e.ctrlKey) {
             e.preventDefault();
             commit(true);
           }
@@ -334,6 +357,7 @@ function PlainTextEditor({ field, value, onChange, mode, inputMode, numeric = fa
       tabIndex={0}
       role="button"
       aria-label={`${field.name}: ${current || "empty"}. Press Enter to edit`}
+      data-cell-edit="open"
       onClick={() => start()}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === "F2") {
@@ -366,6 +390,8 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
   // What the quick editor opened with: only edits made there are saved, not over a change that came in meanwhile.
   const [start, setStart] = useState("");
   const ctx = useBoardCtx();
+  const anchor = useRef<HTMLDivElement>(null);
+  const quickId = useId();
   // The quick editor's draft, saved if the cell unmounts while it is open.
   const unsaved = useSaveOnUnmount();
   useLayoutEffect(() => {
@@ -374,12 +400,8 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
   const openLarge = (start: string | null = null) => { setFrom(start); setOpen(true); };
   const html = isHtmlColumn(field);
   const dialog = <LongTextDialogMount open={open} onOpenChange={setOpen} field={field} row={row} value={from ?? text} canEdit onSave={(v) => onChange(v)} />;
-  if (mode === "panel") return <>{text ? <LongTextPanel value={text} html={html} canEdit onOpen={() => openLarge()} /> : (
-    <div className="cell-content wrap long-text-empty" role="button" tabIndex={0} aria-label={`Edit ${field.name}`} onClick={() => openLarge()}
-      onKeyDown={popoverTriggerKeys}><Placeholder>Empty</Placeholder></div>
-  )}{dialog}</>;
-  const lines = (html ? htmlPreview(text) : markdownPreview(text, memberNames(ctx.members))).split("\n");
-  const quickKeys = (e: React.KeyboardEvent<HTMLTextAreaElement>) => { textareaTabKeys(e); if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) closeQuick(); };
+  // Tab leaves the quick editor for the next field (board/cellTab.ts, before this sees the key); ⌘/Ctrl+Enter closes it.
+  const quickKeys = (e: React.KeyboardEvent<HTMLTextAreaElement>) => { textareaTabKeys(e); if (isEnter(e) && (e.metaKey || e.ctrlKey)) closeQuick(); };
   const openQuick = () => {
     setDraft(text);
     setStart(text);
@@ -390,6 +412,58 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
     if (draft !== start) void onChange(draft || null).catch(() => undefined);
     setQuick(false);
   };
+  const quickEditor = (
+    <>
+      {html ? (
+        <textarea className="textarea long-text-quick" autoFocus rows={8} defaultValue={text} onChange={(e) => setDraft(e.target.value)}
+          {...nativeContextMenu} aria-label={field.name} spellCheck={false} onKeyDown={quickKeys} />
+      ) : (
+        <RefTextarea className="textarea long-text-quick" autoFocus rows={8} value={text} onChange={setDraft} workspaceId={ctx.rootBoard.workspace_id}
+          members={ctx.members} {...nativeContextMenu}
+          aria-label={field.name} spellCheck onFocus={(e) => { const t = e.currentTarget; t.setSelectionRange(t.value.length, t.value.length); t.scrollTop = t.scrollHeight; }}
+          onKeyDown={quickKeys} />
+      )}
+      <div className="long-text-quick-foot">
+        <span className="hint" title="Saves when closed, or with ⌘/Ctrl + Enter">{html ? "HTML as text · saves when closed" : "Markdown, @ to mention or link · saves when closed"}</span>
+        <button type="button" className="btn ghost sm" onClick={() => { const d = draft; closeQuick(); openLarge(d); }}>
+          <MdiIcon name="arrow-expand" size={14} /> Full editor
+        </button>
+      </div>
+    </>
+  );
+  if (mode === "panel") {
+    // A press opens the large editor, as before; a click without a pointer (Tab from the field before, Enter) opens the
+    // quick editor under the box, so the next Tab goes on to the next field.
+    const quickOpen = (e: React.MouseEvent) => { if (e.detail === 0) openQuick(); };
+    return (
+      <>
+        <Popover.Root open={quick} onOpenChange={(o) => { if (o) openQuick(); else closeQuick(); }}>
+          <Popover.Anchor asChild>
+            {text ? (
+              <div ref={anchor} className="long-text-cell" tabIndex={0} role="group" aria-label={`${field.name}. Press Enter to edit`} aria-controls={quick ? quickId : undefined}
+                data-cell-edit="open" onClick={quickOpen} onKeyDown={(e) => { popoverTriggerKeys(e); }}>
+                <LongTextPanel value={text} html={html} canEdit onOpen={() => openLarge()} />
+              </div>
+            ) : (
+              <div ref={anchor} className="cell-content wrap long-text-empty" role="button" tabIndex={0} aria-label={`Edit ${field.name}`}
+                aria-controls={quick ? quickId : undefined} data-cell-edit="open"
+                onClick={(e) => (e.detail === 0 ? openQuick() : openLarge())} onKeyDown={(e) => { popoverTriggerKeys(e); }}>
+                <Placeholder>Empty</Placeholder>
+              </div>
+            )}
+          </Popover.Anchor>
+          <Popover.Portal>
+            <PopoverBox id={quickId} className="popover wide" sideOffset={4} align="start" collisionPadding={8}
+              onCloseAutoFocus={(e) => e.preventDefault()} onEscapeKeyDown={() => requestAnimationFrame(() => anchor.current?.focus())}>
+              {quickEditor}
+            </PopoverBox>
+          </Popover.Portal>
+        </Popover.Root>
+        {dialog}
+      </>
+    );
+  }
+  const lines = (html ? htmlPreview(text) : markdownPreview(text, memberNames(ctx.members))).split("\n");
   return (
     <>
       <PopoverCell mode={mode} wide label={field.name} open={quick}
@@ -401,25 +475,7 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
             <MdiIcon name="arrow-expand" size={13} />
           </button>
         }
-        content={
-          <>
-            {html ? (
-              <textarea className="textarea long-text-quick" autoFocus rows={8} defaultValue={text} onChange={(e) => setDraft(e.target.value)}
-                {...nativeContextMenu} aria-label={field.name} spellCheck={false} onKeyDown={quickKeys} />
-            ) : (
-              <RefTextarea className="textarea long-text-quick" autoFocus rows={8} value={text} onChange={setDraft} workspaceId={ctx.rootBoard.workspace_id}
-                members={ctx.members} {...nativeContextMenu}
-                aria-label={field.name} spellCheck onFocus={(e) => { const t = e.currentTarget; t.setSelectionRange(t.value.length, t.value.length); t.scrollTop = t.scrollHeight; }}
-                onKeyDown={quickKeys} />
-            )}
-            <div className="long-text-quick-foot">
-              <span className="hint" title="Saves when closed, or with ⌘/Ctrl + Enter">{html ? "HTML as text · saves when closed" : "Markdown, @ to mention or link · saves when closed"}</span>
-              <button type="button" className="btn ghost sm" onClick={() => { const d = draft; closeQuick(); openLarge(d); }}>
-                <MdiIcon name="arrow-expand" size={14} /> Full editor
-              </button>
-            </div>
-          </>
-        }>
+        content={quickEditor}>
         {text ? <span className="truncate">{lines[0] + (lines.length > 1 ? " …" : "")}</span> : <Placeholder>{""}</Placeholder>}
       </PopoverCell>
       {dialog}
@@ -475,7 +531,7 @@ function LongTextReader({ field, row, value }: { field: Field; row: Row; value: 
 // ── simple toggles ────────────────────────────────────────────────────────
 export function CheckboxEditor({ value, onChange, field }: EditorProps) {
   return (
-    <Content className="center">
+    <Content className="center" edit="focus">
       <Checkbox checked={!!value} onChange={(v) => onChange(v)} label={field.name} />
     </Content>
   );
@@ -485,9 +541,10 @@ export function RatingEditor({ field, value, onChange }: EditorProps) {
   const max = field.config.max ?? 5;
   return (
     <Content>
-      <span className="stars">
+      <span className="stars" role="group" data-cell-edit="focus" aria-label={`${field.name}: ${value ? `${value} of ${max}` : "no rating"}`}>
         {Array.from({ length: max }, (_, i) => (
-          <button key={i} className={`star ${i < (value ?? 0) ? "on" : ""}`} onClick={() => onChange(value === i + 1 ? null : i + 1)} aria-label={`${i + 1} stars`}>
+          <button key={i} className={`star ${i < (value ?? 0) ? "on" : ""}`} onClick={() => onChange(value === i + 1 ? null : i + 1)}
+            aria-label={`${i + 1} ${i === 0 ? "star" : "stars"}`} aria-pressed={value === i + 1}>
             ★
           </button>
         ))}
@@ -510,7 +567,7 @@ export function DateEditor({ field, value, onChange, mode }: EditorProps) {
   const [adding, setAdding] = useState(false);
   const same = (x: DateParts, y: DateParts) => x.date === y.date && (!x.date || x.time === y.time);
   const changed = !same(start, loaded.current[0]) || !same(end, loaded.current[1]);
-  const save = () => void onChange(joinRange(fromDateParts(start), fromDateParts(end))).catch(() => undefined);
+  const save = () => void onChange(joinRange(fromDateParts(start, withTime), fromDateParts(end, withTime))).catch(() => undefined);
   // The open popover's changes, saved if the cell unmounts before it closes.
   const unsaved = useSaveOnUnmount();
   useLayoutEffect(() => { unsaved.current = open && changed ? save : null; });
@@ -527,7 +584,7 @@ export function DateEditor({ field, value, onChange, mode }: EditorProps) {
     }
     setOpen(o);
   };
-  const keys = (e: KeyboardEvent<HTMLInputElement>) => e.key === "Enter" && toggle(false);
+  const keys = (e: KeyboardEvent<HTMLInputElement>) => isEnter(e) && toggle(false);
   const changeStart = (p: DateParts) => { setStart(p); if (end.date && p.date > end.date) setEnd({ ...end, date: p.date }); };
   return (
     <LazyPopover open={open} onOpenChange={toggle} className="popover date-range" content={
@@ -545,7 +602,7 @@ export function DateEditor({ field, value, onChange, mode }: EditorProps) {
         </div>
       </>
     }>
-      <div className={cx("cell-content", mode === "panel" && "wrap")} tabIndex={0} role="button" aria-label={`Edit ${field.name}`}
+      <div className={cx("cell-content", mode === "panel" && "wrap")} tabIndex={0} role="button" aria-label={`Edit ${field.name}`} data-cell-edit="open"
         onKeyDown={(e) => popoverTriggerKeys(e, mode === "panel") || onClearKey(e, value, onChange)}>
         {value ? <View field={field} value={value} /> : <Placeholder>{mode === "panel" ? "Pick a date" : ""}</Placeholder>}
       </div>
@@ -604,7 +661,8 @@ function useOptionEditing(field: Field) {
   };
 }
 
-function OptionRow({ field, o, active, onToggle, canManage }: { field: Field; o: Opt; active: boolean; onToggle: () => void; canManage: boolean }) {
+/** `onToggle` hears whether the press came from the keyboard (a click without a pointer: Enter in the search box). */
+function OptionRow({ field, o, active, onToggle, canManage }: { field: Field; o: Opt; active: boolean; onToggle: (byKey: boolean) => void; canManage: boolean }) {
   const [editing, setEditing] = useState(false);
   const edit = useOptionEditing(field);
   if (editing) {
@@ -612,13 +670,13 @@ function OptionRow({ field, o, active, onToggle, canManage }: { field: Field; o:
       <div className="option-btn">
         <input className="input" autoFocus defaultValue={o.label} style={{ minHeight: 30, padding: "3px 8px" }} {...nativeContextMenu}
           onBlur={(e) => { setEditing(false); edit.rename(o, e.target.value); }}
-          onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setEditing(false); e.stopPropagation(); }} />
+          onKeyDown={(e) => { if (isEnter(e)) (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setEditing(false); e.stopPropagation(); }} />
       </div>
     );
   }
   return (
     <div className="option-btn option-row" data-active={active}>
-      <button className="option-main" onClick={onToggle}>
+      <button className="option-main" onClick={(e) => onToggle(e.detail === 0)}>
         <Pill color={o.color}>{o.label}</Pill>
         {active && <span className="check"><CheckIcon /></span>}
       </button>
@@ -652,7 +710,7 @@ function OptionRow({ field, o, active, onToggle, canManage }: { field: Field; o:
 function OptionPicker({
   field, selected, multiple, onToggle, onCreate, onClear,
 }: {
-  field: Field; selected: string[]; multiple: boolean; onToggle: (id: string) => void; onCreate: (label: string) => void; onClear: () => void;
+  field: Field; selected: string[]; multiple: boolean; onToggle: (id: string, byKey?: boolean) => void; onCreate: (label: string) => void; onClear: () => void;
 }) {
   const { canEdit } = useBoardCtx();
   const [q, setQ] = useState("");
@@ -662,7 +720,7 @@ function OptionPicker({
   const chosen = selected.map((id) => options.find((o) => o.id === id)).filter(Boolean) as Opt[];
   const canCreate = !!q.trim() && !exact && field.config.auto_create !== false;
   return (
-    <SearchList q={q} setQ={setQ} placeholder={field.config.auto_create === false ? "Search…" : "Search or create…"}
+    <SearchList q={q} setQ={setQ} placeholder={field.config.auto_create === false ? "Search…" : "Search or create…"} showChosen={!multiple}
       onEnter={() => {
         if (shown.length === 1) onToggle(shown[0].id);
         else if (canCreate) onCreate(q.trim());
@@ -681,7 +739,7 @@ function OptionPicker({
       empty={!shown.length && !q && "No options yet — type to create one."}
       onClear={selected.length > 0 ? onClear : undefined} clearLabel={multiple ? "Clear all" : "Clear"}>
       {shown.map((o) => (
-        <OptionRow key={o.id} field={field} o={o} active={selected.includes(o.id)} onToggle={() => onToggle(o.id)} canManage={canEdit && !o.pending} />
+        <OptionRow key={o.id} field={field} o={o} active={selected.includes(o.id)} onToggle={(byKey) => onToggle(o.id, byKey)} canManage={canEdit && !o.pending} />
       ))}
       {canCreate && (
         <button className="option-btn" onClick={() => { onCreate(q.trim()); setQ(""); }}>
@@ -726,7 +784,8 @@ export function SingleSelectEditor({ field: column, value, onChange, mode }: Edi
       field={field}
       multiple={false}
       selected={value ? [value] : []}
-      onToggle={(id) => { setOpen(false); onChange(id === value ? null : id); }}
+      // A click on the chosen option clears it; Enter on it (the list opens with it highlighted) keeps it.
+      onToggle={(id, byKey) => { setOpen(false); if (id !== value || !byKey) onChange(id === value ? null : id); }}
       onCreate={create}
       onClear={() => { setOpen(false); onChange(null); }}
     />
@@ -740,7 +799,7 @@ export function SingleSelectEditor({ field: column, value, onChange, mode }: Edi
   }
   return (
     <LazyPopover open={open} onOpenChange={setOpen} className="popover" content={picker}>
-      <div className={cx("status-cell", !opt && "is-empty")} style={colorStyle(opt?.color)} role="button" tabIndex={0} aria-label={`Edit ${field.name}`}
+      <div className={cx("status-cell", !opt && "is-empty")} style={colorStyle(opt?.color)} role="button" tabIndex={0} aria-label={`Edit ${field.name}`} data-cell-edit="open"
         onKeyDown={(e) => popoverTriggerKeys(e) || onClearKey(e, value, onChange)}>
         <span className="truncate">{opt?.label ?? ""}</span>
         <span className="cell-caret" aria-hidden><ChevronDownIcon /></span>
@@ -822,11 +881,15 @@ export function FileEditor({ field, value, row, onChange, mode }: EditorProps) {
     <PopoverCell
       mode={mode}
       wide
+      tabOpens={false}
       label={field.name}
       content={
         <>
           <div
             className={cx("drop-zone", over && "over")}
+            // A control of its own for the keyboard: the file input is hidden.
+            role="button" tabIndex={0} aria-label={`Upload files to ${field.name}`}
+            onKeyDown={(e) => { if (isEnter(e) || e.key === " ") { e.preventDefault(); input.current?.click(); } }}
             onClick={() => input.current?.click()}
             onDragOver={(e) => { e.preventDefault(); setOver(true); }}
             onDragLeave={() => setOver(false)}
@@ -876,10 +939,20 @@ function ConnectionPicker({ field, selected, onChange }: { field: Field; selecte
     onChange(next, next.map((x) => merged.find((o) => o.id === x) ?? { id: x, title: "" }));
   };
   const shown = merged.filter((o) => !q || (o.title ?? "").toLowerCase().includes(q.toLowerCase()) || ids.includes(o.id));
+  // A linked item opens from here too: the chips in the cell answer only a pointer.
+  const openRow = useContext(BoardContext)?.openRow;
   return (
     <SearchList q={q} setQ={setQ} placeholder="Search rows…" loading={options.isLoading} empty={!options.isLoading && !shown.length && "No matching rows"}>
-      {shown.map((o) => (
-        <Choice key={o.id} active={ids.includes(o.id)} onClick={() => toggle(o.id)}>
+      {shown.map((o) => ids.includes(o.id) ? (
+        <div key={o.id} className="option-btn option-row" data-active>
+          <button className="option-main" onClick={() => toggle(o.id)}>
+            <span className="truncate">{o.title}</span>
+            <span className="check"><CheckIcon /></span>
+          </button>
+          {openRow && <button className="btn ghost icon sm" aria-label={`Open ${o.title || "item"}`} title="Open" onClick={() => openRow(o.id)}><EnterFullScreenIcon /></button>}
+        </div>
+      ) : (
+        <Choice key={o.id} active={false} onClick={() => toggle(o.id)}>
           <span className="truncate">{o.title}</span>
         </Choice>
       ))}
@@ -930,7 +1003,11 @@ function ConnectionList({ field, links, picker }: { field: Field; links: Link[];
 
 // ── integration records ───────────────────────────────────────────────────
 /** Records of the column's kind, searched in the service (results are cached server-side, so picking one links it). */
-function RecordPicker({ field, selected, onPick }: { field: Field; selected: RecordValue | null; onPick: (o: RecordOption | null) => void }) {
+function RecordPicker({ field, selected, picking, onPick }: {
+  field: Field; selected: RecordValue | null; onPick: (o: RecordOption | null) => void;
+  /** The id of a choice that is read before it links (`pending`): it shows a spinner. */
+  picking?: string | null;
+}) {
   const [q, setQ] = useState("");
   const debounced = useDebounced(q, 250);
   const meta = useMeta();
@@ -943,13 +1020,16 @@ function RecordPicker({ field, selected, onPick }: { field: Field; selected: Rec
     placeholderData: keepPreviousData, // the list stays while the next search loads
   });
   const found = options.data ?? [];
+  // For 250 ms after a key press the list is the earlier text's answer, and then until the new answer comes.
+  const stale = q !== debounced || options.isPlaceholderData || options.isFetching;
   return (
-    <SearchList q={q} setQ={setQ} placeholder={`Search ${(entity?.label ?? "record").toLowerCase()}s…`} loading={options.isLoading || options.isPlaceholderData}
+    <SearchList q={q} setQ={setQ} placeholder={`Search ${(entity?.label ?? "record").toLowerCase()}s…`} loading={options.isLoading || stale} stale={stale}
       empty={options.error ? errorMessage(options.error) : !options.isLoading && !found.length && `No ${(entity?.label ?? "record").toLowerCase()} matches`}
       onClear={selected ? () => onPick(null) : undefined} clearLabel="Unlink">
       {found.map((o) => (
         <Choice key={o.id} active={o.id === selected?.id} onClick={() => onPick(o)}>
           <span className="truncate grow" title={o.name}>{o.name}</span>
+          {picking === o.id && <Spinner />}
           {o.status && <Pill color={statusColor(entity, o.status)}>{o.status}</Pill>}
         </Choice>
       ))}
@@ -963,18 +1043,27 @@ export function RecordEditor({ field, value, onChange, mode, row }: EditorProps)
   const View = viewFor("record");
   const service = remoteFiles(field);
   const run = useApiAction();
-  /** A hit that the server has not read yet (`pending`: a light search found it) is read first, so the cell can link it. */
+  // A choice being read before it links: the list stays open with a spinner on it, and other picks wait.
+  const [picking, setPicking] = useState<string | null>(null);
+  /** A hit that the server has not read yet (`pending`: a light search found it) is read first, so the cell can link it.
+   *  That read can take seconds (a GitHub pull request). */
   const link = async (o: RecordOption | null) => {
-    if (!o?.pending) return onChange(o?.id ?? null, o ?? null);
-    const read = await run(() => api.post<RecordOption[]>(`/fields/${field.id}/records/pick`, { ids: [o.id] }).then((list) => {
-      if (!list.length) throw new Error("The record is gone, or the connection does not reach it");
-      return list[0];
-    }), { failed: `Couldn't link “${o.name}”` });
-    if (read) return onChange(read.id, read);
+    if (picking) return;
+    if (!o?.pending) { setOpen(false); return onChange(o?.id ?? null, o ?? null); }
+    setPicking(o.id);
+    try {
+      const read = await run(() => api.post<RecordOption[]>(`/fields/${field.id}/records/pick`, { ids: [o.id] }).then((list) => {
+        if (!list.length) throw new Error("The record is gone, or the connection does not reach it");
+        return list[0];
+      }), { failed: `Couldn't link “${o.name}”` });
+      if (read) { setOpen(false); return onChange(read.id, read); }
+    } finally {
+      setPicking(null);
+    }
   };
   const picker = (
     <>
-      <RecordPicker field={field} selected={selected} onPick={(o) => { setOpen(false); void link(o); }} />
+      <RecordPicker field={field} selected={selected} picking={picking} onPick={(o) => void link(o)} />
       {service && <RecordChoose field={field} service={service.service} onOpen={() => setOpen(false)} onPick={(o) => void onChange(o.id, o)} />}
       {service?.uploads && <RecordUpload field={field} row={row} service={service.service} replaces={!!selected && !selected.missing} onDone={() => setOpen(false)} />}
     </>
@@ -1053,7 +1142,7 @@ export function TimeTrackingEditor({ field, value, onChange, mode }: EditorProps
     onChange(draft, { seconds: seconds ?? 0, ...(running ? { started_at: new Date().toISOString() } : {}) });
   };
   return (
-    <div ref={display} className={cx("cell-content timer-cell", mode === "panel" && "wrap")} tabIndex={draft === null ? 0 : -1}
+    <div ref={display} className={cx("cell-content timer-cell", mode === "panel" && "wrap")} tabIndex={draft === null ? 0 : -1} role="group" data-cell-edit="focus"
       aria-label={`${field.name}: ${timer ? formatDuration(total) : "empty"}${running ? ", running" : ""}. Press Enter to edit`}
       onKeyDown={(e) => {
         if (draft !== null || e.target !== e.currentTarget) return;
@@ -1076,7 +1165,7 @@ export function TimeTrackingEditor({ field, value, onChange, mode }: EditorProps
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => commit(false)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !invalid) { e.preventDefault(); commit(true); }
+            if (isEnter(e) && !invalid) { e.preventDefault(); commit(true); }
             if (e.key === "Escape") { e.stopPropagation(); setDraft(null); display.current?.focus(); }
           }} />
       ) : (
@@ -1107,7 +1196,7 @@ export function ButtonEditor({ field, row }: EditorProps) {
     setBusy(false);
   };
   return (
-    <Content className="center">
+    <Content className="center" edit="focus">
       <button className={cx("btn-cell", busy && "firing")} style={colorStyle(field.config.color)} onClick={click} disabled={busy}>
         {field.config.label || "Run"}
       </button>

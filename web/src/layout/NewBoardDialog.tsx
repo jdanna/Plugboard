@@ -8,6 +8,7 @@ import { api } from "../lib/api";
 import { useBoards } from "../lib/hooks";
 import type { BoardSummary } from "../lib/types";
 import type { NewPageProps } from "./NewPageDialog";
+import { isEnter } from "../lib/util";
 
 export function NewBoardDialog({ open, onOpenChange, workspaceId, folderId = null }: NewPageProps) {
   const [name, setName] = useState("");
@@ -39,7 +40,7 @@ export function NewBoardDialog({ open, onOpenChange, workspaceId, folderId = nul
     <Modal open={open} onOpenChange={onOpenChange} title={folder ? `New board in ${folder.name}` : "New board"}
       footer={<><button className="btn ghost" onClick={() => onOpenChange(false)}>Cancel</button><button className="btn primary" disabled={!ready || create.isPending} onClick={() => create.mutate()}>Create board</button></>}>
       <div className="stack">
-        <Field label="Name"><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && ready && create.mutate()} /></Field>
+        <Field label="Name"><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => isEnter(e) && ready && create.mutate()} /></Field>
         <Field label="Start from" hint={mode === "copy" ? "Copies columns, groups, views, subitem columns and automations. No rows." : undefined}>
           <Select value={mode} onChange={(v) => setMode(v as "blank" | "copy")} options={[{ value: "blank", label: "Blank" }, { value: "copy", label: "Copy existing board" }]} />
         </Field>

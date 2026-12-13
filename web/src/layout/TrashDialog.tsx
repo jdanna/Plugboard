@@ -6,9 +6,10 @@ import { Modal, Spinner } from "../components/ui/primitives";
 import { SearchInput } from "../components/ui/SearchInput";
 import { MdiIcon } from "../fields/icons";
 import { api } from "../lib/api";
-import { useApiAction, useDebounced, useTrash } from "../lib/hooks";
-import type { Row, TrashItem, TrashPage } from "../lib/types";
+import { useApiAction, useDebounced, useMe, useTrash } from "../lib/hooks";
+import { isAdmin, type Row, type TrashItem, type TrashPage } from "../lib/types";
 import { timeAgo } from "../lib/util";
+import { useEmptyTrash } from "./emptyTrash";
 import { pageListKeys, pageType } from "./pageTypes";
 
 /** The user menu's Trash: everything deleted in the workspace that this member could restore, whoever deleted it,
@@ -23,6 +24,19 @@ export function TrashDialog({ open, onOpenChange, workspaceId }: { open: boolean
   const pages = trash.data?.pages ?? [];
   const items = pages.flatMap((p) => p.items);
   const purgeDays = pages[0]?.purge_days;
+  // Workspace admins can empty the trash now; the server checks the role too.
+  const workspace = useMe().data?.workspaces.find((w) => w.id === workspaceId);
+  const emptyTrash = useEmptyTrash();
+  const [emptying, setEmptying] = useState(false);
+  const empty = async () => {
+    if (!workspace) return;
+    setEmptying(true);
+    try {
+      await emptyTrash(workspace);
+    } finally {
+      setEmptying(false);
+    }
+  };
 
   const restore = async (it: TrashItem) => {
     setRestoring((s) => new Set(s).add(it.id));
@@ -44,7 +58,13 @@ export function TrashDialog({ open, onOpenChange, workspaceId }: { open: boolean
     <Modal open={open} onOpenChange={onOpenChange} wide title="Trash"
       description={purgeDays ? `Deleted items, boards, notebooks and panes. Each is removed for good ${purgeDays} days after it was deleted.`
         : "Deleted items, boards, notebooks and panes."}>
-      <SearchInput className="trash-search" placeholder="Search the trash" value={q} onChange={setQ} autoFocus />
+      <div className="row trash-tools">
+        <SearchInput className="trash-search grow" placeholder="Search the trash" value={q} onChange={setQ} autoFocus />
+        {workspace && isAdmin(workspace.role) && (
+          <button className="btn sm danger" onClick={empty} disabled={emptying || (!items.length && !trash.hasNextPage && !query)}
+            title="Delete everything in this trash for good">Empty trash</button>
+        )}
+      </div>
       <div className="trash-list" aria-busy={trash.isLoading}>
         {trash.isLoading ? <div className="trash-status"><Spinner /></div>
           : trash.isError ? <p className="trash-status hint">Couldn't load the trash.</p>

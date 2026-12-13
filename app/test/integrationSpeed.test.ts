@@ -8,9 +8,13 @@ import { type RemoteChange, recordData } from "../src/integrations/base";
 import * as connections from "../src/integrations/connections";
 import * as crypto from "../src/integrations/crypto";
 import { getProvider } from "../src/integrations/registry";
+import * as records from "../src/integrations/records";
 import * as sync from "../src/integrations/sync";
-import type { IntegrationConnection } from "../src/models";
-import { board, connection, ctx, db, fresh, recordColumn, row } from "./integrationBaselineWorld";
+import type { Board, IntegrationConnection } from "../src/models";
+import { wakeBoards } from "../src/integrations/wake";
+import { BoardService } from "../src/services/boards";
+import { FieldService } from "../src/services/fields";
+import { admin, automation, board, connection, ctx, db, fresh, recordColumn, row } from "./integrationBaselineWorld";
 
 const OLD = "2026-01-01T00:00:00.000Z";
 type Call = { method: string; url: URL; body: string };
@@ -70,12 +74,160 @@ describe("prune of cached records", () => {
     expect(sync.prune(ctx())).toBe(0);
   });
 
+  it("PERF2-5: a second pass after one that deleted nothing reads no row, and a record unlinked later goes after the time", () => {
+    const qb = connection("quickbooks", "QB");
+    const b = board("B");
+    const invoices = recordColumn(b, qb, "Invoice", "Invoice");
+    for (const id of ["1", "2"]) cache(qb, "Invoice", id);
+    const r1 = row(b, { [invoices.id]: "1" });
+    row(b, { [invoices.id]: "2" });
+    expect(sync.prune(ctx())).toBe(0);
+    const raw = vi.spyOn(db, "raw");
+    expect(sync.prune(ctx())).toBe(0);
+    expect(raw.mock.calls.filter(([q]) => String(q).includes('"row"'))).toEqual([]);
+    raw.mockRestore();
+    // The link goes away: the record stays for the time, then goes.
+    db.run(`UPDATE "row" SET data = '{}' WHERE id = ?`, r1.id);
+    expect(sync.prune(ctx())).toBe(0);
+    expect(sync.prune(ctx(), -1)).toBe(1);
+    expect(cachedIds()).toEqual(["Invoice:2"]);
+  });
+
+  it("PERF2-5: reads only the columns of a connection and kind with an old record", () => {
+    const qb = connection("quickbooks", "QB");
+    const b = board("B");
+    const invoices = recordColumn(b, qb, "Invoice", "Invoice");
+    const customers = recordColumn(b, qb, "Customer", "Customer");
+    cache(qb, "Invoice", "1");
+    cache(qb, "Customer", "1", {}, new Date().toISOString());
+    row(b, { [invoices.id]: "1", [customers.id]: "1" });
+    const raw = vi.spyOn(db, "raw");
+    expect(sync.prune(ctx())).toBe(0);
+    const scans = raw.mock.calls.filter(([q]) => String(q).includes('"row"')).map(([, p]) => String(p));
+    expect(scans).toEqual([`$."${invoices.id}"`]);
+    raw.mockRestore();
+  });
+
   it("reads no row when no record is old", () => {
     const qb = connection("quickbooks", "QB");
     cache(qb, "Invoice", "1", {}, new Date().toISOString());
     const raw = vi.spyOn(db, "raw");
     expect(sync.prune(ctx())).toBe(0);
     expect(raw).not.toHaveBeenCalled();
+  });
+});
+
+describe("PERF2-6: the record cache", () => {
+  it("does not write a record again when nothing changed, and keeps the return value", () => {
+    const qb = connection("quickbooks", "QB");
+    const recs = [recordData("1", "Inv 1", { status: "Open", fields: { total: 5 }, version: "3" }), recordData("2", "Inv 2", { fields: {} })];
+    const first = records.store(ctx(), qb.id, "Invoice", recs);
+    const w = db.writes;
+    const again = records.store(ctx(), qb.id, "Invoice", recs);
+    expect(db.writes).toBe(w);
+    expect(again.map(([s, r, unfed]) => [s?.display, r.external_id, r.pending, unfed])).toEqual([["Inv 1", "1", records.NEW_TO_FEED, true],
+      ["Inv 2", "2", records.NEW_TO_FEED, true]]);
+    expect(again.map(([, r]) => r.id)).toEqual(first.map(([, r]) => r.id));
+    // The feed clears the mark: a write.
+    records.store(ctx(), qb.id, "Invoice", recs, { fed: true });
+    expect(db.writes).toBe(w + 2);
+    const w2 = db.writes;
+    records.store(ctx(), qb.id, "Invoice", recs, { fed: true });
+    expect(db.writes).toBe(w2);
+    // A change: a write of that record only.
+    records.store(ctx(), qb.id, "Invoice", [recordData("1", "Inv 1", { status: "Paid", fields: { total: 5 }, version: "3" }), recs[1]], { fed: true });
+    expect(db.writes).toBe(w2 + 1);
+    expect(db.value("SELECT status FROM external_record WHERE external_id = '1'")).toBe("Paid");
+  });
+
+  it("writes an unchanged record again when it was read more than a day ago, so the prune keeps it", () => {
+    const qb = connection("quickbooks", "QB");
+    cache(qb, "Invoice", "1", {});
+    const before = db.value<string>("SELECT fetched_at FROM external_record WHERE external_id = '1'");
+    records.store(ctx(), qb.id, "Invoice", [recordData("1", "1", { fields: {}, version: "1" })], { fed: true });
+    expect(db.value<string>("SELECT fetched_at FROM external_record WHERE external_id = '1'")! > before!).toBe(true);
+  });
+});
+
+describe("PERF2-7: a connection that nothing uses", () => {
+  const jobs = () => db.value<number>("SELECT COUNT(*) FROM job WHERE kind = 'integration_sync'");
+  const hoursAhead = (c: IntegrationConnection) => (Date.parse(db.get<IntegrationConnection>("integration_connection", c.id)!.next_sync_at!) - Date.now()) / 3_600_000;
+
+  it("gets no sync job from the due pass, and the next look in a day", () => {
+    const qb = connection("quickbooks", "QB");
+    sync.duePass(ctx());
+    expect(jobs()).toBe(0);
+    expect(hoursAhead(qb)).toBeGreaterThan(23);
+  });
+
+  it("its first record column brings the next sync to now, and the due pass then queues one", () => {
+    const qb = connection("quickbooks", "QB");
+    sync.duePass(ctx());
+    const b = board("B");
+    ctx().db.tx(() => new FieldService(ctx(), admin).create(b, "Invoice", "record", { connection_id: qb.id, entity: "Invoice" }));
+    expect(hoursAhead(qb)).toBeLessThanOrEqual(0);
+    sync.duePass(ctx());
+    expect(jobs()).toBe(1);
+  });
+
+  it("a change of a record column brings its next sync to now; no column changes into a record column", () => {
+    const qb = connection("quickbooks", "QB");
+    const b = board("B");
+    const fs = new FieldService(ctx(), admin);
+    const col = ctx().db.tx(() => fs.create(b, "Invoice", "record", { connection_id: qb.id, entity: "Invoice" }));
+    db.run("UPDATE integration_connection SET next_sync_at = ?", new Date(Date.now() + 86_400_000).toISOString());
+    ctx().db.tx(() => fs.update(col, { config: { connection_id: qb.id, entity: "Invoice" } }));
+    expect(hoursAhead(qb)).toBeLessThanOrEqual(0);
+    // A record column is made as one (`typeLocked`): a text column cannot become one, so `onCreated` sees every new use.
+    const plain = ctx().db.tx(() => fs.create(b, "Notes", "text"));
+    expect(() => ctx().db.tx(() => fs.update(plain, { type: "record", config: { connection_id: qb.id, entity: "Invoice" } }))).toThrow(/cannot change type/);
+  });
+
+  it("a copied board, and a board that a restore brings back, wake the connections of its columns and enabled automations", () => {
+    const named = connection("quickbooks", "QB");
+    const col = connection("quickbooks", "QB 2", {}, { account_id: "col" });
+    const off = connection("quickbooks", "QB 3", {}, { account_id: "off" });
+    const b = board("B");
+    automation(b, "Named", { type: "quickbooks.record_changed", connection_id: named.id }, []);
+    automation(b, "Off", { type: "quickbooks.record_changed", connection_id: off.id }, [], { enabled: false });
+    const later = new Date(Date.now() + 86_400_000).toISOString();
+    db.run("UPDATE integration_connection SET next_sync_at = ?", later);
+    // The restore's call: the board's own automations and columns.
+    wakeBoards(ctx(), [b.id]);
+    expect(hoursAhead(named)).toBeLessThanOrEqual(0);
+    expect(hoursAhead(col)).toBeGreaterThan(23);
+    expect(hoursAhead(off)).toBeGreaterThan(23);
+    // A copy of the board (the copy keeps the automation's "on").
+    recordColumn(b, col, "Invoice", "Invoice");
+    db.run("UPDATE integration_connection SET next_sync_at = ?", later);
+    ctx().db.tx(() => new BoardService(ctx(), admin).copyLayout(db.get<Board>("board", b.id)!, "Copy"));
+    expect(hoursAhead(named)).toBeLessThanOrEqual(0);
+    expect(hoursAhead(col)).toBeLessThanOrEqual(0);
+    expect(hoursAhead(off)).toBeGreaterThan(23);
+  });
+
+  it("an enabled automation that names it keeps its syncs; a column keeps them too", () => {
+    const gh = connection("quickbooks", "QB");
+    const b = board("B");
+    automation(b, "Named", { type: "quickbooks.record_changed", connection_id: gh.id }, []);
+    sync.duePass(ctx());
+    expect(jobs()).toBe(1);
+    const other = connection("quickbooks", "QB 2", {}, { account_id: "other" });
+    recordColumn(b, other, "Invoice", "Invoice");
+    db.run("DELETE FROM job");
+    db.run("UPDATE integration_connection SET next_sync_at = NULL");
+    sync.duePass(ctx());
+    expect(jobs()).toBe(2);
+  });
+
+  it("a sync writes the connection in one statement and keeps a refusal's reason", async () => {
+    const c = await ready("quickbooks");
+    db.run("UPDATE integration_connection SET status = 'needs_reauth', last_error = 'Refused' WHERE id = ?", c.id);
+    const spy = vi.spyOn(db, "run");
+    serve(() => ({ QueryResponse: {} }));
+    await sync.sync(ctx(), c, getProvider("quickbooks"));
+    expect(spy.mock.calls.filter(([q]) => /^\s*UPDATE integration_connection/.test(String(q))).length).toBe(1);
+    expect(db.get<IntegrationConnection>("integration_connection", c.id)!.last_error).toBe("Refused");
   });
 });
 
@@ -100,6 +252,28 @@ describe("Dropbox", () => {
     expect(deleted(p.settle(ctx(), c.id, [gone("")]))).toEqual(["deleted:id:1", "deleted:id:2", "deleted:id:3", "deleted:id:4"]);
     expect(deleted(p.settle(ctx(), c.id, [gone("/clients/acme/")]))).toEqual(["deleted:id:1", "deleted:id:2"]);
     expect(p.settle(ctx(), c.id, [seen])).toEqual([seen]);
+  });
+
+  it("settle: a path with an upper-case letter outside A to Z matches its deleted entry (GAPE-7)", () => {
+    const c = connection("dropbox", "D");
+    cache(c, "file", "id:1", { path: "/Ärzte/Datei.PDF" });
+    cache(c, "file", "id:2", { path: "/Übersicht/Plan.pdf" });
+    const p = getProvider("dropbox");
+    expect(deleted(p.settle(ctx(), c.id, [gone("/ärzte")]))).toEqual(["deleted:id:1"]);
+    expect(deleted(p.settle(ctx(), c.id, [gone("/übersicht/plan.pdf")]))).toEqual(["deleted:id:2"]);
+  });
+
+  it("settle: a move is no deletion, whatever the order of its two entries (GAPE-8)", () => {
+    const c = connection("dropbox", "D");
+    cache(c, "file", "id:1", { path: "/a/x.pdf" });
+    const moved: RemoteChange = { entity: "file", record: recordData("id:1", "x.pdf", { fields: { path: "/b/x.pdf" } }), op: "seen" };
+    const p = getProvider("dropbox");
+    expect(deleted(p.settle(ctx(), c.id, [moved, gone("/a/x.pdf")]))).toEqual(["seen:id:1"]);
+    expect(deleted(p.settle(ctx(), c.id, [gone("/a/x.pdf"), moved]))).toEqual(["seen:id:1"]);
+    expect(deleted(p.settle(ctx(), c.id, [moved, gone("/a")]))).toEqual(["seen:id:1"]);
+    // Changed and then deleted at the same path: still a deletion.
+    const edited: RemoteChange = { entity: "file", record: recordData("id:1", "x.pdf", { fields: { path: "/a/x.pdf" } }), op: "seen" };
+    expect(deleted(p.settle(ctx(), c.id, [edited, gone("/a/x.pdf")]))).toEqual(["seen:id:1", "deleted:id:1"]);
   });
 
   it("fetch asks the files together and keeps their order", async () => {

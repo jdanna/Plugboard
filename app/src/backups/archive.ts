@@ -53,6 +53,16 @@ function text(block: Uint8Array, at: number, len: number): string {
   return utf8.decode(block.subarray(at, end));
 }
 
+/** The size of a tar entry from its header: octal, or the base-256 form (first byte 0x80) of an entry above 8 GiB. */
+export function tarSize(h: Uint8Array): number {
+  if (h[124] & 0x80) {
+    let n = 0;
+    for (let i = 125; i < 136; i++) n = n * 256 + h[i];
+    return n;
+  }
+  return parseInt(text(h, 124, 12).trim() || "0", 8);
+}
+
 /** Every entry of a tar, from its headers. */
 async function scan(bytes: ByteSource): Promise<[string, number, number][]> {
   const entries: [string, number, number][] = [];
@@ -69,7 +79,7 @@ async function scan(bytes: ByteSource): Promise<[string, number, number][]> {
     if (h.every((b) => b === 0)) break; // the end of the tar
     const name = text(h, 0, 100);
     const prefix = text(h, 345, 155);
-    const size = parseInt(text(h, 124, 12).trim() || "0", 8);
+    const size = tarSize(h);
     if (!name || Number.isNaN(size)) throw new ArchiveError("That file isn't a Plugboard export");
     entries.push([prefix ? `${prefix}/${name}` : name, at + 512, size]);
     at += 512 + Math.ceil(size / 512) * 512;

@@ -1,5 +1,5 @@
 import { noteResponse } from "../edition";
-import { storedWorkspaceId } from "./storage";
+import { shownWorkspaceId } from "./storage";
 import { noteMaintenance, restoreToken } from "./maintenance";
 
 export class ApiError extends Error {
@@ -53,13 +53,20 @@ export async function publicPicture(path: string): Promise<string> {
   return URL.createObjectURL(await (await fetchBytes(path)).blob());
 }
 
+/** The headers of every signed-in request: this tab's id, and the workspace that this browser shows. The workspace is a
+ *  hint only: a server that keeps each workspace's data apart looks there first (a request whose workspace is only in
+ *  its body). It gives no access, and a server with one database ignores it. `request`, `send` (uploads), `download`
+ *  and `postStream` all send them. A public link's page sends no workspace. */
+export function signedInHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { [CLIENT_HEADER]: CLIENT_ID };
+  const shown = publicLink ? null : shownWorkspaceId();
+  if (shown && /^[0-9a-f-]{36}$/i.test(shown)) headers[WORKSPACE_HEADER] = shown;
+  return headers;
+}
+
 /** `signal`: aborting it closes the request, so the server stops working on it (a row query checks between chunks of rows). */
 async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const init: RequestInit = { method, credentials: "same-origin", headers: { [CLIENT_HEADER]: CLIENT_ID }, signal };
-  // The workspace that this browser shows. It is a hint only: a server that keeps each workspace's data apart looks
-  // there first. It gives no access, and a server with one database ignores it.
-  const shown = publicLink ? null : storedWorkspaceId();
-  if (shown && /^[0-9a-f-]{36}$/i.test(shown)) (init.headers as Record<string, string>)[WORKSPACE_HEADER] = shown;
+  const init: RequestInit = { method, credentials: "same-origin", headers: signedInHeaders(), signal };
   if (publicLink) {
     if (path.startsWith("/api/") || (method !== "GET" && !(method === "POST" && PUBLIC_POSTS.test(path)))) {
       throw new ApiError(403, "Not available on a public page");
@@ -146,7 +153,7 @@ function send<T>(method: "POST" | "PUT", path: string, body: FormData | Blob, on
     }
     const xhr = new XMLHttpRequest();
     xhr.open(method, path.startsWith("/api/") ? path : `/api/v1${path}`);
-    xhr.setRequestHeader(CLIENT_HEADER, CLIENT_ID);
+    for (const [name, value] of Object.entries(signedInHeaders())) xhr.setRequestHeader(name, value);
     // A file without a type: the server then reads the type from the name.
     if (body instanceof Blob && !body.type) xhr.setRequestHeader("Content-Type", "application/octet-stream");
     if (onProgress) xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total); };
@@ -176,7 +183,7 @@ export function rawUploadPath(file: { name: string }, to: { workspace_id: string
 /** POST `body` and save the response as a file, named as the server says (Content-Disposition) or `fallback`. */
 export async function download(path: string, body: unknown, fallback: string): Promise<void> {
   const res = await fetch(`/api/v1${path}`, {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_ID }, body: JSON.stringify(body),
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", ...signedInHeaders() }, body: JSON.stringify(body),
   });
   noteResponse(res);
   if (!res.ok) throw failure(res, safeJson(await res.text()));
@@ -190,7 +197,7 @@ export async function download(path: string, body: unknown, fallback: string): P
  *  as it arrives. Resolves once the answer ends. */
 export async function postStream(path: string, body: unknown, onEvent: (event: unknown) => void): Promise<void> {
   const res = await fetch(`/api/v1${path}`, {
-    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_ID }, body: JSON.stringify(body),
+    method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", ...signedInHeaders() }, body: JSON.stringify(body),
   });
   noteResponse(res);
   if (!res.ok || !res.body) throw failure(res, safeJson(await res.text()));

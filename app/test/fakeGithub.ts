@@ -157,6 +157,9 @@ export class FakeGithub {
   faults: [RegExp, () => Response][] = [];
   /** Largest `nodes(ids:)` batch it accepts (GitHub's limit of 100 is not documented). */
   maxNodes = 100;
+  /** Answer NOT_FOUND (as for a gone node) for a node of a repository that the installation does not reach, the way
+   *  GitHub can hide a private resource. Off: FORBIDDEN. */
+  hideUnreachable = false;
   /** Each GraphQL document it got, with its variables (app/test/githubFakeChecks.test.ts checks them). */
   documents: { op: string; query: string; variables: Obj }[] = [];
   /** The writes it took (method, path, body), for checks of what was sent. */
@@ -628,7 +631,7 @@ export class FakeGithub {
         const nodes = ids.map((id, n) => {
           const node = this.node(id, query, reach);
           // A record of a repository that the installation does not reach (taken out of its selection) is refused, not gone.
-          if (!node && this.exists(id)) errors.push({ type: "FORBIDDEN", path: ["nodes", n], message: "Resource not accessible by integration" });
+          if (!node && this.exists(id) && !this.hideUnreachable) errors.push({ type: "FORBIDDEN", path: ["nodes", n], message: "Resource not accessible by integration" });
           else if (!node) errors.push({ type: "NOT_FOUND", path: ["nodes", n], message: `Could not resolve to a node with the global id of '${id}'` });
           return node;
         });

@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
-import { Editor } from "@tiptap/core";
+import { Editor, type JSONContent } from "@tiptap/core";
 import { describe, expect, it } from "vitest";
-import { notebookExtensions, pastedRef, tidyEnd } from "./markdown";
+import { imageMarkdown, notebookExtensions, pastedRef, pasteHasText, tidyEnd } from "./markdown";
 import { INDENT, tabKeys } from "./tabKeys";
 
 const ID = "0b6f3d1e-6a0f-4c47-9f7e-2d3c4b5a6978";
@@ -28,6 +28,23 @@ describe("notebook Markdown", () => {
     ["sized images", `<img src="/api/v1/files/${FILE}" alt="chart" width="320">`],
   ])("keeps %s", (_, md) => expect(roundTrip(md)).toBe(md));
 
+  it.each([["foo]bar.png"], ["a [draft.png"], ["back\\slash [1].png"], ["plain.png"], ["[[x]].png"]])("keeps a picture named %s after a save and a load", (name) => {
+    const md = roundTrip(imageMarkdown(`/api/v1/files/${FILE}`, name));
+    const editor = new Editor({ extensions: notebookExtensions(), content: md, contentType: "markdown" });
+    try {
+      const find = (n: JSONContent): JSONContent | undefined => n.type === "image" ? n : n.content?.map(find).find(Boolean);
+      const img = find(editor.getJSON());
+      expect(img?.attrs).toMatchObject({ src: `/api/v1/files/${FILE}`, alt: name });
+    } finally {
+      editor.destroy();
+    }
+  });
+
+  it("leaves out a backslash that would escape the end of a picture's name", () => {
+    expect(imageMarkdown("/x", "a\\]b\\")).toBe("![a\\]b](/x)");
+    expect(imageMarkdown("/my file (1).png", "p")).toBe("![p](</my file (1).png>)");
+  });
+
   it("keeps a table with a reference in a cell", () => {
     const md = `| Item | Link |\n| --- | --- |\n| One | {{row:${ID}}} |`;
     expect(roundTrip(md).trim().replace(/ +/g, " ").replace(/-+/g, "-")).toBe(md.replace(/-+/g, "-"));
@@ -35,6 +52,34 @@ describe("notebook Markdown", () => {
   it("lowercases ids", () => expect(roundTrip(`{{row:${ID.toUpperCase()}}}`)).toBe(`{{row:${ID}}}`));
   it("leaves malformed tokens as text", () => {
     for (const md of ["{{row:123}}", "{{user:a b}}", "{{user:}}", `{{rows:${ID}}}`, `{{ row:${ID} }}`]) expect(roundTrip(md)).not.toMatch(/^\{\{(row|board|file):[0-9a-f-]{36}\}\}$/);
+  });
+});
+
+describe("a paste with a file", () => {
+  it("is text when it holds cells from a spreadsheet (HTML and a picture of them)", () => {
+    const html = "<html><head><style>td{}</style></head><body><table><tr><td>Qty</td><td>12</td></tr></table></body></html>";
+    expect(pasteHasText(html, "Qty\t12")).toBe(true);
+  });
+  it("is a file when the HTML holds only the picture", () => {
+    expect(pasteHasText('<meta charset="utf-8"><img src="https://x.example/a.png">', "")).toBe(false);
+    expect(pasteHasText("<!--StartFragment--><img src=x>&nbsp;<!--EndFragment-->", "")).toBe(false);
+  });
+  it("is a file without any text, and text for plain text alone", () => {
+    expect(pasteHasText("", "")).toBe(false);
+    expect(pasteHasText("", "a note")).toBe(true);
+  });
+  it("is a file when the plain text only names the copied files (a file manager's copy)", () => {
+    expect(pasteHasText("", "report.pdf", ["report.pdf"])).toBe(false);
+    expect(pasteHasText("", "/home/sam/Pictures/My Photo.PNG", ["My Photo.png"])).toBe(false);
+    expect(pasteHasText("", "C:\\Users\\sam\\a.png\r\nC:\\Users\\sam\\b.png", ["a.png", "b.png"])).toBe(false);
+    expect(pasteHasText("", "file:///home/sam/My%20Photo.png\nfile:///home/sam/b.png", ["My Photo.png", "b.png"])).toBe(false);
+    expect(pasteHasText("", "x-special/nautilus-clipboard\ncopy\nfile:///tmp/a.png\n", ["a.png"])).toBe(false);
+    expect(pasteHasText("", '"/Users/sam/a b.png"', ["a b.png"])).toBe(false);
+  });
+  it("is text when the plain text says more than the files' names", () => {
+    expect(pasteHasText("", "See report.pdf", ["report.pdf"])).toBe(true);
+    expect(pasteHasText("", "report.pdf\nnotes for Friday", ["report.pdf"])).toBe(true);
+    expect(pasteHasText("", "Qty\t12", ["image.png"])).toBe(true);
   });
 });
 

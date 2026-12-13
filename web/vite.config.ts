@@ -81,6 +81,19 @@ function pdfjs(): Plugin {
   };
 }
 
+/** The API's description (`shared-cases/openapi.json`) as the file `api/openapi.json`, which the app Worker serves at
+ *  `/api/openapi.json` (`OPENAPI_PATH` in app/src/worker.ts). The "API reference" links open it (`API_REFERENCE`). */
+function openapi(): Plugin {
+  return {
+    name: "plugboard-openapi",
+    apply: "build",
+    generateBundle() {
+      const source = readFileSync(join(import.meta.dirname, "..", "shared-cases", "openapi.json"));
+      this.emitFile({ type: "asset", fileName: "api/openapi.json", source });
+    },
+  };
+}
+
 /** Brotli and gzip copies of the built scripts and styles (`assets/`, `pdfjs/`), which Caddy serves as they are
  *  (`file_server { precompressed }`): smaller than its own on-the-fly compression, and nothing to compress per request. */
 function precompress(): Plugin {
@@ -151,7 +164,7 @@ function edition(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [edition(), react(), mdiIcons(), pdfjs(), fontPreload(), precompress()],
+  plugins: [edition(), react(), mdiIcons(), pdfjs(), openapi(), fontPreload(), precompress()],
   build: {
     // Pages, settings sections and big panels are lazy (see App.tsx); keep the largest chunk under this so a static import
     // that drags them back into the first load shows up as a warning.

@@ -14,6 +14,7 @@ import { nextNavPosition } from "../../services/positions";
 import type { HonoEnv } from "../app";
 import { actorOf } from "../deps";
 import { body, uuidParam } from "../validate";
+import * as audit from "../../services/audit";
 
 export const router = new Hono<HonoEnv>();
 
@@ -98,11 +99,13 @@ router.patch("/folders/:folder_id", async (c) => {
       if (!("visibility" in data) && !Object.keys(rest).length) return nav.own(ctx, act, out(f));
     }
     const vchanged = Boolean(visibility) && visibility !== f.visibility;
+    const was = f.visibility;
     if (vchanged) changeVisibility(ctx, f, visibility!, act);
     if (rest.name !== null && rest.name !== undefined) f.name = rest.name.trim();
     if (rest.color !== null && rest.color !== undefined) f.color = rest.color;
     ctx.db.update("board_folder", { name: f.name, color: f.color, updated_at: nowIso() }, "id = ?", f.id);
     changed(ctx, f, act, vchanged);
+    audit.visibilityChanged(ctx, act, "folder", f, was);
     return nav.own(ctx, act, out(f));
   });
   return c.json(result);

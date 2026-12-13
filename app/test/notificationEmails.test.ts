@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { ROW_UPDATED, domainEvent } from "../src/services/events";
 import {
-  MAIL_COUNTS_META, MAIL_PER_CUSTOMER_HOUR, MAIL_PER_RECIPIENT_HOUR, mergeChanges, notifyAddedToWorkspace, notifyEvent, setPrefs, takeMail, undoneChange,
+  DIGEST_JOB, MAIL_COUNTS_META, MAIL_PER_CUSTOMER_HOUR, MAIL_PER_RECIPIENT_HOUR, mergeChanges, sendDigests, notifyAddedToWorkspace, notifyEvent, setPrefs, takeMail, undoneChange,
 } from "../src/services/notifications";
 import { ctx, db, seed } from "./rowQueryWorld";
 
@@ -88,5 +88,23 @@ describe("the hourly limits of notification emails", () => {
     expect(mails).toHaveLength(MAIL_PER_RECIPIENT_HOUR + 1);
     expect(mails.at(-1)!.text).toContain("5 more notifications");
     expect(mails[0].text).not.toContain("more notification");
+  });
+
+  it("sends the held-back count at the start of the next hour when no later email comes", () => {
+    mailOn();
+    const w = seed(2);
+    const person = w.users[1];
+    for (let i = 0; i < MAIL_PER_RECIPIENT_HOUR + 3; i++) takeMail(ctx, person, T + i);
+    // One digest job for the hour, due just after the hour ends.
+    const jobs = db.raw<{ run_at: string }>("SELECT run_at FROM job WHERE kind = ?", DIGEST_JOB);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].run_at > "2026-12-12T11:00:00.000Z").toBe(true);
+    expect(sendDigests(ctx, Date.parse("2026-12-12T11:00:06.000Z"))).toBe(1);
+    const mails = queued();
+    expect(mails).toHaveLength(1);
+    expect(mails[0].text).toContain("3 more notifications");
+    expect(db.meta<{ held: Record<string, number> }>(MAIL_COUNTS_META)!.held).toEqual({});
+    // Nothing held: the job sends nothing.
+    expect(sendDigests(ctx, Date.parse("2026-12-12T12:00:06.000Z"))).toBe(0);
   });
 });

@@ -1,11 +1,14 @@
 import { Cross2Icon, DragHandleDots2Icon, PlusIcon } from "@radix-ui/react-icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Popover } from "radix-ui";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { PopoverBox } from "../components/ui/HoverScroll";
 import { Field as FormField, Modal, Pill, Select, SwitchRow } from "../components/ui/primitives";
+import { useConfirm } from "../components/ui/confirm";
 import { useToast } from "../components/ui/toast";
 import { FormulaInput } from "./FormulaInput";
+import { addOption, OptionDraft } from "./optionDraft";
+import { confirmTypeChange } from "./typeChange";
 import { IconPicker } from "../fields/IconPicker";
 import { TypeIcon } from "../fields/icons";
 import { filterInput, hasValue, isTypeLocked, linksBoards, linksRecords } from "../fields/types";
@@ -13,7 +16,7 @@ import { api, errorMessage } from "../lib/api";
 import { invalidateBoardData, useBoards, useConnections, useMeta } from "../lib/hooks";
 import { canWrite, entityOfColumn, holdsRecords, limitedAccess, limitedFolderHint, providerOf, readableFields } from "../lib/integrations";
 import { HEADER_STYLES, type Board, type Field, type FieldTypeMeta, type HeaderStyle } from "../lib/types";
-import { COLORS, colorStyle, cx } from "../lib/util";
+import { COLORS, colorStyle, cx, isEnter } from "../lib/util";
 
 const CATEGORY_LABELS: Record<string, string> = {
   basic: "Basic", choice: "Choice", media: "Files", relational: "Relations", computed: "Computed", action: "Actions", system: "System",
@@ -32,6 +35,7 @@ export function FieldDialog({ board, field, open, onOpenChange, sampleRowId }: P
   const meta = useMeta();
   const qc = useQueryClient();
   const toast = useToast();
+  const confirm = useConfirm();
   const [name, setName] = useState("");
   const [type, setType] = useState("text");
   const [config, setConfig] = useState<Record<string, any>>({});
@@ -42,6 +46,7 @@ export function FieldDialog({ board, field, open, onOpenChange, sampleRowId }: P
   // The last name the dialog filled in itself; a name the user typed is never replaced.
   const [autoName, setAutoName] = useState("");
   const boards = useBoards(board.workspace_id);
+  const optionDraft = useRef("");
 
   useEffect(() => {
     if (!open) return;
@@ -65,6 +70,7 @@ export function FieldDialog({ board, field, open, onOpenChange, sampleRowId }: P
 
   const types = meta.data?.field_types ?? [];
   const typeMeta = types.find((t) => t.key === type);
+  const typeLabel = (key: string) => types.find((t) => t.key === key)?.label ?? key;
   const suggestName = (n: string) => {
     if (!name.trim() || name === autoName || types.some((x) => x.label === name)) {
       setName(n);
@@ -90,7 +96,10 @@ export function FieldDialog({ board, field, open, onOpenChange, sampleRowId }: P
     mutationFn: async () => {
       const cfg = { ...config };
       delete cfg.expression_display;
+      // An option typed into "New option" but not added yet goes in too.
+      if (optionDraft.current.trim() && Array.isArray(cfg.options)) cfg.options = addOption(cfg.options, optionDraft.current);
       if (field) {
+        if (type !== field.type && !(await confirmTypeChange({ field, type, config: cfg, label: typeLabel, confirm }))) return null;
         // Fitting is each person's own once a column exists (a new column's is everyone's default).
         if (fit !== !!field.fit_width) await api.put(`/fields/${field.id}/width`, { fit_width: fit });
         return api.patch<Field>(`/fields/${field.id}`, { name, config: cfg, header, icon: icon ?? "", ...(type !== field.type ? { type } : {}) });
@@ -98,6 +107,8 @@ export function FieldDialog({ board, field, open, onOpenChange, sampleRowId }: P
       return api.post<Field>(`/boards/${board.id}/fields`, { name, type, config: cfg, fit_width: fit, header, icon });
     },
     onSuccess: (f) => {
+      // null: the person kept the column's type, so the dialog stays open.
+      if (!f) return;
       invalidateBoardData(qc);
       onOpenChange(false);
       toast.info(field ? "Column updated" : `Added “${f.name}”`);
@@ -167,8 +178,10 @@ export function FieldDialog({ board, field, open, onOpenChange, sampleRowId }: P
             ))}
           </div>
         )}
-        <ConfigEditor board={board} type={type} config={config} setConfig={setConfig} field={field ?? undefined} sampleRowId={sampleRowId}
-          suggestName={suggestName} />
+        <OptionDraft.Provider value={optionDraft}>
+          <ConfigEditor board={board} type={type} config={config} setConfig={setConfig} field={field ?? undefined} sampleRowId={sampleRowId}
+            suggestName={suggestName} />
+        </OptionDraft.Provider>
         <SwitchRow label="Fit width to content" hint="The column resizes itself to its widest value." checked={fit} onChange={setFit} />
       </div>
     </Modal>
@@ -267,6 +280,13 @@ function ColorPicker({ value, onChange }: { value: string; onChange: (c: string)
 
 function OptionsEditor({ options, onChange }: { options: { id?: string; label: string; color: string }[]; onChange: (o: any[]) => void }) {
   const [draft, setDraft] = useState("");
+  // The dialog's save reads the draft that is on screen.
+  const shared = useContext(OptionDraft);
+  useEffect(() => {
+    if (!shared) return;
+    shared.current = draft;
+    return () => { shared.current = ""; };
+  }, [draft, shared]);
   // Drag by the grip; `drop` is the insertion index (0..length) under the pointer.
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [drop, setDrop] = useState<number | null>(null);
@@ -280,7 +300,7 @@ function OptionsEditor({ options, onChange }: { options: { id?: string; label: s
   const endDrag = () => { setDragIdx(null); setDrop(null); };
   const add = () => {
     if (!draft.trim()) return;
-    onChange([...options, { label: draft.trim(), color: COLORS[options.length % COLORS.length] }]);
+    onChange(addOption(options, draft));
     setDraft("");
   };
   return (
@@ -332,7 +352,7 @@ function OptionsEditor({ options, onChange }: { options: { id?: string; label: s
         </div>
       ))}
       <div className="row">
-        <input className="input" placeholder="New option" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), add())} />
+        <input className="input" placeholder="New option" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => isEnter(e) && (e.preventDefault(), add())} />
         <button className="btn" onClick={add}><PlusIcon /> Add</button>
       </div>
     </div>
@@ -561,14 +581,17 @@ function FormulaConfig({ board, config, set, field, sampleRowId }: {
       setCheck(null);
       return;
     }
+    // A check of an older text that answers late must not replace the check of the newer one.
+    let gone = false;
     const t = setTimeout(async () => {
       try {
-        setCheck(await api.post(`/boards/${board.id}/formula/check`, { expression: expr, row_id: sampleRowId, field_id: field?.id }));
+        const res = await api.post<{ ok: boolean; error?: string; preview?: any }>(`/boards/${board.id}/formula/check`, { expression: expr, row_id: sampleRowId, field_id: field?.id });
+        if (!gone) setCheck(res);
       } catch (e) {
-        setCheck({ ok: false, error: errorMessage(e) });
+        if (!gone) setCheck({ ok: false, error: errorMessage(e) });
       }
     }, 300);
-    return () => clearTimeout(t);
+    return () => { gone = true; clearTimeout(t); };
   }, [expr, board.id, sampleRowId, field?.id]);
   const status = (
     <>

@@ -4846,6 +4846,31 @@
     "title": "GroupPatch",
     "type": "object"
    },
+   "HistoryLimit": {
+    "properties": {
+     "edits": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Edits"
+     },
+     "reduced": {
+      "title": "Reduced",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "edits",
+     "reduced"
+    ],
+    "title": "HistoryLimit",
+    "type": "object"
+   },
    "HTTPValidationError": {
     "properties": {
      "detail": {
@@ -5721,6 +5746,18 @@
       ],
       "description": "Per kind: `days` and `count` (null = no limit); partial updates merge",
       "title": "Retention"
+     },
+     "webhooks_private": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Self-hosted only: webhooks and the step \"Send a webhook\" may reach private addresses. Another server answers 422 (unknown setting).",
+      "title": "Webhooks Private"
      }
     },
     "title": "InstanceSettingsPatch",
@@ -5946,6 +5983,19 @@
        }
       ],
       "title": "Since"
+     },
+     "since_at": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "When the day `since` starts where the reader is: their local midnight, an ISO time with its zone, within 14 hours of the UTC midnight of `since`. Providers that read times (Paddle, GitHub) use it; without it the day starts at UTC midnight. QuickBooks and Scope compare calendar days.",
+      "title": "Since At"
      },
      "statuses": {
       "anyOf": [
@@ -9237,6 +9287,48 @@
     "title": "RowMoveIn",
     "type": "object"
    },
+   "RowBatch": {
+    "description": "The rows that the reader can see, in the order of `ids`.",
+    "properties": {
+     "rows": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "title": "Rows",
+      "type": "array"
+     }
+    },
+    "required": [
+     "rows"
+    ],
+    "title": "RowBatch",
+    "type": "object"
+   },
+   "RowBatchIn": {
+    "properties": {
+     "format": {
+      "default": "values",
+      "title": "Format",
+      "type": "string"
+     },
+     "ids": {
+      "items": {
+       "format": "uuid",
+       "type": "string"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Ids",
+      "type": "array"
+     }
+    },
+    "required": [
+     "ids"
+    ],
+    "title": "RowBatchIn",
+    "type": "object"
+   },
    "RowOrder": {
     "additionalProperties": false,
     "description": "The ids of the matching rows in order (the page at `offset`, at most `limit`), without their values: a client that\nholds the whole board shows a sort, filter or search from this. `total` counts every match.",
@@ -9316,6 +9408,16 @@
        "type": "object"
       },
       "title": "Filters",
+      "type": "array"
+     },
+     "fields": {
+      "description": "Only these column ids in each row's values. The rows, their order and the other keys stay the same. Never from the board's cached copy",
+      "items": {
+       "maxLength": 100,
+       "type": "string"
+      },
+      "maxItems": 200,
+      "title": "Fields",
       "type": "array"
      },
      "format": {
@@ -11906,11 +12008,222 @@
       "title": "Gap Seconds"
      }
     }
+   },
+   "InviteTokenIn": {
+    "properties": {
+     "token": {
+      "title": "Token",
+      "type": "string"
+     }
+    },
+    "required": [
+     "token"
+    ],
+    "title": "InviteTokenIn",
+    "type": "object"
+   },
+   "AcceptTokenIn": {
+    "properties": {
+     "name": {
+      "title": "Name",
+      "type": "string"
+     },
+     "password": {
+      "title": "Password",
+      "type": "string"
+     },
+     "token": {
+      "title": "Token",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "password",
+     "token"
+    ],
+    "title": "AcceptTokenIn",
+    "type": "object"
+   },
+   "EmptiedTrash": {
+    "properties": {
+     "boards": {
+      "title": "Boards",
+      "type": "integer"
+     },
+     "notebooks": {
+      "title": "Notebooks",
+      "type": "integer"
+     },
+     "panes": {
+      "title": "Panes",
+      "type": "integer"
+     },
+     "items": {
+      "description": "Items trashed on their own, with the subitems trashed with them (those of a purged board are not counted here).",
+      "title": "Items",
+      "type": "integer"
+     },
+     "more": {
+      "description": "True when the trash still holds more after this call: one call deletes at most 50 boards, 10,000 items and\n200 notebooks and 200 panes. Call again until it is false.",
+      "title": "More",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "boards",
+     "notebooks",
+     "panes",
+     "items",
+     "more"
+    ],
+    "title": "EmptiedTrash",
+    "type": "object"
+   },
+   "TypeCheckIn": {
+    "properties": {
+     "type": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Type",
+      "type": "string"
+     },
+     "config": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Config"
+     }
+    },
+    "required": [
+     "type"
+    ],
+    "title": "TypeCheckIn",
+    "type": "object"
+   },
+   "TypeChangeLoss": {
+    "properties": {
+     "type": {
+      "title": "Type",
+      "type": "string"
+     },
+     "values": {
+      "description": "Items (trashed ones included) that hold a value of the column now.",
+      "title": "Values",
+      "type": "integer"
+     },
+     "lost": {
+      "description": "Of these, the values that the change would delete: the new type cannot hold them.",
+      "title": "Lost",
+      "type": "integer"
+     },
+     "lost_in_trash": {
+      "description": "Of the lost values, those on items in the trash.",
+      "title": "Lost In Trash",
+      "type": "integer"
+     },
+     "changed": {
+      "description": "Values that the change keeps only in part (options past the first, decimals, a time, people past the first,\ntext past a limit): read back into the old type, the new value is not the old one.",
+      "title": "Changed",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "type",
+     "values",
+     "lost",
+     "lost_in_trash",
+     "changed"
+    ],
+    "title": "TypeChangeLoss",
+    "type": "object"
+   },
+   "RowTallyIn": {
+    "type": "object",
+    "title": "RowTallyIn",
+    "required": [
+     "fields"
+    ],
+    "properties": {
+     "filters": {
+      "description": "[{field_id|field, op, value, join?: \"and\"|\"or\"}]; AND binds tighter than OR",
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "title": "Filters",
+      "type": "array"
+     },
+     "q": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Q"
+     },
+     "tz": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "IANA timezone (e.g. Europe/Paris) days are read in: a filter asking about a day matches times on that day there. Default UTC",
+      "title": "Tz"
+     },
+     "fields": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "maxLength": 100
+      },
+      "minItems": 1,
+      "maxItems": 200,
+      "title": "Fields",
+      "description": "The board's columns to count by (at most 200), and `$group` for the row's group."
+     }
+    }
+   },
+   "RowTally": {
+    "type": "object",
+    "title": "RowTally",
+    "required": [
+     "total",
+     "tallies"
+    ],
+    "properties": {
+     "total": {
+      "type": "integer",
+      "title": "Total",
+      "description": "The rows counted."
+     },
+     "tallies": {
+      "type": "array",
+      "title": "Tallies",
+      "items": {
+       "type": "array",
+       "items": {}
+      },
+      "description": "`[n, value of fields[0], ...]` for each distinct set of values."
+     }
+    }
    }
   }
  },
  "info": {
-  "description": "Self-hosted work management. Authenticate with the browser session cookie or a personal API key (`Authorization: Bearer tsk_…`, create one under Settings → API keys). Row values may be keyed by column **id or name**; use `format=named` to receive values keyed by column name. On the hosted service, the plan limits all API keys of an organization together: requests a month, requests a minute, and items read a minute (each item that an answer returns; a whole-board read that the board's saved copy serves counts only the items that changed since the copy). A request over a limit a minute gets 429 with `Retry-After`. To read a large board, ask for pages (`limit`, `offset`), or read only the items that changed (a filter on the modified time).",
+  "description": "Self-hosted work management. Authenticate with the browser session cookie or a personal API key (`Authorization: Bearer tsk_…`, create one under Settings → API keys). Row values may be keyed by column **id or name**; use `format=named` to receive values keyed by column name. On the hosted service, the plan limits all API keys of an organization together: requests a month, requests a minute, and items read a minute (each item that an answer returns; a whole-board read that the board's saved copy serves counts only the items that changed since the copy). A request over a limit a minute gets 429 with `Retry-After`. To read a large board, ask for pages (`limit`, `offset`), or read only the items that changed (a filter on the modified time). An API key cannot change a password, two-step verification, the owner role, a deactivation or an account's deletion, cannot change the organization's sign-in rules, and cannot use \"Download everything\" (403, `code`: `session_required`).",
   "title": "Plugboard API",
   "version": "1.0.0"
  },
@@ -12069,6 +12382,27 @@
     "summary": "Provider Hook",
     "tags": [
      "inbound hooks"
+    ]
+   }
+  },
+  "/api/openapi.json": {
+   "get": {
+    "description": "This document: the OpenAPI description of the API. Public: it needs no session or key and holds no data.",
+    "operationId": "openapi_api_openapi_json_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "security": [],
+    "summary": "API description",
+    "tags": [
+     "meta"
     ]
    }
   },
@@ -12253,12 +12587,23 @@
        }
       },
       "description": "Validation Error"
+     },
+     "402": {
+      "description": "A limit of the plan or of the board is reached",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
      }
     },
     "summary": "Update Automation",
     "tags": [
      "automations"
-    ]
+    ],
+    "description": "Limits: a board holds at most 100 automations and 10 enabled scheduled automations (hosted: the plan's `automations_per_board` and `schedules_per_board`). A save over a count limit answers 402 with `details.limit`. A name has at most 200 characters, and a text in a step at most 20,000 (422). An automation saved before keeps working: only a save that adds an automation, turns on one more schedule, or brings a new text over a limit is refused."
    }
   },
   "/api/v1/automations/{automation_id}/runs": {
@@ -12631,12 +12976,23 @@
        }
       },
       "description": "Validation Error"
+     },
+     "402": {
+      "description": "A limit of the plan or of the board is reached",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
      }
     },
     "summary": "Create Automation",
     "tags": [
      "automations"
-    ]
+    ],
+    "description": "Limits: a board holds at most 100 automations and 10 enabled scheduled automations (hosted: the plan's `automations_per_board` and `schedules_per_board`). A save over a count limit answers 402 with `details.limit`. A name has at most 200 characters, and a text in a step at most 20,000 (422). An automation saved before keeps working: only a save that adds an automation, turns on one more schedule, or brings a new text over a limit is refused."
    }
   },
   "/api/v1/boards/{board_id}/export": {
@@ -13513,6 +13869,114 @@
      }
     },
     "summary": "Create Row",
+    "tags": [
+     "rows"
+    ]
+   }
+  },
+  "/api/v1/boards/{board_id}/rows/batch": {
+   "post": {
+    "description": "Several rows of the board, each as `GET /rows/{row_id}` gives it (rows in the trash too, with `deleted`). The live\nfeed of the web app reads the rows of one batch of changes with one request. Ids of rows that the reader cannot see,\nthat do not exist or that are on another board are left out. The rows come in the order of `ids`.",
+    "operationId": "batch_api_v1_boards__board_id__rows_batch_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "board_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Board Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RowBatchIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RowBatch"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Batch",
+    "tags": [
+     "rows"
+    ]
+   }
+  },
+  "/api/v1/boards/{board_id}/rows/tally": {
+   "post": {
+    "description": "Each distinct set of values of `fields` among the rows that the filters, the search `q` and the reader's\naccess let through, with the number of rows that hold it. Each entry of `tallies` is `[n, value of fields[0], value of\nfields[1], ...]`, each value as `rows/query` gives it in `values` (null for an empty cell). `$group` names the row's\ngroup id; an id that is not a column of the board gives null. A summary or a chart widget counts and adds up these in\nplace of every row. Rows read through it count as one item for each entry.",
+    "operationId": "tally_api_v1_boards__board_id__rows_tally_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "board_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Board Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RowTallyIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RowTally"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Tally",
     "tags": [
      "rows"
     ]
@@ -15476,7 +15940,7 @@
   },
   "/api/v1/instance/backups/downloads": {
    "post": {
-    "description": "Prepare a download of the whole server, encrypted with `passphrase` (never stored past the run).",
+    "description": "Prepare a download of the whole server, encrypted with `passphrase` (never stored past the run).\n\nOnly a person signed in in a browser: an API key gets 403 with the code `session_required`.",
     "operationId": "request_download_api_v1_instance_backups_downloads_post",
     "requestBody": {
      "content": {
@@ -15508,6 +15972,14 @@
        }
       },
       "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
      }
     },
     "summary": "Request Download",
@@ -15548,12 +16020,21 @@
        }
       },
       "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
      }
     },
     "summary": "Download File",
     "tags": [
      "backups"
-    ]
+    ],
+    "description": "Only a person signed in in a browser: an API key gets 403 with the code `session_required`."
    }
   },
   "/api/v1/instance/backups/previous/discard": {
@@ -15772,7 +16253,7 @@
   },
   "/api/v1/instance/backups/runs/{run_id}": {
    "delete": {
-    "description": "Cancel a run that hasn't started; a download that's ready is deleted.",
+    "description": "Cancel a run that hasn't started; a download that's ready is deleted.\n\nOnly a person signed in in a browser: an API key gets 403 with the code `session_required`.",
     "operationId": "cancel_run_api_v1_instance_backups_runs__run_id__delete",
     "parameters": [
      {
@@ -15798,6 +16279,14 @@
        }
       },
       "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
      }
     },
     "summary": "Cancel Run",
@@ -16027,6 +16516,82 @@
     ]
    }
   },
+  "/api/v1/instance/security": {
+   "get": {
+    "description": "The owners' sign-in rules of the hosted service: \"Require two-step verification\". Owners only.",
+    "operationId": "get_security_api_v1_instance_security_get",
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     }
+    },
+    "summary": "Get Security",
+    "tags": [
+     "instance"
+    ]
+   },
+   "put": {
+    "description": "Turn the rule \"Require two-step verification\" on or off (body `{\"require_totp\": true|false}`). Owners only.\n\nOnly a person signed in in a browser: an API key gets 403 with the code `session_required`.",
+    "operationId": "set_security_api_v1_instance_security_put",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "properties": {
+         "require_totp": {
+          "title": "Require Totp",
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "require_totp"
+        ],
+        "title": "SecurityIn",
+        "type": "object"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
+     }
+    },
+    "summary": "Set Security",
+    "tags": [
+     "instance"
+    ]
+   }
+  },
   "/api/v1/instance/users": {
    "get": {
     "description": "Every account on the server with the workspaces it belongs to.",
@@ -16087,7 +16652,7 @@
   },
   "/api/v1/instance/users/{user_id}": {
    "delete": {
-    "description": "Delete an account for good. What it owned (public links, forms, hooks, webhooks, automations, pages and folders)\nbecomes yours; its rows, comments and history stay, without an author.",
+    "description": "Delete an account for good. What it owned (public links, forms, hooks, webhooks, automations, pages and folders)\nbecomes yours; its rows, comments and history stay, without an author.\n\nOnly a person signed in in a browser: an API key gets 403 with the code `session_required`.",
     "operationId": "delete_user_api_v1_instance_users__user_id__delete",
     "parameters": [
      {
@@ -16118,6 +16683,14 @@
        }
       },
       "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
      }
     },
     "summary": "Delete User",
@@ -16128,7 +16701,7 @@
   },
   "/api/v1/instance/users/{user_id}/deactivated": {
    "put": {
-    "description": "Deactivate an account (signed out everywhere, sign-in and API keys refused; everything it made stays and keeps\nworking) or reactivate it.",
+    "description": "Deactivate an account (signed out everywhere, sign-in and API keys refused; everything it made stays and keeps\nworking) or reactivate it.\n\nOnly a person signed in in a browser: an API key gets 403 with the code `session_required`.",
     "operationId": "set_user_deactivated_api_v1_instance_users__user_id__deactivated_put",
     "parameters": [
      {
@@ -16169,6 +16742,14 @@
        }
       },
       "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
      }
     },
     "summary": "Set User Deactivated",
@@ -16260,12 +16841,21 @@
        }
       },
       "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
      }
     },
     "summary": "Set Password",
     "tags": [
      "instance"
-    ]
+    ],
+    "description": "Only a person signed in in a browser: an API key gets 403 with the code `session_required`."
    }
   },
   "/api/v1/instance/users/{user_id}/reset-link": {
@@ -16311,7 +16901,7 @@
   },
   "/api/v1/instance/users/{user_id}/superadmin": {
    "put": {
-    "description": "Grant or revoke superadmin. The server always keeps at least one.",
+    "description": "Grant or revoke superadmin. The server always keeps at least one.\n\nOnly a person signed in in a browser: an API key gets 403 with the code `session_required`.",
     "operationId": "set_user_superadmin_api_v1_instance_users__user_id__superadmin_put",
     "parameters": [
      {
@@ -16352,9 +16942,66 @@
        }
       },
       "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
      }
     },
     "summary": "Set User Superadmin",
+    "tags": [
+     "instance"
+    ]
+   }
+  },
+  "/api/v1/instance/users/{user_id}/two-factor": {
+   "delete": {
+    "description": "Turn off another person's two-step verification and remove their passkeys. It signs them out everywhere.\n\nOnly a person signed in in a browser: an API key gets 403 with the code `session_required`.",
+    "operationId": "reset_two_factor_api_v1_instance_users__user_id__two_factor_delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "user_id",
+      "required": true,
+      "schema": {
+       "title": "User Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     },
+     "403": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Refused for an API key (`code`: `session_required`). Only a person signed in in a browser can do this."
+     }
+    },
+    "summary": "Reset Two Factor",
     "tags": [
      "instance"
     ]
@@ -16572,6 +17219,86 @@
     ]
    }
   },
+  "/api/v1/invites/accept/check": {
+   "post": {
+    "description": "The invite of a token (the invite page has it after `#`): its email, workspace, who sent it, and whether the account exists. It changes nothing.",
+    "operationId": "invite_details_api_v1_invites_accept_check_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/InviteTokenIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Invite Details",
+    "tags": [
+     "invites"
+    ]
+   }
+  },
+  "/api/v1/invites/accept": {
+   "post": {
+    "description": "Accept the invite of a token: a new account gets the name and the password; an existing account joins the workspace.",
+    "operationId": "accept_invite_api_v1_invites_accept_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AcceptTokenIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Accept Invite",
+    "tags": [
+     "invites"
+    ]
+   }
+  },
   "/api/v1/invites/accept/{token}": {
    "get": {
     "operationId": "invite_details_api_v1_invites_accept__token__get",
@@ -16609,7 +17336,9 @@
     "summary": "Invite Details",
     "tags": [
      "invites"
-    ]
+    ],
+    "deprecated": true,
+    "description": "Older form with the token in the path. Use the route with the token in the body: an address with a token can end up in an access log."
    },
    "post": {
     "operationId": "accept_invite_api_v1_invites_accept__token__post",
@@ -16657,7 +17386,9 @@
     "summary": "Accept Invite",
     "tags": [
      "invites"
-    ]
+    ],
+    "deprecated": true,
+    "description": "Older form with the token in the path. Use the route with the token in the body: an address with a token can end up in an access log."
    }
   },
   "/api/v1/invites/{invite_id}": {
@@ -19080,6 +19811,49 @@
      }
     },
     "summary": "Update Row",
+    "tags": [
+     "rows"
+    ]
+   }
+  },
+  "/api/v1/rows/{row_id}/history-limit": {
+   "get": {
+    "operationId": "row_history_limit_api_v1_rows__row_id__history_limit_get",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "row_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Row Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HistoryLimit"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Row History Limit",
     "tags": [
      "rows"
     ]
@@ -22312,6 +23086,48 @@
     "tags": [
      "trash"
     ]
+   },
+   "delete": {
+    "description": "Empty the trash now (workspace admins): what the trash shows the caller goes for good, as the retention pass would\nremove it later, the oldest first. Private pages of other members stay. One call deletes at most 50 boards, 10,000\nitems, 200 notebooks and 200 panes, and answers the counts of what went with `more: true` when the trash holds more:\ncall again until it is false. Writes the audit event `trash.emptied` for a call that deleted something.",
+    "operationId": "empty_trash_api_v1_workspaces__workspace_id__trash_delete",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "workspace_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Workspace Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EmptiedTrash"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Empty Trash",
+    "tags": [
+     "trash"
+    ]
    }
   },
   "/api/v1/workspaces/{workspace_id}/webhooks": {
@@ -23021,6 +23837,60 @@
       "description": "Validation Error"
      }
     }
+   }
+  },
+  "/api/v1/fields/{field_id}/type-check": {
+   "post": {
+    "description": "What a change of the column's type would lose, before the change: `values` items hold a value now (trashed ones\ntoo), `lost` of these values the new type cannot hold (`lost_in_trash` of them on trashed items), and `changed`\nvalues it keeps only in part. Changes nothing. Send the `type` and `config` that the PATCH will send. A change that\nthe PATCH would refuse answers the same error here.",
+    "operationId": "check_field_type_api_v1_fields__field_id__type_check_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "field_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Field Id",
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TypeCheckIn"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/TypeChangeLoss"
+        }
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Check Field Type",
+    "tags": [
+     "boards"
+    ]
    }
   }
  }

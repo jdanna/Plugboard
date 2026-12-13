@@ -20,11 +20,18 @@
  *  Origin: a browser tab sends its client id with each request and when it opens its socket. A message that a request
  *  caused carries that id as `o` (`notify`). The hub sends every message to the same sockets as before. Only the socket
  *  that was opened with the same id gets `o`; every other socket gets the message without it. Thus a tab learns which
- *  messages its own requests caused, and no client learns the id of another. The id decides nothing about access. */
+ *  messages its own requests caused, and no client learns the id of another. The id decides nothing about access.
+ *
+ *  Rows: a member whose grant on a board covers only some of its views hears a row's id only when the row gate lets
+ *  them see the row (`RowSight`). For any other row of the board they get the message without the row and the person
+ *  (`r` and `u` null): their lists load again, and the row, which they may have seen before, leaves them. */
 import { SESSION_COOKIE_NAMES, userFromCookie } from "./api/deps";
 import { type Ctx, clientId } from "./ctx";
 import { edition } from "./edition";
-import { workspaceVisibility } from "./services/access";
+import type { Board, Row } from "./models";
+import { boardGrant, rootBoardId, rowGate, workspaceVisibility } from "./services/access";
+import { actor } from "./services/actor";
+import { getMembership } from "./services/memberships";
 import { EVENT_TYPES } from "./services/events";
 
 export const REVALIDATE_SECONDS = 60;
@@ -159,6 +166,39 @@ export function subscription(msg: string): Set<string> | null | false {
     if (id) out.add(id);
   }
   return out;
+}
+
+/** One broadcast's answers to "may this person hear the id of this row?". Only members whose grant on the board
+ *  covers some views ask the row gate; everyone else who sees the board sees its rows. */
+class RowSight {
+  private readonly boards = new Map<string, Board | null>();
+  private readonly limited = new Map<string, boolean>();
+  private readonly answers = new Map<string, boolean>();
+
+  constructor(private readonly ctx: Ctx) {}
+
+  sees(userId: string, boardId: string, rowId: string): boolean {
+    let board = this.boards.get(boardId);
+    if (board === undefined) this.boards.set(boardId, (board = this.ctx.db.get<Board>("board", boardId) ?? null));
+    if (!board) return true; // a notebook or a pane: no rows
+    let some = this.limited.get(board.workspace_id);
+    if (some === undefined) {
+      some = this.ctx.db.value("SELECT 1 FROM workspace_member WHERE workspace_id = ? AND restricted = 1 LIMIT 1", board.workspace_id) !== undefined;
+      this.limited.set(board.workspace_id, some);
+    }
+    if (!some) return true;
+    const grant = boardGrant(getMembership(this.ctx, board.workspace_id, userId), rootBoardId(board));
+    if (grant !== null && grant.views === null) return true;
+    const key = `${userId}:${boardId}:${rowId}`;
+    let ok = this.answers.get(key);
+    if (ok === undefined) {
+      const row = this.ctx.db.get<Row>("row", rowId);
+      const gate = row ? rowGate(this.ctx, board, actor({ type: "user", user_id: userId })) : null;
+      ok = row !== undefined && (gate === null || gate.allows(this.ctx, [row], { includeDeleted: true }).has(row.id));
+      this.answers.set(key, ok);
+    }
+    return ok;
+  }
 }
 
 export class Hub {
@@ -361,6 +401,7 @@ export class Hub {
     const round = new Round(ctx);
     for (const [ws, c] of [...this.clients]) this.current(ctx, ws, c, round);
     const refreshed = new Set<string>();
+    const sight = new RowSight(ctx);
 
     for (const full of messages) {
       // `o`: the client id of the tab whose request caused the message. Only that tab's socket gets it.
@@ -368,7 +409,11 @@ export class Hub {
       const origin = clientId(o);
       const plain = JSON.stringify(msg);
       const own = origin ? JSON.stringify({ ...msg, o: origin }) : plain;
-      const payload = (c: Client) => (origin !== null && c.origin === origin ? own : plain);
+      // A row message for a client that may not see the row: the board only.
+      const rowId = typeof msg.r === "string" && typeof msg.b === "string" ? msg.r : null;
+      const blind = rowId ? JSON.stringify({ ...msg, r: null, u: null }) : plain;
+      const payload = (c: Client) => (rowId && !sight.sees(c.userId, msg.b as string, rowId) ? blind
+        : origin !== null && c.origin === origin ? own : plain);
       if (msg.to) {
         for (const [ws, c] of [...this.clients]) if (c.userId === msg.to) this.send(ws, payload(c));
         continue;

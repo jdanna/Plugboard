@@ -15,14 +15,20 @@ export const sourceColumns = ({ source, board }: Pick<SourceRows, "source" | "bo
 
 /** `values[i]` belongs to `categories[i]`; null where nothing was combined (an average of no numbers). `color`: a named
  *  palette color the series takes from its option; otherwise the chart assigns one by position. */
-export interface Series { key: string; label: string; color?: string | null; values: (number | null)[]; field?: Field }
+export interface Series {
+  key: string; label: string; color?: string | null; values: (number | null)[]; field?: Field;
+  /** What this series measures ("Sum of Budget"). Sources of one chart can measure in different ways. */
+  measure?: string;
+}
 export interface ChartData {
   categories: Category[];
   series: Series[];
   /** Each category over every series (pie slices). */
   totals: (number | null)[];
-  /** What's measured, for titles and tooltips ("Count", "Sum of Budget"). */
+  /** What's measured, for titles and tooltips ("Count", "Sum of Budget"; "Count / Sum of Budget" when sources differ). */
   measure: string;
+  /** Pie slices left out because their total is below zero (`pieSlices` draws only positive totals). */
+  negative: number;
   /** Series add up to a meaningful total (counts and sums; not averages, minimums or maximums). */
   additive: boolean;
 }
@@ -65,12 +71,14 @@ function groupCategories(board: Board) {
   return (r: Row): Category[] => [byId.get(r.group_id ?? "") ?? { key: "none", label: "No group", sort: Infinity, none: true }];
 }
 
-export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket = "month"): ChartData {
+/** `weekStart`: the first day of a week bucket (0 = Sunday), the reader's in the widget. */
+export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket = "month", weekStart = 1): ChartData {
   const categories = new Map<string, Category>();
-  const series = new Map<string, { s: Omit<Series, "values">; cells: Map<string, Acc>; total: Acc }>();
+  // Each series keeps its source's own aggregate: two sources may measure in different ways (a sum and a count).
+  const series = new Map<string, { s: Omit<Series, "values">; cells: Map<string, Acc>; total: Acc; agg: Aggregate }>();
   const totals = new Map<string, Acc>();
   const aggs = new Set<Aggregate>();
-  const measured = new Set<string>();
+  const measures: string[] = [];
   let datesOnly = inputs.length > 0;
   const many = inputs.length > 1;
   for (const [idx, { source, board, rows }] of inputs.entries()) {
@@ -81,10 +89,11 @@ export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket 
     const y = source.agg && source.agg !== "count" ? columnOf(board, source.y) : undefined;
     const agg: Aggregate = y && y !== GROUP ? source.agg ?? "count" : "count";
     aggs.add(agg);
-    if (agg !== "count" && y && y !== GROUP) measured.add(y.name);
+    const measure = agg === "count" ? "Count" : `${AGG_LABELS[agg]} of ${(y as Field).name}`;
+    if (!measures.includes(measure)) measures.push(measure);
     datesOnly &&= x !== GROUP && holdsDates(x);
-    const xOf = x === GROUP ? groupCategories(board) : categorizer(x, rows, members, lookup, bucket);
-    const byOf = !by ? null : by === GROUP ? groupCategories(board) : categorizer(by, rows, members, lookup, bucket);
+    const xOf = x === GROUP ? groupCategories(board) : categorizer(x, rows, members, lookup, bucket, weekStart);
+    const byOf = !by ? null : by === GROUP ? groupCategories(board) : categorizer(by, rows, members, lookup, bucket, weekStart);
     for (const r of rows) {
       const v = agg === "count" ? [] : numbersOf(r.values?.[(y as Field).id]);
       const splits = byOf ? byOf(r) : [null];
@@ -95,7 +104,7 @@ export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket 
           let entry = series.get(key);
           if (!entry) {
             const label = b ? (many ? `${board.name} · ${b.label}` : b.label) : board.name;
-            entry = { s: { key, label, color: b?.color ?? null, field: y && y !== GROUP ? y : undefined }, cells: new Map(), total: empty() };
+            entry = { s: { key, label, color: b?.color ?? null, field: y && y !== GROUP ? y : undefined, measure }, cells: new Map(), total: empty(), agg };
             series.set(key, entry);
           }
           const cell = entry.cells.get(c.key) ?? empty();
@@ -120,7 +129,7 @@ export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket 
       const filled: Category[] = [];
       let d = new Date(dated[0].sort as number);
       for (; d.getTime() <= last && filled.length + nones <= MAX_CATEGORIES; d = nextBucket(d, bucket)) {
-        const c = bucketCategory(d, bucket);
+        const c = bucketCategory(d, bucket, weekStart);
         filled.push(categories.get(c.key) ?? c);
       }
       // Use the filled list only when it reached the last period and holds every real period.
@@ -130,6 +139,9 @@ export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket 
       }
     }
   }
+  // One aggregate for the totals (pie slices) and the folding order. Series that measure in different ways (a sum of
+  // Budget and a count, or sums of two columns) have no total: their units differ.
+  const mixed = measures.length > 1;
   const agg: Aggregate = aggs.size === 1 ? [...aggs][0] : "count";
   // Too many categories: the largest keep their place, the rest add up as "Other" (last), in every series and the totals.
   if (cats.length > MAX_CATEGORIES) {
@@ -151,22 +163,28 @@ export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket 
   // Too many series: the largest keep their own color, the rest add up as "Other".
   let list = [...series.values()];
   if (list.length > MAX_SERIES) {
-    list.sort((a, b) => (result(b.total, agg) ?? 0) - (result(a.total, agg) ?? 0));
+    list.sort((a, b) => (result(b.total, b.agg) ?? 0) - (result(a.total, a.agg) ?? 0));
     const rest = list.slice(MAX_SERIES - 1);
-    const other = { s: { key: "other", label: `Other (${rest.length})`, color: "slate" }, cells: new Map<string, Acc>(), total: empty() };
+    // "Other" combines its series in their one way; series that measure in different ways can only be counted together.
+    const restAgg: Aggregate = rest.every((e) => e.agg === rest[0].agg) ? rest[0].agg : "count";
+    const other = { s: { key: "other", label: `Other (${rest.length})`, color: "slate", measure: restAgg === rest[0].agg ? rest[0].s.measure : "Count" },
+      cells: new Map<string, Acc>(), total: empty(), agg: restAgg };
     for (const e of rest) {
       for (const [k, a] of e.cells) other.cells.set(k, merge(other.cells.get(k) ?? empty(), a));
       other.total = merge(other.total, e.total);
     }
     list = [...list.slice(0, MAX_SERIES - 1), other];
   }
-  const measure = agg === "count" ? "Count" : `${AGG_LABELS[agg]} of ${[...measured].join(", ")}`;
+  const out = list.map((e) => ({ ...e.s, values: cats.map((c) => result(e.cells.get(c.key), e.agg)) }));
+  const additive = !mixed && (agg === "count" || agg === "sum");
+  const totalList = mixed ? cats.map(() => null) : cats.map((c) => result(totals.get(c.key), agg));
   return {
     categories: cats,
-    series: list.map((e) => ({ ...e.s, values: cats.map((c) => result(e.cells.get(c.key), agg)) })),
-    totals: cats.map((c) => result(totals.get(c.key), agg)),
-    measure,
-    additive: agg === "count" || agg === "sum",
+    series: out,
+    totals: totalList,
+    measure: measures.length ? measures.join(" / ") : "Count",
+    negative: totalList.filter((v) => v !== null && v < 0).length,
+    additive,
   };
 }
 
@@ -178,6 +196,16 @@ export function pieSlices(data: ChartData): { category: Category; value: number 
   const rest = slices.slice(MAX_SERIES - 1);
   return [...slices.slice(0, MAX_SERIES - 1),
     { category: { key: "other", label: `Other (${rest.length})`, color: "slate", sort: Infinity }, value: rest.reduce((s, x) => s + x.value, 0) }];
+}
+
+/** How dark a heatmap cell is, 14 to 100 %, by its size against the largest size (`max`, a value of Math.abs). */
+export const heatPercent = (v: number, max: number) => Math.round(14 + 86 * Math.min(1, Math.abs(v) / (max || 1)));
+
+/** The note under a pie that leaves categories out, or null. */
+export function pieNote(data: ChartData): string | null {
+  if (data.negative) return `A pie can't show values below zero: ${data.negative === 1 ? "1 category is" : `${data.negative} categories are`} left out.`;
+  if (data.categories.length && data.totals.every((t) => t === null)) return "A pie needs one way to measure: the boards here measure in different ways.";
+  return null;
 }
 
 /** Round axis ticks from 0 (or the lowest value, when negative) to just past the highest. */

@@ -11,9 +11,10 @@ import { numberFormatFor } from "../fields/types";
 import { useWorkspace } from "../layout/workspace";
 import { useMembers } from "../lib/hooks";
 import { cvar, cx, formatNumber } from "../lib/util";
-import { chartData, niceTicks, pieSlices, type ChartData, type Series } from "./chartData";
+import { localWeekStart } from "./calendarLayout";
+import { chartData, heatPercent, niceTicks, pieNote, pieSlices, type ChartData, type Series } from "./chartData";
 import { useFrame, useWidgetSearch, WidgetFrame } from "./frame";
-import { boardsTitle, ColumnSelect, SourceList, useSources, useSourceControls, useWidgetSettings, type SetupProps } from "./sources";
+import { boardsTitle, ColumnSelect, MissingHint, SourceList, sourceColumns, sourcesFailed, useSources, useSourceControls, useWidgetSettings, type SetupProps } from "./sources";
 import { GROUP, type Aggregate, type Bucket, type ChartKind, type ChartWidget } from "./types";
 
 const KINDS: { value: ChartKind; label: string }[] = [
@@ -24,12 +25,13 @@ export function ChartWidgetView({ widget }: { widget: ChartWidget }) {
   const ws = useWorkspace();
   const members = useMembers(ws?.id);
   const search = useWidgetSearch("Search items");
-  const { data, loading, missing } = useSources(widget.sources, search.q);
+  const { data, loading, missing, error: loadError, retry } = useSources(widget.sources, search.q, undefined, (s) => sourceColumns(widget, s));
   const { onChange, editable } = useFrame();
   const settings = useWidgetSettings(widget, ChartSetup);
   const controls = useSourceControls(widget, data);
   const [table, setTable] = useState(false);
-  const chart = useMemo(() => chartData(data, members.data ?? [], widget.bucket ?? "month"), [data, members.data, widget.bucket]);
+  const weekStart = useMemo(localWeekStart, []);
+  const chart = useMemo(() => chartData(data, members.data ?? [], widget.bucket ?? "month", weekStart), [data, members.data, widget.bucket, weekStart]);
   const kind = widget.chart ?? "bar";
   const title = boardsTitle(data.map((d) => d.board), "Chart");
   return (
@@ -42,7 +44,8 @@ export function ChartWidgetView({ widget }: { widget: ChartWidget }) {
         { kind: "separator" },
       ]}>
       {loading ? <Skeleton rows={Math.max(2, widget.h - 4)} /> : !chart.categories.length ? (
-        <p className="hint">{missing ? "The boards this chart reads couldn't be loaded." : search.q ? "No items match." : "Nothing to chart yet."}</p>
+        sourcesFailed(loadError) ? <MissingHint count={missing} error={loadError} retry={retry} />
+          : <p className="hint">{missing ? "The boards this chart reads couldn't be loaded." : search.q ? "No items match." : "Nothing to chart yet."}</p>
       ) : table ? <ChartTable chart={chart} kind={kind} /> : (
         <Chart chart={chart} kind={kind} horizontal={!!widget.horizontal} stacked={!!widget.stacked} splits={!!widget.label_splits} />
       )}
@@ -182,7 +185,7 @@ interface DrawProps { chart: ChartData; palette: string[]; w: number; h: number;
 
 /** The series' values at a category, for the tooltip: those at zero or empty left out, unless every one is. */
 function tipRows(chart: ChartData, palette: string[], i: number, line = false): Tip["rows"] {
-  const rows = chart.series.map((s, j) => ({ color: palette[j], label: s.label, value: formatValue(s, s.values[i]), line, v: s.values[i] }));
+  const rows = chart.series.map((s, j) => ({ color: palette[j], label: s.measure && s.measure !== chart.measure ? `${s.label} · ${s.measure}` : s.label, value: formatValue(s, s.values[i]), line, v: s.values[i] }));
   const some = rows.filter((r) => r.v);
   return (some.length ? some : rows).map(({ v: _, ...r }) => r);
 }
@@ -513,6 +516,7 @@ const PieChart = memo(function PieChart({ chart, w, h, setTip }: DrawProps) {
         {arcs.map(({ d, s, color }) => <path key={s.category.key} className="chart-slice" d={d} fill={color} onPointerMove={(e) => tipFor(e, s, color)} />)}
       </svg>
       <div className="chart-pie-legend">
+        {pieNote(chart) && <p className="hint">{pieNote(chart)}</p>}
         {arcs.map(({ s, color }) => (
           <div key={s.category.key} className="chart-pie-row">
             <span className="chart-key" style={{ background: color }} />
@@ -528,13 +532,14 @@ const PieChart = memo(function PieChart({ chart, w, h, setTip }: DrawProps) {
 
 /** Series as rows, categories as columns, darker for more. */
 const Heatmap = memo(function Heatmap({ chart, w, h, setTip }: DrawProps) {
-  const max = maxOf(chart.series, (s) => maxOf(s.values, (v) => v ?? 0, 0), 0);
+  // Shade by size: a negative value is as dark as a positive one of its size (a color-mix below 0 % is not valid).
+  const max = maxOf(chart.series, (s) => maxOf(s.values, (v) => Math.abs(v ?? 0), 0), 0);
   const labelW = Math.min(w * 0.3, maxOf(chart.series, (s) => textWidth(s.label, 400, AXIS)) + 10);
   const bottom = 22, top = 2;
   const cols = chart.categories.length, rows = chart.series.length;
   const cw = Math.max(4, (w - labelW) / cols), ch = Math.max(14, Math.min(48, (h - top - bottom) / rows));
   const every = Math.max(1, Math.ceil(70 / cw));
-  const shade = (v: number | null) => (v ? `color-mix(in oklab, var(--chart-1) ${Math.round(14 + 86 * (v / (max || 1)))}%, var(--surface-2))` : "var(--surface-2)");
+  const shade = (v: number | null) => (v ? `color-mix(in oklab, var(--chart-1) ${heatPercent(v, max)}%, var(--surface-2))` : "var(--surface-2)");
   return (
     <svg width={w} height={Math.max(h, top + bottom + ch * rows)} role="img" aria-label={`Heatmap: ${chart.measure}`}>
       {chart.series.map((s, j) => (
@@ -543,7 +548,7 @@ const Heatmap = memo(function Heatmap({ chart, w, h, setTip }: DrawProps) {
           {s.values.map((v, i) => (
             <rect key={i} className="chart-cell" x={labelW + i * cw + 1} y={top + j * ch + 1} width={Math.max(1, cw - 2)} height={ch - 2} rx={3} fill={shade(v)}
               onPointerMove={(e) => setTip({ x: e.clientX, y: e.clientY, title: `${chart.categories[i].label} · ${s.label}`,
-                rows: [{ color: shade(v), label: chart.measure, value: formatValue(s, v) }] })} />
+                rows: [{ color: shade(v), label: s.measure ?? chart.measure, value: formatValue(s, v) }] })} />
           ))}
         </g>
       ))}

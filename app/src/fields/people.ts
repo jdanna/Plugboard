@@ -5,7 +5,7 @@ import type { Row, StoredFile } from "../models";
 import type { Actor } from "../services/actor";
 import { ServiceError } from "../services/errors";
 import type { DataGraph } from "../services/graph";
-import { fileRef, markForCheck } from "../services/files";
+import { fileRef, markForCheck, markHeld } from "../services/files";
 import { type ConfigContext, FieldConfigError, FieldType, FieldValueError, type WriteContext, register } from "./base";
 
 export class PeopleField extends FieldType {
@@ -16,6 +16,7 @@ export class PeopleField extends FieldType {
   static override multiValued = true;
   static override convertible = true;
   static override namesUsers = true;
+  static override showsNames = true;
   static override groupable = ["table"];
   static override operators = ["contains", "not_contains", "empty", "not_empty"];
   static override defaultConfig: Record<string, unknown> = { multiple: true, avatars_only: false };
@@ -111,7 +112,9 @@ export class FileField extends FieldType {
     const ch = super.write(row, raw, w);
     if (ch) {
       const now = new Set(((ch.new as { id: string }[]) ?? []).map((f) => f.id));
-      markForCheck(w.ctx, ((ch.old as { id: string }[]) ?? []).map((f) => f.id).filter((i) => !now.has(i)));
+      const had = new Set(((ch.old as { id: string }[]) ?? []).map((f) => f.id));
+      markForCheck(w.ctx, [...had].filter((i) => !now.has(i)));
+      markHeld(w.ctx, w.workspaceId, [...now].filter((i) => !had.has(i)));
     }
     return ch;
   }

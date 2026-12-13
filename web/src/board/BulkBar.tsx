@@ -9,6 +9,7 @@ import { refetchBoardLists, useApiAction } from "../lib/hooks";
 import type { Board } from "../lib/types";
 import { BOARD_FULL_HINT, useBoardCtx } from "./context";
 import { useSelectedRows, type Selection } from "./gridShared";
+import { BULK_MAX, inBatches } from "./bulk";
 import { MoveDialog } from "./MoveDialog";
 
 export function BulkBar({ board, selection }: { board: Board; selection: Selection }) {
@@ -38,7 +39,7 @@ export function BulkBar({ board, selection }: { board: Board; selection: Selecti
     setBusy(true);
     await apiAction(async () => {
       try {
-        const res = await api.post<{ count: number }>("/rows/bulk", { row_ids: selected.map((r) => r.id), ...body });
+        const res = await inBatches(selected.map((r) => r.id), (row_ids) => api.post<{ count: number }>("/rows/bulk", { row_ids, ...body }));
         clear();
         return res;
       } finally {
@@ -66,7 +67,11 @@ export function BulkBar({ board, selection }: { board: Board; selection: Selecti
           <button className="btn ghost sm" disabled={busy}><ReaderIcon /> Move to group</button>
         </ActionMenu>
       )}
-      {topLevel && <button className="btn ghost sm" disabled={busy} onClick={() => setMoving(true)}><ExitIcon /> Move to board</button>}
+      {topLevel && (
+        // A move is one transaction with one column plan, so it is not split into batches.
+        <button className="btn ghost sm" disabled={busy || count > BULK_MAX} onClick={() => setMoving(true)}
+          title={count > BULK_MAX ? `Move at most ${BULK_MAX.toLocaleString()} items at a time` : undefined}><ExitIcon /> Move to board</button>
+      )}
       <button className="btn ghost sm danger" disabled={busy} onClick={remove}><TrashIcon /> Delete</button>
       <span className="bulk-sep" />
       <button className="btn ghost icon sm" onClick={clear} aria-label="Clear selection" title="Clear selection (Esc)">{busy ? <Spinner /> : <Cross2Icon />}</button>

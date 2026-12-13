@@ -1,4 +1,4 @@
-import { ChevronDownIcon, EyeNoneIcon, Pencil1Icon, PlusIcon, ReloadIcon, TextIcon, TrashIcon, WidthIcon } from "@radix-ui/react-icons";
+import { ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, EyeNoneIcon, Pencil1Icon, PlusIcon, ReloadIcon, TextIcon, TrashIcon, WidthIcon } from "@radix-ui/react-icons";
 import { useContext, useRef, useState, useSyncExternalStore } from "react";
 import { useConfirm } from "../components/ui/confirm";
 import { Tip } from "../components/ui/primitives";
@@ -18,6 +18,17 @@ import { useSummaryToggle } from "./summary";
 
 /** `lite`: for a group far from view, the cells alone (their names and widths, so the group keeps its height) without
  *  the tooltips, menus and resize handles nobody can reach; GroupSection renders the full row once the group is near. */
+/** `ids` with `fromId` put where `toId` is: before it when it comes from after it, else after it. null when either is
+ *  missing. */
+export function movedIds(ids: string[], fromId: string, toId: string): string[] | null {
+  const from = ids.indexOf(fromId);
+  const to = ids.indexOf(toId);
+  if (from < 0 || to < 0) return null;
+  const out = [...ids];
+  out.splice(to, 0, ...out.splice(from, 1));
+  return out;
+}
+
 export function HeaderRow({ board, allRows, groupRows, fields, width, setWidths, depth, sortable, onSort, sorted, onClearSort, onHide, openField, lite }: SectionProps & { lite?: boolean }) {
   const ctx = useBoardCtx();
   const selection = useContext(SelectionContext)!;
@@ -49,13 +60,20 @@ export function HeaderRow({ board, allRows, groupRows, fields, width, setWidths,
   };
 
   const reorder = async (fromId: string, toId: string) => {
-    const allIds = [...board.fields].sort((a, b) => a.position - b.position).map((f) => f.id);
-    const from = allIds.indexOf(fromId);
-    const to = allIds.indexOf(toId);
-    if (from < 0 || to < 0 || fields[0].id === fromId) return;
-    allIds.splice(to, 0, ...allIds.splice(from, 1));
+    const allIds = movedIds([...board.fields].sort((a, b) => a.position - b.position).map((f) => f.id), fromId, toId);
+    if (!allIds || fields[0].id === fromId) return;
     await run(() => api.post(`/boards/${board.id}/fields/reorder`, { ids: allIds }),
       { failed: "Couldn't reorder", invalidate: [["board", board.id], ["subitems"]] });
+  };
+  /** The column menu's Move left and Move right: the keyboard's way to reorder columns (a drag needs a pointer). The
+   *  first column stays first, as a drag keeps it. */
+  const moveEntries = (f: Field): MenuEntry[] => {
+    const i = fields.indexOf(f);
+    if (!canEdit || i <= 0) return [];
+    return [
+      { label: "Move left", icon: <ArrowLeftIcon />, disabled: i <= 1, onSelect: () => reorder(f.id, fields[i - 1].id) },
+      { label: "Move right", icon: <ArrowRightIcon />, disabled: i >= fields.length - 1, onSelect: () => reorder(f.id, fields[i + 1].id) },
+    ];
   };
 
   const startResize = (e: React.PointerEvent, f: Field) => {
@@ -115,6 +133,7 @@ export function HeaderRow({ board, allRows, groupRows, fields, width, setWidths,
     canEdit && !isPublic() && linksRecords(f.type) && { label: `Refresh from ${serviceOf(f)}`, icon: <ReloadIcon />, onSelect: () => refreshRecords(f) },
     onHide && !f.is_primary && { label: "Hide", icon: <EyeNoneIcon />, onSelect: () => onHide(f.id) },
     canEdit && summaryToggle,
+    ...moveEntries(f),
     canEdit && !f.is_primary && { kind: "separator" },
     canEdit && !f.is_primary && { label: "Delete column", icon: <TrashIcon />, danger: true, onSelect: () => remove(f) },
   ];

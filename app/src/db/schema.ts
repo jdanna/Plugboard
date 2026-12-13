@@ -661,7 +661,42 @@ END;
 CREATE INDEX ix_automation_unscheduled ON automation(json_extract("trigger", '$.type')) WHERE enabled = 1 AND next_run_at IS NULL;
 `,
   },
+  {
+    // The bytes of this object's files, kept in `_meta` (`usage:storage`), so a storage check reads one row and does not
+    // sum every file row (services/entitlements.ts `storageBytes`). The triggers change the counter only when its row
+    // exists: a load (a channel move, a server restore) deletes `_meta` first and brings the source's counter with it.
+    // `storageBytes` counts again when the row is missing, and the daily usage report corrects it.
+    version: 15,
+    name: "storage_counter",
+    sql: `
+INSERT INTO _meta (key, value) SELECT 'usage:storage', CAST(coalesce(sum(size), 0) AS TEXT) FROM stored_file
+  WHERE true ON CONFLICT(key) DO UPDATE SET value = excluded.value;
+CREATE TRIGGER tr_storage_insert AFTER INSERT ON stored_file BEGIN
+  ${addTo("usage:storage", "NEW.size")}
+END;
+CREATE TRIGGER tr_storage_delete AFTER DELETE ON stored_file BEGIN
+  ${addTo("usage:storage", "-OLD.size")}
+END;
+CREATE TRIGGER tr_storage_update AFTER UPDATE OF size ON stored_file WHEN OLD.size IS NOT NEW.size BEGIN
+  ${addTo("usage:storage", "NEW.size - OLD.size")}
+END;
+`,
+  },
+  {
+    // The orphan sweep of files (services/retention.ts) checks the files of a big workspace in slices. A file in such a
+    // check has `needs_check = 2`. This index finds them: the slices read them by workspace, and the next pass flags
+    // again those of a sweep that stopped.
+    version: 16,
+    name: "file_sweep_in_check",
+    sql: `
+CREATE INDEX ix_stored_file_in_check ON stored_file(workspace_id) WHERE needs_check = 2;
+`,
+  },
 ];
+
+function addTo(key: string, amount: string): string {
+  return `UPDATE _meta SET value = CAST(CAST(value AS INTEGER) + (${amount}) AS TEXT) WHERE key = '${key}';`;
+}
 
 function bump(key: string): string {
   return `UPDATE _meta SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = '${key}';`;

@@ -7,7 +7,9 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { Spinner } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/api";
-import { useApiAction } from "../../lib/hooks";
+import { useApiAction, useMe } from "../../lib/hooks";
+import { isAdmin } from "../../lib/types";
+import { useEmptyTrash } from "../../layout/emptyTrash";
 import { timeAgo } from "../../lib/util";
 import { SettingsCard, SettingsSection } from "../Section";
 import {
@@ -98,11 +100,14 @@ function DatabaseBody({ s, blocked }: { s: DbSizeStatus; blocked: string | null 
             {bar.state === "full"
               ? <>Space is running low. When the database is full, Plugboard cannot save new items or edits. Make room soon: </>
               : <>Owners get a heads-up email as use passes each mark. To make room at any time, </>}
-            empty the trash, delete boards that you no longer need, or keep trashed items for a shorter time
-            under <Link to="/settings/server/retention">Retention</Link>.
+            empty the trash of a workspace (below), or keep trashed items for a shorter time
+            under <Link to="/settings/server/retention">Retention</Link>. A deleted board goes to the trash first and keeps its
+            space until the trash is emptied. Room that deleted data leaves is used first by new data.
           </p>
         </div>
       </SettingsCard>
+
+      <TrashCard />
 
       <SettingsCard title="What uses the space"
         description={r ? `Approximate sizes, measured ${timeAgo(r.computed_at)} (${formatSize(r.size_bytes)} in all).`
@@ -114,6 +119,32 @@ function DatabaseBody({ s, blocked }: { s: DbSizeStatus; blocked: string | null 
         ) : <Breakdown report={r} />}
       </SettingsCard>
     </>
+  );
+}
+
+/** "Empty trash" for each workspace where the person is an admin: only a workspace admin can empty its trash. */
+function TrashCard() {
+  const mine = (useMe().data?.workspaces ?? []).filter((w) => isAdmin(w.role));
+  const emptyTrash = useEmptyTrash();
+  const [busy, setBusy] = useState<string | null>(null);
+  const empty = async (w: { id: string; name: string }) => {
+    setBusy(w.id);
+    try {
+      await emptyTrash(w);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <SettingsCard title="Trash"
+      description="Deleted boards, items, notebooks and panes keep their space until the trash removes them for good. Empty a workspace's trash to free that space now. Only an admin of the workspace can do this.">
+      {mine.length ? mine.map((w) => (
+        <div key={w.id} className="db-line">
+          <div className="db-line-main strong">{w.name}</div>
+          <button className="btn sm danger" disabled={busy !== null} onClick={() => empty(w)}>Empty trash</button>
+        </div>
+      )) : <p className="hint">You are not an admin of any workspace. Ask a workspace admin to empty its trash.</p>}
+    </SettingsCard>
   );
 }
 

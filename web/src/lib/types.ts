@@ -151,6 +151,7 @@ export type RowOrder = S["RowOrder"];
 export type HiddenBy = S["HiddenBy"];
 
 export type Activity = S["Activity"];
+export type HistoryLimit = S["HistoryLimit"];
 /** A workspace's connection to an outside service (Settings → Integrations); admins get the admin-only fields. */
 export type Connection = S["Connection"];
 export type ConnectionCreated = S["ConnectionCreated"];

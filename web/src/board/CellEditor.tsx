@@ -8,6 +8,7 @@ import { patchRowCaches, refetchBoardLists, useApiAction, useUpdateRow } from ".
 import type { Field, Row } from "../lib/types";
 import { useBoardCtx } from "./context";
 import { SelectionContext, useStableFn, type Selection } from "./gridShared";
+import { inBatches } from "./bulk";
 
 interface CellEdits {
   update: ReturnType<typeof useUpdateRow>["mutateAsync"];
@@ -65,7 +66,7 @@ function useBulkSet() {
     patchRowCaches(qc, rowIds, (r) => ({ ...r, values: { ...r.values, [field.id]: shown } }));
     return run(async () => {
       try {
-        return await api.post("/rows/bulk", { row_ids: rowIds, action: "update", values: { [field.id]: value } });
+        return await inBatches(rowIds, (row_ids) => api.post("/rows/bulk", { row_ids, action: "update", values: { [field.id]: value } }));
       } finally {
         // Subitems' changes show in their parents (subitem math), on the board above.
         for (const b of new Set([field.board_id, rootBoard.id])) refetchBoardLists(qc, b);

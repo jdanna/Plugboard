@@ -40,6 +40,8 @@ export interface RestoreResult {
   copy: boolean;
   counts: { items: number; subitems: number; columns: number; comments: number; links: number };
   items_trashed: number;
+  /** In place: items of the backup that were moved to another board since. They stay there. (Older servers: absent.) */
+  items_elsewhere?: number;
   links_dropped: number;
   columns_dropped: number;
   files_missing: number;
@@ -85,6 +87,7 @@ export function restoreSummary(r: RestoreResult): string {
   const n = (count: number, word: string) => `${count.toLocaleString()} ${count === 1 ? word : `${word}s`}`;
   const parts = [`${n(r.counts.items, "item")}${r.counts.subitems ? ` and ${n(r.counts.subitems, "subitem")}` : ""} ${r.copy ? "copied" : "restored"}.`];
   if (r.items_trashed) parts.push(`${n(r.items_trashed, "item")} made since the backup ${r.items_trashed === 1 ? "is" : "are"} in the trash.`);
+  if (r.items_elsewhere) parts.push(`${n(r.items_elsewhere, "item")} of the backup ${r.items_elsewhere === 1 ? "was" : "were"} moved to another board since, and ${r.items_elsewhere === 1 ? "stays" : "stay"} there.`);
   if (r.columns_dropped) parts.push(`${n(r.columns_dropped, "column")} left out: ${r.columns_dropped === 1 ? "its" : "their"} connected board no longer exists.`);
   if (r.links_dropped) parts.push(`${n(r.links_dropped, "link")} left out: the linked ${r.links_dropped === 1 ? "item no longer exists" : "items no longer exist"}.`);
   if (r.files_missing) parts.push(`${n(r.files_missing, "file")} could not be restored: ${r.files_missing === 1 ? "it was" : "they were"} deleted for good.`);

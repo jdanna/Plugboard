@@ -63,6 +63,9 @@ const IntegrationImportIn = z.object({
   kind: short.optional(),
   statuses: z.array(short).max(50).nullable().optional(),
   since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  /** When the day `since` starts where the reader is (their local midnight, an ISO time with its zone). Providers that
+   *  read times use it; without it the day starts at UTC midnight. */
+  since_at: z.string().max(40).nullable().optional(),
   active: z.boolean().default(false),
   fields: z.array(short).max(100).default([]),
   group_by: short.nullable().optional(),
@@ -249,7 +252,7 @@ function integrationImport(ctx: Ctx, workspaceId: string, connectionId: string, 
   connections.requirePlan(ctx, conn.provider);
   const provider = getProvider(conn.provider);
   const choice = integrationImports.choose(provider, (b.import ?? b.kind)!, {
-    statuses: b.statuses, since: b.since, active: b.active, fields: b.fields, groupBy: b.group_by, child: b.child,
+    statuses: b.statuses, since: b.since, sinceAt: b.since_at, active: b.active, fields: b.fields, groupBy: b.group_by, child: b.child,
     childFields: b.child_fields, related: b.related, addNew: b.add_new, keepGroups: b.keep_groups, nameField: b.name_field,
     folder: b.folder, recursive: b.recursive, ids: b.ids, extra: b.extra_filters,
   });

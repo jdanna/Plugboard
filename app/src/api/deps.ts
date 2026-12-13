@@ -8,7 +8,7 @@ import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
 import { edition } from "../edition";
 import type { User } from "../models";
-import { type Actor, actor as makeActor } from "../services/actor";
+import { type Actor, hopDepth, actor as makeActor } from "../services/actor";
 import { Forbidden, HttpError } from "../services/errors";
 import { hasLargeBody } from "../services/files";
 import type { HonoEnv } from "./app";
@@ -17,7 +17,7 @@ import { trustedOrigin } from "../lan";
 export const SESSION_COOKIE_NAMES = ["__Secure-better-auth.session_token", "better-auth.session_token"];
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** POSTs that only read, so read-only keys may use them. */
-const READ_POSTS = /^.*\/(boards\/[^/]+\/(rows\/(query|order)|text-files|formula\/check|export)|rows\/[^/]+\/hidden-by|workspaces\/[^/]+\/(refs|formulas\/evaluate))$/;
+const READ_POSTS = /^.*\/(boards\/[^/]+\/(rows\/(query|order|batch|tally)|text-files|formula\/check|export)|rows\/[^/]+\/hidden-by|fields\/[^/]+\/type-check|workspaces\/[^/]+\/(refs|formulas\/evaluate))$/;
 const TOUCH_EVERY_MS = 60_000;
 
 export type Auth = { user: User; actor: Actor };
@@ -137,18 +137,9 @@ export function sessionTag(secret: string, sessionId: string): string {
   return b64.replace(/\+/g, "-").replace(/\//g, "_").slice(0, 16);
 }
 
-/** The bearer token's hash, set by the request middleware before the handler runs (hashing is async in Workers). */
-export const API_KEY_HASH = "apiKeyHash";
-
-/** The items that an API key's request returned (`noteItemsRead`). The hosted edition limits them a minute. */
-export const API_ITEMS_READ = "apiItemsRead";
-
-/** Note the items that an answer returns, for a request of an API key (a browser's requests are not counted).
- *  `n` is a function, so a count that costs a query runs only for API keys. */
-export function noteItemsRead(ctx: Ctx, n: number | (() => number)): void {
-  if (!ctx.info.has(API_KEY_HASH)) return;
-  ctx.info.set(API_ITEMS_READ, ((ctx.info.get(API_ITEMS_READ) as number | undefined) ?? 0) + (typeof n === "function" ? n() : n));
-}
+// The counts of an API key's request live in src/apiUsage.ts, so services can note writes without importing the API.
+export { API_ITEMS_READ, API_ITEMS_WRITTEN, API_KEY_HASH, noteItemsRead, noteItemsWritten } from "../apiUsage";
+import { API_KEY_HASH } from "../apiUsage";
 
 export function userFromApiKey(ctx: Ctx, keyHash: string): { user: User; key: { id: string; name: string; read_only: boolean; workspace_id: string | null; last_used_at: string | null } } | undefined {
   const key = ctx.db.one<{ id: string; user_id: string; name: string; read_only: boolean; workspace_id: string | null; last_used_at: string | null }>("api_key",
@@ -177,11 +168,17 @@ export function apiKeyOf(ctx: Ctx): ReturnType<typeof userFromApiKey> {
   return (ctx.info.get(API_KEY_FOUND) as ReturnType<typeof userFromApiKey> | null) ?? undefined;
 }
 
+/** The actor of a request that another object checked, at the depth that the request's DEPTH_HEADER asks for. */
+function withHops(auth: Auth, req: Request): Auth {
+  const depth = hopDepth(req.headers);
+  return depth > auth.actor.depth ? { ...auth, actor: { ...auth.actor, depth } } : auth;
+}
+
 /** Authenticate the request with its Ctx; throws 401/403. */
 export function authenticate(ctx: Ctx, req: Request): Auth {
   // Another object of the customer checked the request already (src/edition.ts `identity`).
   const given = edition.identity?.(ctx, req);
-  if (given) return given;
+  if (given) return withHops(given, req);
   const header = req.headers.get("authorization") ?? "";
   const method = req.method.toUpperCase();
   if (header.toLowerCase().startsWith("bearer ")) {
@@ -189,7 +186,7 @@ export function authenticate(ctx: Ctx, req: Request): Auth {
     if (!found) throw new HttpError(401, "Invalid API key");
     const { user, key } = found;
     if (key.read_only && !SAFE_METHODS.has(method) && !READ_POSTS.test(new URL(req.url).pathname)) throw new Forbidden("This API key is read-only");
-    return { user, actor: makeActor({ type: "api", user_id: user.id, label: `${user.name} · ${key.name}`, workspace_scope: key.workspace_id }) };
+    return { user, actor: makeActor({ type: "api", user_id: user.id, label: `${user.name} · ${key.name}`, workspace_scope: key.workspace_id, depth: hopDepth(req.headers) }) };
   }
   const found = sessionFromCookie(ctx, parseCookies(req.headers.get("cookie")));
   if (!found) throw new HttpError(401, "Not signed in");
@@ -246,4 +243,18 @@ export async function largeBodyTurn(c: Context<HonoEnv>): Promise<void> {
     throw busy;
   }
   ctx.info.set(LARGE_BODY_TURN, release);
+}
+
+/** The code of the refusal of an API key on a route that needs a browser session (`browserUser`). */
+export const SESSION_REQUIRED = "session_required";
+
+/** For the routes that change sign-in, roles or security, and for "Download everything": only a person signed in in a
+ *  browser. An API key is refused (403 `session_required`), because a key never passes the second step of sign-in. */
+export function browserUser(c: Context<HonoEnv>): Auth {
+  const a = accountUser(c);
+  if (a.actor.type !== "user") {
+    throw new Forbidden("Sign in in the browser to do this. An API key cannot change sign-in, roles or security, or download everything.",
+      { code: SESSION_REQUIRED });
+  }
+  return a;
 }

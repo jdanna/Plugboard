@@ -1670,7 +1670,7 @@
           "label": "Command",
           "required": true,
           "placeholder": "sudo systemctl restart app",
-          "help": "Run as written by the user's shell once {tokens} are filled in: a column may hold a whole command or part of one."
+          "help": "The user's shell runs this text after it fills in the {tokens}. Cell values go into the command unquoted, so a value can add commands of its own: everyone who can change the cells (members, API keys, inbound hooks, imports) can then run commands as the SSH user. Put a token in single quotes ('{Branch}') to pass its value as one word. A value that holds a single quote can still end the quotes: use only columns that people you trust change."
         }
       ],
       "subitem": false,

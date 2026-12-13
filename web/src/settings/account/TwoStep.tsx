@@ -14,6 +14,7 @@ import { usePrompt } from "../../components/ui/prompt";
 import { useToast } from "../../components/ui/toast";
 import { saveFile } from "../../lib/api";
 import type { Me } from "../../lib/types";
+import { copy } from "../../lib/util";
 import {
   addPasskey, backupCodesText, canUsePasskeys, deletePasskey, disableTotp, groupSecret, listPasskeys, looksLikeTotp,
   newBackupCodes, passkeyCancelled, passkeyGrant, renamePasskey, startTotp, totpSecret, verifyTotp, type TotpStart,
@@ -34,7 +35,7 @@ export function BackupCodes({ codes, where }: { codes: string[]; where: string }
       </p>
       <div className="backup-codes mono">{codes.map((c) => <span key={c}>{c}</span>)}</div>
       <div className="row" style={{ gap: 8 }}>
-        <button type="button" className="btn" onClick={() => navigator.clipboard.writeText(text).then(() => toast.info("Backup codes copied"))}>Copy</button>
+        <button type="button" className="btn" onClick={() => copy(text).then(() => toast.info("Backup codes copied"), (e) => toast.error("The codes were not copied", e))}>Copy</button>
         <button type="button" className="btn" onClick={() => saveFile(new Blob([text], { type: "text/plain" }), "plugboard-backup-codes.txt")}>Download</button>
       </div>
     </div>
@@ -46,9 +47,11 @@ export const PASSWORD_FIRST = "Set a password first.";
 
 /** The setup of an authenticator app: the password, then the QR code and a code from the app, then the backup codes.
  *  Only for a person with a password. `onDone` runs when the person closes the backup codes. `later`: `/me` is read
- *  again only in `onDone`, not when the app is on (the hosted setup screen would else close before the codes show). */
-export function TotpSetup({ where, onDone, onCancel, later }: {
-  where: string; onDone: () => void; onCancel?: () => void; later?: boolean;
+ *  again only in `onDone`, not when the app is on (the hosted setup screen would else close before the codes show).
+ *  `onCodes`: the parent shows the backup codes itself. The setup calls it before it reads `/me` again, because the new
+ *  `/me` can make the parent unmount the setup. */
+export function TotpSetup({ where, onDone, onCancel, onCodes, later }: {
+  where: string; onDone: () => void; onCancel?: () => void; onCodes?: (codes: string[]) => void; later?: boolean;
 }) {
   const qc = useQueryClient();
   const [password, setPassword] = useState("");
@@ -76,7 +79,8 @@ export function TotpSetup({ where, onDone, onCancel, later }: {
   });
   const verify = () => run(async () => {
     await verifyTotp(code);
-    setDone(true);
+    if (onCodes && started) onCodes(started.backupCodes);
+    else setDone(true);
     // Two-step verification is on: `/me` says so (and a hosted organization's rule lets the person in).
     if (!later) await qc.invalidateQueries({ queryKey: ["me"] });
   });
@@ -134,6 +138,7 @@ function PasswordStep({ open, title, action, danger, onClose, onConfirm, childre
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const close = () => { setPassword(""); setError(null); onClose(); };
   const submit = async () => {
     setBusy(true);
     setError(null);
@@ -147,9 +152,9 @@ function PasswordStep({ open, title, action, danger, onClose, onConfirm, childre
     }
   };
   return (
-    <Modal open={open} onOpenChange={(o) => { if (!o) { setPassword(""); setError(null); onClose(); } }} title={title}
+    <Modal open={open} onOpenChange={(o) => { if (!o) close(); }} title={title}
       footer={<>
-        <button className="btn ghost" onClick={onClose}>Cancel</button>
+        <button className="btn ghost" onClick={close}>Cancel</button>
         <button className={danger ? "btn danger solid" : "btn primary"} disabled={busy || !password} onClick={submit}>{action}</button>
       </>}>
       <form className="stack" onSubmit={(e) => { e.preventDefault(); submit(); }}>
@@ -191,7 +196,8 @@ export function TwoStepCard({ me, hasPassword }: { me: Me; hasPassword: boolean 
       ) : !hasPassword ? (
         <p className="muted"><strong>Off.</strong> {PASSWORD_FIRST} Use the card Password above.</p>
       ) : setup ? (
-        <TotpSetup where={where} onCancel={() => setSetup(false)} onDone={() => setSetup(false)} />
+        <TotpSetup where={where} onCancel={() => setSetup(false)} onDone={() => setSetup(false)}
+          onCodes={(c) => { setSetup(false); setCodes(c); }} />
       ) : (
         <div className="stack">
           <p className="muted"><strong>Off.</strong></p>

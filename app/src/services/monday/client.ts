@@ -149,7 +149,16 @@ export class MondayClient {
         continue;
       }
       if (r.status === 401 || r.status === 403) throw new MondayError("monday.com didn't accept that API key");
-      const payload = await this.json(r);
+      const read = await this.json(r);
+      // An answer that could not be read whole, or that is not a JSON object, or a good status without data: try again
+      // as for a server error. Read as an empty page, it would end an import early as "done" (GAPE-5).
+      const unreadable = read === null || (r.status < 400 && !("data" in read) && !read.errors && !read.error_message);
+      if (unreadable && (r.status < 400 || r.status >= 500)) {
+        if (attempt === RETRIES - 1) throw new MondayError("monday.com sent an answer that could not be read; try again in a minute");
+        await this.sleep(2 ** attempt);
+        continue;
+      }
+      const payload: Dict = read ?? {};
       const errors: Dict[] = Array.isArray(payload.errors) && payload.errors.length ? payload.errors
         : payload.error_message ? [{ message: payload.error_message }] : [];
       if (r.status === 429 || errors.some(retryable) || r.status >= 500) {
@@ -304,20 +313,21 @@ export class MondayClient {
     throw new MondayError("A monday.com file link redirected too often");
   }
 
-  /** The JSON object of a response ({} when it is not one). The body is read to MAX_RESPONSE_BYTES. */
-  private async json(r: Response): Promise<Dict> {
+  /** The JSON object of a response, or null when the body could not be read whole or is not a JSON object. The body is
+   *  read to MAX_RESPONSE_BYTES. */
+  private async json(r: Response): Promise<Dict | null> {
     let text: string | null;
     try {
       text = await readCapped(r, MAX_RESPONSE_BYTES);
     } catch {
-      return {};
+      return null;
     }
     if (text === null) throw new MondayError("monday.com sent more data than one answer may hold");
     try {
       const v = JSON.parse(text);
-      return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : {};
+      return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Dict) : null;
     } catch {
-      return {};
+      return null;
     }
   }
 

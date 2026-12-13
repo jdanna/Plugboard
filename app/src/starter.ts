@@ -1,8 +1,10 @@
-/** Starter templates (app/starter.py): a small workspace, "Startup Templates", that shows a new installation every
- *  feature with little data.
+/** Starter templates (app/starter.py): the tutorial content that shows a new installation every feature with little
+ *  data.
  *
- *  The job runner makes it for the customer's first account (a `starter_templates` job, queued by
- *  `workspaces.placeNewUser`). It is built through the API inside this TenantDO, as that person, so everything in it is
+ *  The job runner puts it into the customer's first workspace, for the first account (a `starter_templates` job with
+ *  `workspace_id`, queued by `workspaces.placeNewUser`). A new customer so has one workspace, and stays one object
+ *  until a person adds a second workspace (the hosted cells). A job without `workspace_id` (queued by older code) makes
+ *  a workspace of its own, "Startup Templates", as before. It is built through the API inside this TenantDO, as that person, so everything in it is
  *  real (history, positions, subitem boards, links). Without a team, the first account owns, does and is assigned
  *  everything.
  *
@@ -73,20 +75,34 @@ function signedIn(ctx: Ctx, userId: string): { caller: Caller; close: () => void
   return { caller, close: () => ctx.db.run("DELETE FROM session WHERE id = ?", sid) };
 }
 
-/** Builds the workspace for an active account that has none of that name; returns its id. `team`: emails of accounts to
- *  add as members, who are assigned work and comment. Not repeatable halfway: the job runs once (`maxAttempts: 1`). */
-export async function make(ctx: Ctx, userId: string, team: readonly string[] = []): Promise<string | null> {
+/** Builds the content for an active account; returns the workspace's id. With `workspaceId`: into that workspace, when
+ *  the account is a member and the workspace holds no page yet. Without it: a new workspace "Startup Templates", when
+ *  the account has none of that name. `team`: emails of accounts to add as members, who are assigned work and comment.
+ *  Not repeatable halfway: the job runs once (`maxAttempts: 1`). */
+export async function make(ctx: Ctx, userId: string, team: readonly string[] = [], workspaceId?: string): Promise<string | null> {
   const user = ctx.db.one<User>("user",
     'SELECT u.* FROM "user" u LEFT JOIN user_setting us ON us.user_id = u.id WHERE u.id = ? AND us.deactivated_at IS NULL', userId);
   if (!user) {
     console.log(`starter templates: account ${userId} is gone or deactivated`);
     return null;
   }
-  const has = Number(ctx.db.value(
-    "SELECT count(*) FROM workspace w JOIN workspace_member m ON m.workspace_id = w.id WHERE m.user_id = ? AND w.name = ?", userId, WORKSPACE));
-  if (has) {
-    console.log(`starter templates: ${user.email} already has "${WORKSPACE}"`);
-    return null;
+  if (workspaceId) {
+    const member = ctx.db.value("SELECT 1 FROM workspace_member WHERE workspace_id = ? AND user_id = ?", workspaceId, userId);
+    if (!member) {
+      console.log(`starter templates: workspace ${workspaceId} is gone, or ${user.email} is not in it`);
+      return null;
+    }
+    if (hasPages(ctx, workspaceId)) {
+      console.log(`starter templates: workspace ${workspaceId} has pages already`);
+      return null;
+    }
+  } else {
+    const has = Number(ctx.db.value(
+      "SELECT count(*) FROM workspace w JOIN workspace_member m ON m.workspace_id = w.id WHERE m.user_id = ? AND w.name = ?", userId, WORKSPACE));
+    if (has) {
+      console.log(`starter templates: ${user.email} already has "${WORKSPACE}"`);
+      return null;
+    }
   }
   const members: User[] = [];
   for (const email of team) {
@@ -104,12 +120,19 @@ export async function make(ctx: Ctx, userId: string, team: readonly string[] = [
       sessions.push(s);
       callers.push([other.email, s.caller]);
     }
-    const ws = await build(me.caller, user.email, callers);
-    console.log(`starter templates: made "${WORKSPACE}" (${ws}) for ${user.email}`);
+    const ws = await build(me.caller, user.email, callers, workspaceId);
+    console.log(`starter templates: filled workspace ${ws} for ${user.email}`);
     return ws;
   } finally {
     for (const s of sessions) s.close();
   }
+}
+
+/** True when the workspace holds a board, a notebook or a pane (live or in the trash). */
+function hasPages(ctx: Ctx, workspaceId: string): boolean {
+  return Boolean(ctx.db.value(
+    "SELECT EXISTS (SELECT 1 FROM board WHERE workspace_id = ?1) OR EXISTS (SELECT 1 FROM notebook WHERE workspace_id = ?1)" +
+    " OR EXISTS (SELECT 1 FROM pane WHERE workspace_id = ?1)", workspaceId));
 }
 
 function day(offset: number): string {
@@ -198,10 +221,11 @@ export async function picture(size: [number, number], colors: [string, string], 
 
 type Spec = [name: string, type: string, config?: Record<string, unknown>];
 
-/** Makes the workspace as `me` (whose email is `owner`); returns its id. Up to three `team` members ([email, caller]) are
- *  added, assigned work and comment; without them `owner` takes their places. */
-export async function build(me: Caller, owner: string, team: readonly [string, Caller][] = []): Promise<string> {
-  const ws: string = (await me("POST", "/workspaces", { name: WORKSPACE })).id;
+/** Builds the content as `me` (whose email is `owner`) into `workspaceId`, else into a new workspace; returns its id. Up
+ *  to three `team` members ([email, caller]) are added, assigned work and comment; without them `owner` takes their
+ *  places. */
+export async function build(me: Caller, owner: string, team: readonly [string, Caller][] = [], workspaceId?: string): Promise<string> {
+  const ws: string = workspaceId ?? (await me("POST", "/workspaces", { name: WORKSPACE })).id;
   for (const [email] of team) await me("POST", `/workspaces/${ws}/members`, { email, role: "member" });
   const others = team.length ? team.map(([email]) => email) : [owner];
   const dev = owner, alex = others[0 % others.length], sam = others[1 % others.length], priya = others[2 % others.length];
@@ -482,5 +506,5 @@ export async function build(me: Caller, owner: string, team: readonly [string, C
 }
 
 registerJob(JOB, async (ctx, payload) => {
-  await make(ctx, String(payload.user_id));
+  await make(ctx, String(payload.user_id), [], payload.workspace_id ? String(payload.workspace_id) : undefined);
 });

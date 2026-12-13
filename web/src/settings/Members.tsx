@@ -12,7 +12,7 @@ import { useWorkspace } from "../layout/workspace";
 import { api } from "../lib/api";
 import { useApiAction, useDebounced, useMe, useMembers } from "../lib/hooks";
 import { ADD_ROLE_OPTIONS, addRole, ROLE_OPTIONS, roleLabel, type User, type Workspace } from "../lib/types";
-import { formatDate } from "../lib/util";
+import { formatDate, isEnter, MIN_PASSWORD } from "../lib/util";
 import { AccessDialog } from "./AccessDialog";
 import { SettingsCard, SettingsSection } from "./Section";
 
@@ -97,13 +97,15 @@ export function MembersSection() {
             soleAdmin={m.role === "admin" && soleAdmin} locked={!me.data?.superadmin}
             onRole={(r) => run(() => api.patch(`/workspaces/${workspace.id}/members/${m.id}`, { role: r }), { failed: "Couldn't change role", invalidate })}
             onRemove={async () => {
-              if (!(await confirm({ title: m.id === me.data?.user.id ? "Leave workspace?" : `Remove ${m.name}?`, confirm: "Remove", danger: true }))) return;
+              if (!(await confirm({ title: m.id === me.data?.user.id ? "Leave workspace?" : `Remove ${m.name}?`, confirm: "Remove", danger: true,
+                description: m.id === me.data?.user.id ? "Your public links, forms, calendar feeds, inbound hooks, webhooks, automations and running imports in this workspace pass to an owner and keep working. If your access is limited, your pane and notebook links are deleted, and so is any other link that would show more than you could see." : "Their public links, forms, calendar feeds, inbound hooks, webhooks, automations and running imports in this workspace pass to an owner and keep working. If their access is limited, their pane and notebook links are deleted, and so is any other link that would show more than they could see." }))) return;
               run(() => api.del(`/workspaces/${workspace.id}/members/${m.id}`), { failed: "Couldn't remove", invalidate: [...invalidate, ["me"], ["member-suggestions", workspace.id]] });
             }}
             actions={[
               m.role !== "admin" && { label: "Access…", icon: <LockClosedIcon />, onSelect: () => setAccessFor(m) },
               me.data?.superadmin && { label: "Set password…", icon: <Pencil1Icon />, onSelect: async () => {
-                const pw = await prompt({ title: `Set password for ${m.name}`, label: "New password (8+ characters)", confirm: "Set password" });
+                const pw = await prompt({ title: `Set password for ${m.name}`, label: `New password (${MIN_PASSWORD}+ characters)`, confirm: "Set password",
+                  secret: true, minLength: MIN_PASSWORD });
                 if (pw) run(() => api.post(`/workspaces/${workspace.id}/members/${m.id}/password`, { password: pw }), { failed: "Couldn't set password", ok: "Password updated" });
               } },
             ]} />
@@ -152,7 +154,7 @@ function PersonInput({ workspaceId, value, onChange }: { workspaceId: string; va
               byKey.current = true;
               const step = e.key === "ArrowDown" ? 1 : items.length - 1;
               setActive((a) => (a < 0 ? (step === 1 ? 0 : items.length - 1) : (a + step) % items.length));
-            } else if (e.key === "Enter" && items[active]) {
+            } else if (isEnter(e) && items[active]) {
               e.preventDefault();
               pick(items[active]);
             } else if (e.key === "Escape") {

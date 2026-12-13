@@ -41,11 +41,11 @@ import { ids, nowIso, uuid } from "../../db/sql";
 import { seal, unseal } from "../../integrations/crypto";
 import { Defer, afterHousekeeping, registerJob } from "../../jobs";
 import type { Board, Field, Group, Row, StoredFile } from "../../models";
-import { forgetBoard, requireWorkspace } from "../access";
+import { forgetBoard, requireActive, requireWorkspace } from "../access";
 import { type Actor, actor as makeActor } from "../actor";
 import { BoardService, subitemsName } from "../boards";
 import { CommentService } from "../comments";
-import { checkStorage } from "../entitlements";
+import { checkDbRoom, checkStorage } from "../entitlements";
 import { Conflict, Invalid, ServiceError } from "../errors";
 import { ROWS_BULK, domainEvent, enqueue, publish } from "../events";
 import { FieldService, boardFields } from "../fields";
@@ -66,6 +66,7 @@ import {
   IMPORT_JOB, type ImportRun, MARK, UNDO_JOB, allRuns, busy, dropStage, dropWork, dropWorkPart, failRun, failStoppedRuns, getRun, saveRun, setWorkPart,
   stage, staged, sweep, workPart, workParts,
 } from "./runs";
+import { takeOver } from "../handOver";
 
 export { MARK } from "./runs";
 export const MAX_BOARDS = 50;
@@ -129,6 +130,8 @@ interface Schema {
   groups: Dict[];
   columns: Dict[];
   parent: string | null;
+  /** The items that monday.com counted on the board (`items_count`), when it said. Absent in a run from before. */
+  expected?: number;
 }
 
 /** Part `src:<board>`: how far the import is with one board. The other parts are `rows:<board>` (monday item id → row
@@ -197,6 +200,8 @@ class Col {
 /** A monday board being imported (or its subitems board: `parent` set). A slice builds it from the working state. */
 class Src {
   sub: Src | null = null;
+  /** The items that monday.com counted on the board (`Schema.expected`), or null. */
+  expected: number | null = null;
   /** The items of the page that the slice works on. */
   items: Item[] = [];
   updates: Dict[] = [];
@@ -275,6 +280,7 @@ export async function startImport(ctx: Ctx, actor: Actor, workspaceId: string, a
   if (wanted.length > MAX_BOARDS) throw new Invalid(`Up to ${MAX_BOARDS} boards can be imported at once`);
   const key = (apiKey || "").trim();
   if (!key) throw new Invalid("Enter a monday.com API key");
+  checkDbRoom(ctx);
   const mine = (): ImportRun | undefined => allRuns(ctx).find((r) => r.user === actor.user_id && busy(ctx, r));
   const refuse = (r: ImportRun): never => {
     throw new Conflict(r.status === "running" ? "An import is already running; wait for it to finish" : "Your last import failed and is still being removed; try again in a moment");
@@ -325,6 +331,7 @@ class Import {
       if (!schema || !st) throw new Error("monday.com import: the working state of a board is gone");
       const parent = schema.parent ? this.byId.get(schema.parent) ?? null : null;
       const src = new Src(schema.id, schema.name, schema.description, schema.groups, schema.columns, parent, st);
+      src.expected = schema.expected ?? null;
       if (parent) parent.sub = src;
       this.byId.set(sid, src);
       this.all.push(src);
@@ -421,10 +428,13 @@ const formulasName = (srcId: string): string => `${srcId}/formulas.json`;
 
 registerJob(IMPORT_JOB, async (ctx, payload, job) => {
   const id = String(payload.run);
-  const run = getRun(ctx, id);
+  let run = getRun(ctx, id);
   if (!run || run.status !== "running") return;
   let more: boolean;
   try {
+    // An import never runs as a deactivated person: it passes to an owner (services/handOver.ts), else it stops.
+    if (takeOver(ctx, run.user) !== run.user) run = getRun(ctx, id)!;
+    requireActive(ctx, run.user);
     const who = makeActor({ type: "user", user_id: run.user, label: run.label });
     // The person can lose the workspace while the import runs.
     requireWorkspace(ctx, run.workspace, who, "member");
@@ -551,7 +561,9 @@ function makeSchema(schema: Dict, parent: string | null): Schema {
   };
   const name = String(schema.name || "").trim().slice(0, NAME_MAX).trim() || "Untitled";
   const groups = [...((schema.groups as Dict[]) || [])].sort((a, b) => position(a) - position(b));
-  return { id: String(schema.id), name, description: schema.description || null, groups, columns: schema.columns || [], parent };
+  const count = Math.trunc(Number(schema.items_count ?? NaN));
+  return { id: String(schema.id), name, description: schema.description || null, groups, columns: schema.columns || [], parent,
+    ...(Number.isFinite(count) && count >= 0 ? { expected: count } : {}) };
 }
 
 /** Phase `read`, for the board `work.at`: one page of items, or some files of the last page, or the updates. */
@@ -1274,6 +1286,12 @@ function result(src: Src): Record<string, unknown> {
   const notes = [...src.notes, ...(sub ? sub.notes.map((n) => `Subitems: ${n}`) : [])];
   if (src.st.truncated) notes.push(`A board holds up to ${num(MAX_BOARD_ROWS)} items, so only the first ones came in`);
   if (sub?.st.truncated) notes.push(`A board holds up to ${num(MAX_BOARD_ROWS)} subitems, so only the first ones came in`);
+  // Fewer items read than monday.com counted, and the board was not cut at the limit: some may be missing (GAPE-5).
+  for (const [s, what] of [[src, "items"], [sub, "subitems"]] as [Src | null, string][]) {
+    if (s && s.expected !== null && !s.st.truncated && s.st.raw < s.expected) {
+      notes.push(`monday.com counted ${num(s.expected)} ${what} on the board, and the import read ${num(s.st.raw)}: check the board, and import it again if ${what} are missing`);
+    }
+  }
   if (src.st.moreUpdates || sub?.st.moreUpdates) notes.push(`An import brings up to ${num(MAX_UPDATES)} updates of a board, so only the first ones monday.com gave came in`);
   const unmatched = [...new Set([...src.st.unmatched, ...(sub ? sub.st.unmatched : [])])].sort();
   if (unmatched.length) {

@@ -13,11 +13,23 @@ import { enqueue } from "./events";
 import { baseType, cleanType, guessType } from "./fileKinds";
 import { r2Key } from "../storage";
 import { getMembership } from "./memberships";
+import { fileIds } from "./refs";
 
 /** Files that may have lost their last holder (a row or notebook dropped them): the orphan sweep checks them again. */
 export function markForCheck(ctx: Ctx, fileIds: Iterable<unknown>): void {
   const list = [...new Set([...fileIds].map((i) => String(i)).filter((i) => /^[0-9a-f-]{36}$/i.test(i)))];
   if (list.length) ctx.db.run("UPDATE stored_file SET needs_check = 1 WHERE id IN (SELECT value FROM json_each(?))", ids(list));
+}
+
+/** Files that a row or a notebook of `workspaceId` holds from now on (a write put them in): the orphan sweep need not
+ *  look for them (PERF-5). Call it in the database stretch of that write, so a rollback undoes it too. A new upload
+ *  then costs the sweep nothing, because the write that names it clears its flag. A file of another workspace stays
+ *  as it is. */
+export function markHeld(ctx: Ctx, workspaceId: string, fileIds: Iterable<unknown>): void {
+  const list = [...new Set([...fileIds].map((i) => String(i)).filter((i) => /^[0-9a-f-]{36}$/i.test(i)))];
+  if (!list.length) return;
+  ctx.db.run(`UPDATE stored_file SET needs_check = 0, unreferenced_since = NULL
+    WHERE id IN (SELECT value FROM json_each(?)) AND workspace_id = ? AND (needs_check <> 0 OR unreferenced_since IS NOT NULL)`, ids(list), workspaceId);
 }
 
 /** A file's upload time as Files values keep it, to the second. */
@@ -37,6 +49,12 @@ function uploadTypes(): { all: string[]; markdown: Set<string> } {
   return { all: [...typesWith("acceptsUploads"), ...markdown], markdown: new Set(markdown) };
 }
 
+/** Whether a long text's Markdown shows or attaches the file: a `{{file:<id>}}` token or a `/api/v1/files/<id>` address
+ *  (`fileIds`). A bare id does not count. */
+function shows(text: unknown, fileId: string): boolean {
+  return fileIds(text).includes(fileId.toLowerCase());
+}
+
 /** Whether one of the row's Files columns holds the file or its long text shows it. */
 function rowShows(ctx: Ctx, row: Row, fileId: string): boolean {
   const { all, markdown } = uploadTypes();
@@ -45,7 +63,8 @@ function rowShows(ctx: Ctx, row: Row, fileId: string): boolean {
   for (const c of cols) {
     const v = (row.data ?? {})[c.id];
     if (typeof v === "string" && markdown.has(c.type)) {
-      if (v.includes(fileId)) return true;
+      // The same parser as the write check (fields/basic.ts): a bare id in the text shows nothing.
+      if (shows(v, fileId)) return true;
     } else if (Array.isArray(v) && v.some((x) => x && typeof x === "object" && x.id === fileId)) return true;
   }
   return false;
@@ -79,10 +98,18 @@ export function canReadFile(ctx: Ctx, f: StoredFile, act: Actor, rowId?: string 
   const seen = new Set<string>();
   for (const col of fields) {
     const path = `$."${col.id}"`;
-    const q = markdown.has(col.type)
-      ? `SELECT id FROM "row" WHERE board_id = ? AND instr(json_extract(data, ?), ?) > 0 LIMIT 50`
-      : `SELECT id FROM "row" WHERE board_id = ? AND EXISTS (SELECT 1 FROM json_each(data, ?) e WHERE json_extract(e.value, '$.id') = ?) LIMIT 50`;
-    for (const r of ctx.db.raw<{ id: string }>(q, col.board_id, path, f.id)) {
+    const md = markdown.has(col.type);
+    // A long text: only the forms that `fileIds` reads, then the same parser confirms each row.
+    const rows = md
+      ? ctx.db.raw<{ id: string; v: unknown }>(
+        `SELECT id, json_extract(data, ?) AS v FROM "row" WHERE board_id = ?
+            AND (instr(lower(json_extract(data, ?)), '{{file:' || ?) > 0 OR instr(lower(json_extract(data, ?)), '/api/v1/files/' || ?) > 0) LIMIT 50`,
+        path, col.board_id, path, f.id.toLowerCase(), path, f.id.toLowerCase())
+      : ctx.db.raw<{ id: string; v: unknown }>(
+        `SELECT id FROM "row" WHERE board_id = ? AND EXISTS (SELECT 1 FROM json_each(data, ?) e WHERE json_extract(e.value, '$.id') = ?) LIMIT 50`,
+        col.board_id, path, f.id);
+    for (const r of rows) {
+      if (md && !shows(r.v, f.id)) continue;
       if (seen.has(r.id)) continue;
       seen.add(r.id);
       try {
@@ -154,7 +181,9 @@ export function previewKeys(storageKey: string): string[] {
 export function safeName(name: string | null | undefined): string {
   const last = (name || "file").replaceAll("\\", "/").split("/").pop()!.trim() || "file";
   // eslint-disable-next-line no-control-regex
-  return last.replace(/[\x00-\x1f]/g, "").slice(0, 255);
+  const clean = last.replace(/[\x00-\x1f]/g, "").slice(0, 255);
+  // A name of dots only (`.`, `..`) is a path segment that a URL drops: an S3 store would put such files on one key.
+  return /^\.*$/.test(clean) ? "file" : clean;
 }
 
 export function maxUploadBytes(ctx: Ctx): number {

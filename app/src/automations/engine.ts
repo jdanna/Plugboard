@@ -19,6 +19,7 @@ import { checkConditions } from "./conditions";
 import { automationZone } from "./schedule";
 import { TokenContext } from "./tokens";
 import { TRIGGERS } from "./triggers";
+import { automationHolder } from "../services/handOver";
 
 /** The loop guard: an event made by an automation `depth` hops from a person starts no automation once it's this deep
  *  (the original's `automation_max_depth`). */
@@ -30,6 +31,8 @@ export const MAX_DEPTH = 5;
 export const MAX_RUNS_PER_EVENT = 500;
 export const TOO_MANY_RUNS = `Stopped: too many runs from one event (more than ${MAX_RUNS_PER_EVENT})`;
 export const RUN_LIMIT_TEXT = "This month's automation runs for your plan are used up.";
+export const ROW_TRASHED = "The item is in the trash, so the run stopped before this step";
+export const RUN_INTERRUPTED = "The server stopped during this run. The steps after the last one in the log did not run.";
 
 /** The `_meta` key prefix of the run counter of one root event (`cascadeTurn`). */
 export const CASCADE_PREFIX = "automation_cascade:";
@@ -178,6 +181,9 @@ type LogEntry = Record<string, unknown>;
 export async function runAutomation(ctx: Ctx, automationId: string, event: DomainEvent, opts: { root?: string } = {}): Promise<AutomationRun> {
   const automation = ctx.db.get<Automation>("automation", automationId);
   if (!automation) throw new Invalid("Automation not found");
+  // An automation of a deactivated person, or of one who left the workspace, passes to an owner (services/handOver.ts).
+  const home = ctx.db.value<string>("SELECT workspace_id FROM board WHERE id = ?", automation.board_id);
+  if (home) automationHolder(ctx, automation, home);
   const run: AutomationRun = {
     id: 0, automation_id: automation.id, event_id: event.id, row_id: event.row_id, event: event.type, status: "running", log: [],
     error: null, started_at: nowIso(), finished_at: null,
@@ -192,8 +198,16 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
   }
   const { id: _none, ...values } = run;
   run.id = ctx.db.insertId("automation_run", values);
-  countAutomationRun(ctx.db);
   const steps: LogEntry[] = [];
+  // One rule in every count of the month's runs: a run that ends as skipped (the row is gone or moved, a condition is
+  // not met) is free; every other run counts once. The counter counts it when its conditions pass, or at the end when it
+  // failed before them. The month's recount (`automationRunsLocal`) and the platform's usage number count the same runs.
+  let counted = false;
+  const count = (): void => {
+    if (counted) return;
+    counted = true;
+    countAutomationRun(ctx.db);
+  };
   const actor: Actor = makeActor({ type: "automation", user_id: event.actor.user_id, label: `⚡ ${automation.name}`,
     depth: event.actor.depth + 1, automation_id: automation.id });
   // The actor does not carry the root event into the events it makes (services/actor.ts `actorDict`). So the
@@ -245,6 +259,7 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
       return run;
     }
     steps.push({ step: "conditions", status: "ok" });
+    count();
     const rowId = row.id;
     // What steps set for later ones (`Action.outputs`): every declared token, empty until a step of this run sets it.
     const outputs: Record<string, unknown> = {};
@@ -258,6 +273,12 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
         // Fresh graph per step so each step sees the effects of the previous one.
         const row = getRow(ctx, rowId);
         if (!row) throw new Invalid("Row no longer exists");
+        if (row.deleted_at !== null) {
+          // The item went to the trash after the run started (a person, or a step of another run): later steps must
+          // not act on it. The step "Delete the row" of this run stops the run itself.
+          steps.push({ step: sid, status: "skipped", message: ROW_TRASHED });
+          throw new Stopped();
+        }
         let subitem = subitemId ? getRow(ctx, subitemId) ?? null : null;
         if (subitem && subitem.deleted_at !== null) subitem = null;
         const graph = graphOf([row, ...(subitem ? [subitem] : [])]);
@@ -285,6 +306,11 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
           stopped = e.message;
           return { stopped: e.message, ...e.result };
         };
+        // A network step waits for an answer. When the Worker stops during the wait, the run row keeps the log up to here
+        // (housekeeping then marks the run as failed: `stopInterruptedRuns`).
+        if (cls.network) {
+          ctx.db.update("automation_run", { log: [...steps, { step: sid, action: cls.key, label: cls.label, status: "running" }] }, "id = ?", run.id);
+        }
         try {
           // StopAutomation thrown in a transaction is caught inside it, so what the step wrote first stays.
           const call = () => {
@@ -337,9 +363,22 @@ export async function runAutomation(ctx: Ctx, automationId: string, event: Domai
     run.finished_at = nowIso();
     ctx.db.tx(() => {
       stamp();
+      if (run.status !== "skipped") count();
       ctx.db.update("automation_run", { status: run.status, error: run.error, log: run.log, finished_at: run.finished_at }, "id = ?", run.id);
       ctx.db.run("UPDATE automation SET run_count = COALESCE(run_count, 0) + 1, last_run_at = ? WHERE id = ?", run.finished_at, automation.id);
     });
   }
   return run;
+}
+
+/** Runs that a stopped Worker left `running` (a deploy, an eviction, the CPU limit), for the automations `automationIds`
+ *  and, when given, the event `eventId`. Each becomes `failed` and keeps the log it has. Its job runs again and skips
+ *  the automation (the run row exists), so a step that already sent a request is not sent twice. Synchronous. */
+export function stopInterruptedRuns(ctx: Ctx, automationIds: string[], eventId?: string): void {
+  if (!automationIds.length) return;
+  ctx.db.run(
+    `UPDATE automation_run SET status = 'failed', error = ?, finished_at = ?,
+       log = json_insert(COALESCE(log, '[]'), '$[#]', json_object('status', 'failed', 'message', ?))
+     WHERE status = 'running' AND automation_id IN (SELECT value FROM json_each(?)) AND (? IS NULL OR event_id = ?)`,
+    RUN_INTERRUPTED, nowIso(), RUN_INTERRUPTED, JSON.stringify(automationIds), eventId ?? null, eventId ?? null);
 }

@@ -1,0 +1,47 @@
+# The checks of every pull request and of main: the typechecks and the tests of app/ and web/.
+# A maintainer applies a pull request only after these checks pass (CONTRIBUTING.md, "How a change gets in").
+# The event is pull_request, not pull_request_target: the code of a fork runs without secrets and with read access only.
+# The actions still use tags. Pin each one to a full commit SHA of its own repository (tag in a comment) after you
+# check the SHA on GitHub: a SHA from a fork also resolves.
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix web ci --no-audit --no-fund
+      - run: npm --prefix web run typecheck
+      - run: npm --prefix web test

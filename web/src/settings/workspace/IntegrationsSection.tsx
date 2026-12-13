@@ -273,6 +273,8 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
   const [usableBy, setUsableBy] = useState("admins");
   const [poll, setPoll] = useState("5");
   const [readOnly, setReadOnly] = useState(false);
+  // A save runs the service's credential check again: one at a time.
+  const [saving, setSaving] = useState(false);
   // The provider's own settings (`connection_fields`; GitHub's item key prefix).
   const [own, setOwn] = useState<Record<string, string>>({});
   useEffect(() => {
@@ -291,15 +293,18 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
   // The credential the service gives back for its webhooks (Intuit's verifier token, Paddle's secret key).
   const webhookField = fields.find((f) => f.after_connect && f.secret);
   const save = async () => {
+    if (saving) return;
+    setSaving(true);
     const r = await run(() => api.patch(`/connections/${connection.id}`, {
       name, credentials: ownKeys ? values : shownValues(fields, values),
       settings: { usable_by: usableBy, poll_minutes: Number(poll) || 5, read_only: readOnly, ...own },
     }), { failed: "Couldn't save", ok: "Saved", invalidate: [["connections", connection.workspace_id], ["board"]] });
+    setSaving(false);
     if (r) onClose();
   };
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} wide title={`${connection.name} settings`}
-      footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn primary" onClick={save}>Save</button></>}>
+      footer={<><button className="btn ghost" onClick={onClose}>Cancel</button><button className="btn primary" disabled={saving} onClick={save}>{saving ? "Saving…" : "Save"}</button></>}>
       <div className="stack">
         <Field label="Name"><input className="input" value={name} onChange={(e) => setName(e.target.value)} /></Field>
         {connection.details && <ConnectionDetails details={connection.details} />}

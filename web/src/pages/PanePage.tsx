@@ -11,6 +11,7 @@ import { useApiAction, usePane } from "../lib/hooks";
 import { canEditRole, type Pane } from "../lib/types";
 import { colorStyle } from "../lib/util";
 import { useLayoutPage } from "../widgets/WidgetPage";
+import { LoadError } from "../components/LoadError";
 
 /** A pane: a layout of widgets the workspace shares. Members arrange it; viewers see it as it is. Everyone sees only the
  *  widgets whose boards and notebooks they can open, and each widget loads its content as them. */
@@ -23,7 +24,7 @@ export function PanePage() {
       <div className="page-inner wide"><div className="page-header"><div className="row pane-title"><TitleSkeleton /></div></div><Skeleton rows={6} /></div>
     </div>
   );
-  if (pane.error || !pane.data) return <div className="page"><div className="page-inner"><div className="empty">Pane not found.</div></div></div>;
+  if (pane.error || !pane.data) return <LoadError page what="pane" error={pane.error} retry={() => void pane.refetch()} />;
   return <PaneView key={pane.data.id} pane={pane.data} />;
 }
 

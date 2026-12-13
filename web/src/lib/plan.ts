@@ -14,10 +14,16 @@ export interface PlanLimits {
   api_requests: Used;
   /** Outgoing webhook deliveries this month, all subscriptions together. Absent from an older server. */
   webhook_deliveries?: Used;
-  /** All API keys together. */
+  /** Requests a minute in each workspace, all API keys together. */
   api_requests_per_minute: number | null;
-  /** Items that API answers return a minute, all keys together. Absent from an older server. */
+  /** Items that API answers return a minute in each workspace, all keys together. Absent from an older server. */
   api_items_per_minute?: number | null;
+  /** Items that API requests write a minute in each workspace. Absent from an older server. */
+  api_writes_per_minute?: number | null;
+  /** The same three for all workspaces together. Absent from an older server. */
+  api_requests_per_minute_total?: number | null;
+  api_items_per_minute_total?: number | null;
+  api_writes_per_minute_total?: number | null;
   /** The longest time the trash and deleted files are kept. Null: no maximum. */
   retention_days: number | null;
   snapshot_days: number;

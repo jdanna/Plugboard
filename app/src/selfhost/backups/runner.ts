@@ -4,7 +4,8 @@
  *
  *  A run (src/backups/runs.ts, kind `backup`) that the job below carries out. One destination that fails does not stop
  *  the others; the run then fails and names each failure, and the owners get an email. */
-import { INDEX_SUFFIX, deleteExport, writeFullExport } from "../../backups/export";
+import { DOWNLOAD_HOURS, keysOf } from "../../backups/downloads";
+import { EXPORTS, INDEX_SUFFIX, deleteExport, failedBoardNames, partSizeFor, writeFullExport } from "../../backups/export";
 import { type Run, active, addRun, patchRun, progressOf, runs } from "../../backups/runs";
 import { STAMP } from "../../backups/sources";
 import type { Ctx } from "../../ctx";
@@ -22,7 +23,6 @@ export const SNAPSHOT_JOB = "selfhost_snapshot";
 export const SNAPSHOT_FOLDER = "exports/snapshots/";
 /** The copies of single boards made before a restore in place (api/routes/restores.ts) stay in the files bucket. */
 const LOCAL_RESTORE_FOLDER = "exports/restore/";
-const PART = 8 * 2 ** 20;
 
 /** Queue a snapshot. Call it inside a `ctx.db.tx`. */
 export function queueSnapshot(ctx: Ctx, o: { trigger: Tag; by?: { id: string; name?: string | null; email?: string | null } | null; destinationIds?: string[] | null }): Run {
@@ -35,13 +35,16 @@ export const snapshotBusy = (ctx: Ctx): boolean => runs(ctx).some((r) => r.kind 
 
 /** Copy an object of the files bucket to a store, a part at a time. */
 async function copyOut(ctx: Ctx, key: string, size: number, store: WritableStore, to: string, say: (text: string) => void): Promise<void> {
+  // The part size follows the archive's size, so the upload stays below the store's 10,000 parts. Too large an archive
+  // is refused before the upload starts.
+  const part = partSizeFor(size);
   const up = await store.upload(to);
   try {
-    for (let at = 0; at < size; at += PART) {
-      const obj = await ctx.env.FILES.get(r2Key(ctx, key), { range: { offset: at, length: Math.min(PART, size - at) } });
+    for (let at = 0; at < size; at += part) {
+      const obj = await ctx.env.FILES.get(r2Key(ctx, key), { range: { offset: at, length: Math.min(part, size - at) } });
       if (!obj) throw new Error("The snapshot was removed while it was copied");
       await up.part(new Uint8Array(await obj.arrayBuffer()));
-      say(`${Math.min(100, Math.round(((at + PART) / size) * 100))}%`);
+      say(`${Math.min(100, Math.round(((at + part) / size) * 100))}%`);
     }
     await up.finish();
   } catch (e) {
@@ -85,13 +88,52 @@ async function prune(ctx: Ctx, store: WritableStore): Promise<number> {
   return all.length - gone.length;
 }
 
-/** The copies made before a board restore, past their time. */
-async function pruneLocal(ctx: Ctx): Promise<void> {
+/** Local files that no run needs any more:
+ *  - the copies made before a board restore, past their time;
+ *  - a download's folder (`exports/<stamp>-<id>/`) that no run names, when its newest object is older than a download
+ *    is kept and one hour. A server that stopped in the middle of a download leaves such a folder.
+ *  The folders of other kinds (`snapshots/`, `restore/`, `nightly/`) are not download folders: their names do not start
+ *  with a time. */
+export async function pruneLocal(ctx: Ctx): Promise<void> {
   const cutoff = Date.now() - settings(ctx).pre_restore_days * 86_400_000;
   const prefix = r2Key(ctx, LOCAL_RESTORE_FOLDER);
   const listed = await ctx.env.FILES.list({ prefix, limit: 1000 });
   const old = listed.objects.filter((o) => o.uploaded.getTime() < cutoff).map((o) => o.key);
   if (old.length) await ctx.env.FILES.delete(old);
+
+  const exportsKey = r2Key(ctx, EXPORTS);
+  const named = new Set(runs(ctx).flatMap((r) => keysOf(r)).map((k) => r2Key(ctx, k)));
+  const folders = new Map<string, { keys: string[]; newest: number; named: boolean }>();
+  let cursor: string | undefined;
+  do {
+    const page = await ctx.env.FILES.list({ prefix: exportsKey, cursor, limit: 1000 });
+    for (const o of page.objects) {
+      const rest = o.key.slice(exportsKey.length);
+      const slash = rest.indexOf("/");
+      if (slash < 0 || !STAMP.test(rest.slice(0, slash))) continue;
+      const folder = rest.slice(0, slash);
+      const f = folders.get(folder) ?? { keys: [], newest: 0, named: false };
+      f.keys.push(o.key);
+      f.newest = Math.max(f.newest, o.uploaded.getTime());
+      if (named.has(o.key)) f.named = true;
+      folders.set(folder, f);
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  const stale = Date.now() - (DOWNLOAD_HOURS + 1) * 3_600_000;
+  const gone = [...folders.values()].filter((f) => !f.named && f.newest < stale).flatMap((f) => f.keys);
+  for (let i = 0; i < gone.length; i += 1000) await ctx.env.FILES.delete(gone.slice(i, i + 1000));
+}
+
+/** Delete what an earlier snapshot left in the files bucket: its run stopped before it deleted its local copy (a
+ *  restart, an error). Only one snapshot runs at a time, so nothing under the folder is in use. */
+async function clearSnapshots(ctx: Ctx): Promise<void> {
+  const prefix = r2Key(ctx, SNAPSHOT_FOLDER);
+  let listed;
+  do {
+    listed = await ctx.env.FILES.list({ prefix, limit: 1000 });
+    if (listed.objects.length) await ctx.env.FILES.delete(listed.objects.map((o) => o.key));
+  } while (listed.truncated && listed.objects.length);
 }
 
 function alert(ctx: Ctx, failures: Record<string, string>): void {
@@ -121,12 +163,16 @@ export async function takeSnapshot(ctx: Ctx, tag: Tag, wanted: string[] | null, 
   let result: Record<string, unknown> = {};
   try {
     if (!targets.length) throw new Error("No destination is on: add one, or turn one on");
+    await clearSnapshots(ctx);
     const s = settings(ctx);
     const out = await writeFullExport(ctx, { includeFiles: s.include_files, tables: true, folder: SNAPSHOT_FOLDER, progress: say });
     local = out.key;
     const name = out.folderKey.slice(SNAPSHOT_FOLDER.length); // "<stamp>-<id>/"
     const index = await (await ctx.env.FILES.get(r2Key(ctx, out.key + INDEX_SUFFIX)))?.text();
-    result = { snapshot: name.replace(/\/$/, ""), size: out.bytes, include_files: s.include_files, workspaces: (out.manifest.workspaces as unknown[]).length };
+    const failed = failedBoardNames(ctx, out);
+    result = { snapshot: name.replace(/\/$/, ""), size: out.bytes, include_files: s.include_files, workspaces: (out.manifest.workspaces as unknown[]).length,
+      // The page shows `warnings` under the run: a board that could not be written is not in the snapshot.
+      ...(failed.length ? { failed_boards: failed, warnings: [`${failed.length === 1 ? "One board" : `${failed.length} boards`} could not be written, so the snapshot lacks ${failed.length === 1 ? "it" : "them"}: ${failed.slice(0, 5).map((b) => `“${b.name}”`).join(", ")}${failed.length > 5 ? " and others" : ""}.`] } : {}) };
     for (const d of targets) {
       let store: WritableStore | null = null;
       try {

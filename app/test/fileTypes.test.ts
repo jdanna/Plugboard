@@ -2,7 +2,7 @@
  *  makes an SVG inline, and an upload keeps only the media type and its charset. */
 import { describe, expect, it } from "vitest";
 import { baseType, cleanType } from "../src/services/fileKinds";
-import { fileHeaders } from "../src/services/files";
+import { fileHeaders, safeName } from "../src/services/files";
 
 const disposition = (type: string, download = false) => fileHeaders("a.svg", type, { download })["Content-Disposition"].split(";")[0];
 
@@ -33,5 +33,16 @@ describe("the content type of a file", () => {
     expect(cleanType("")).toBeNull();
     expect(cleanType(null)).toBeNull();
     expect(baseType("image/svg+xml; charset=utf-8")).toBe("image/svg+xml");
+  });
+});
+
+describe("the stored name of a file", () => {
+  it("replaces a name of dots only, which a URL would drop", () => {
+    expect(safeName("..")).toBe("file");
+    expect(safeName(".")).toBe("file");
+    expect(safeName("a/b/...")).toBe("file");
+    expect(safeName("")).toBe("file");
+    expect(safeName("..notes.txt")).toBe("..notes.txt");
+    expect(safeName(".env")).toBe(".env");
   });
 });

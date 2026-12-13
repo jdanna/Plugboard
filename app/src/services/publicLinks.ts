@@ -12,7 +12,8 @@
  *  creator. */
 import { createHash, createHmac, scryptSync, timingSafeEqual } from "node:crypto";
 import type { Ctx } from "../ctx";
-import { ids } from "../db/sql";
+import { type Db, ids } from "../db/sql";
+import { registerKept } from "../kept";
 import { fieldType, groupsRows, holdsDates, registeredTypes } from "../fields/base";
 import { LISTING } from "../fields/computed";
 import type { Board, Field, Notebook, Pane, PublicLink, Row, User, View } from "../models";
@@ -29,6 +30,7 @@ import { getMembership } from "./memberships";
 import { trusted } from "./actor";
 import { featureOn } from "./entitlements";
 import { Visibility } from "./access";
+import { takeOver } from "./handOver";
 
 export const KINDS = ["view", "pane", "notebook", "form", "calendar"] as const;
 export const VIEW_KINDS = ["view", "calendar"];
@@ -119,6 +121,10 @@ export function byToken(ctx: Ctx, token: string): PublicLink {
 }
 
 export function linkActor(ctx: Ctx, link: PublicLink): Actor {
+  // A link never reads as a deactivated person: it passes to an owner at its first use (services/handOver.ts).
+  const holder = takeOver(ctx, link.created_by);
+  if (!holder) throw new NotFound("Link not found");
+  link.created_by = holder;
   const user = ctx.db.get<User>("user", link.created_by);
   if (!user) throw new NotFound("Link not found");
   return makeActor({ type: "user", user_id: user.id, label: user.name || "" });
@@ -473,17 +479,35 @@ export const VOLATILE_MS = 5 * 60_000;
 export const SAFETY_MS = 30 * 60_000;
 
 /** One text per board set: what can change in the rows a page shows. Kept values (`row.computed`, services/computed.ts)
- *  change when a linked row, a reference or subitem math changes, so the rows of other boards need no read here. */
+ *  change when a linked row, a reference or subitem math changes, so the rows of other boards need no read here. It reads
+ *  every live row of the boards: `contentVersion` uses it only for boards without a board cache row. */
 const ROWS_MARK = `SELECT count(*) AS n, group_concat(id || ':' || updated_at || ':' || position || ':' || ifnull(group_id, '') || ':'
   || ifnull(computed_cv, '') || ':' || length(data) || ':' || ifnull(length(computed), '') || ':' || ifnull(length(title), ''), ';') AS t
   FROM "row" WHERE board_id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL`;
 
+/** The change mark of each board that has a stored copy (src/boardCache/): the copy's key and `seq`, and the board's
+ *  highest change number in `board_change`. The triggers of migration 9 log there every change that a row's answer
+ *  shows. While a copy is the board's, its change numbers only grow: `finishBuild` deletes entries only up to the new
+ *  copy's `seq` and names a new key in the same step, and every other delete removes the cache row too. A key is a new
+ *  uuid for each build, so a mark never comes back after a row was deleted and made again. A cache row without a copy
+ *  (queued, failed, or started again after a delete) counts as no row: its board is read with ROWS_MARK, because such a
+ *  row can come back with the same values. It reads two rows per board. */
+const CACHE_MARK = `SELECT c.board_id, c.object_key, c.seq,
+  (SELECT max(x.seq) FROM board_change x WHERE x.board_id = c.board_id) AS top
+  FROM board_cache c WHERE c.board_id IN (SELECT value FROM json_each(?)) AND c.object_key IS NOT NULL ORDER BY c.board_id`;
+
 /** A text that changes when anything the link's page shows changes: its boards (name, kept-values version), their
  *  columns, views and groups, their live rows, the pane's layout, the notebooks, and the link itself. It reads no row
- *  values and computes none, so a page can ask for it often (routes/publicLinks.ts `/version`). It can change when the
- *  page does not (it covers every row of a board, not only the rows of the page's scopes); it does not stay the same
- *  longer than VOLATILE_MS or SAFETY_MS after a change it cannot see. `now`: for tests. */
+ *  values and computes none, so a page can ask for it often (routes/publicLinks.ts `/version`, through `keptVersion`).
+ *  A board with a stored copy costs two small reads (CACHE_MARK); any other board costs a read of its live rows
+ *  (ROWS_MARK). It can change when the page does not (it covers every row of a board, not only the rows of the page's
+ *  scopes); it does not stay the same longer than VOLATILE_MS or SAFETY_MS after a change it cannot see. `now`: for
+ *  tests. */
 export function contentVersion(ctx: Ctx, ls: LinkScope, now = Date.now()): string {
+  return versionAndBucket(ctx, ls, now).version;
+}
+
+function versionAndBucket(ctx: Ctx, ls: LinkScope, now: number): { version: string; bucket: number } {
   const link = ls.link;
   const boardIds = ids([...ls.boards.keys()]);
   const parts: unknown[] = [link.id, link.kind, link.updated_at];
@@ -494,7 +518,11 @@ export function contentVersion(ctx: Ctx, ls: LinkScope, now = Date.now()): strin
       parts.push(ctx.db.raw(`SELECT count(*) AS n, group_concat(id || ':' || updated_at || ':' || position || ':' || name || ':' || ${table === "board_group" ? "ifnull(color, '')" : "config"}, ';') AS t
         FROM ${table} WHERE board_id IN (SELECT value FROM json_each(?))`, boardIds));
     }
-    parts.push(ctx.db.raw(ROWS_MARK, boardIds));
+    const marks = ctx.db.raw<{ board_id: string }>(CACHE_MARK, boardIds);
+    const marked = new Set(marks.map((m) => m.board_id));
+    const scanned = [...ls.boards.keys()].filter((b) => !marked.has(b));
+    parts.push(marks);
+    if (scanned.length) parts.push(ctx.db.raw(ROWS_MARK, ids(scanned)));
     const g = new DataGraph(ctx);
     g.loadSchema(ls.boards.keys());
     const volatile = [...ls.boards.keys()].some((b) => g.boardFields(b).some((f) => g.ftype(f).hasValue && g.ftype(f).volatile(g)));
@@ -505,7 +533,72 @@ export function contentVersion(ctx: Ctx, ls: LinkScope, now = Date.now()): strin
   if (ls.pane) parts.push([ls.pane.id, ls.pane.name, ls.pane.color, ls.pane.updated_at, ls.pane.fill_height, ls.pane.tabs, ls.widgets]);
   for (const nb of ls.notebooks.values()) parts.push([nb.id, nb.updated_at, nb.version]);
   parts.push(Math.floor(now / bucket));
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
+  return { version: createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32), bucket };
+}
+
+// ── kept versions and answers ──
+
+/** A version is kept while the database has no new write, in the same time bucket, for at most KEEP_MS. */
+export const VERSION_KEEP_MS = 5 * 60_000;
+/** A kept version is also given for this long after a write: a page polls every 30 seconds, so the delay does not show,
+ *  and a busy database computes a link's version at most once in this time. */
+export const VERSION_REUSE_MS = 5_000;
+/** The most links whose version one database keeps. */
+const MAX_KEPT_VERSIONS = 200;
+
+interface KeptVersion {
+  writes: number;
+  at: number;
+  bucket: number;
+  version: string;
+}
+/** Per database, so per Durable Object: an isolate can hold several. */
+const VERSIONS = new WeakMap<Db, Map<string, KeptVersion>>();
+registerKept((db) => VERSIONS.delete(db));
+
+/** `contentVersion` of the link, kept in memory: an unchanged database answers a poll with no read. `scope` gives the
+ *  link's scope; it is called only when the version is not kept. */
+export function keptVersion(ctx: Ctx, link: PublicLink, scope: LinkScope | (() => LinkScope), now = Date.now()): string {
+  let kept = VERSIONS.get(ctx.db);
+  const hit = kept?.get(link.id);
+  if (hit && now >= hit.at && now - hit.at < VERSION_KEEP_MS && Math.floor(now / hit.bucket) === Math.floor(hit.at / hit.bucket)
+    && (hit.writes === ctx.db.writes || now - hit.at < VERSION_REUSE_MS)) return hit.version;
+  const ls = typeof scope === "function" ? scope() : scope;
+  const { version, bucket } = versionAndBucket(ctx, ls, now);
+  if (!kept) VERSIONS.set(ctx.db, (kept = new Map()));
+  kept.delete(link.id);
+  if (kept.size >= MAX_KEPT_VERSIONS) kept.delete(kept.keys().next().value!);
+  // A read can write (a hand-over at first use, kept values): the version is valid for the count after it.
+  kept.set(link.id, { writes: ctx.db.writes, at: now, bucket, version });
+  return version;
+}
+
+/** Answers kept per link and version (`/members`, the search text of a board): small in number, each can be large. An
+ *  answer is kept at most VERSION_KEEP_MS: a few of its parts (the names of people) are not in the version. */
+export class KeptAnswers<T> {
+  private readonly kept = new WeakMap<Db, Map<string, { version: string; at: number; value: T }>>();
+
+  constructor(private readonly max: number) {
+    registerKept((db) => this.kept.delete(db));
+  }
+
+  /** The kept value of `key` at `version`, else `make()`, kept for it. `reuseMs`: a value of another version is also
+   *  given while it is younger than this. */
+  get(db: Db, key: string, version: string, reuseMs: number, make: () => T, now = Date.now()): T {
+    let map = this.kept.get(db);
+    const hit = map?.get(key);
+    if (hit && now >= hit.at && now - hit.at < VERSION_KEEP_MS && (hit.version === version || now - hit.at < reuseMs)) {
+      map!.delete(key);
+      map!.set(key, hit);
+      return hit.value;
+    }
+    const value = make();
+    if (!map) this.kept.set(db, (map = new Map()));
+    map.delete(key);
+    while (map.size >= this.max) map.delete(map.keys().next().value!);
+    map.set(key, { version, at: now, value });
+    return value;
+  }
 }
 
 export { fieldType };

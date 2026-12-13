@@ -25,10 +25,21 @@ const PLACE = /^\d{4}-\d{2}-\d{2}T[\d:.]{8,15}Z~[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]
 const InboxQuery = z.object({ before: z.union([Uuid, z.string().regex(PLACE)]).optional(), limit: z.coerce.number().int().min(1).max(100).default(30) });
 const InboxReadIn = z.object({ ids: z.array(Uuid).max(500).default([]), all: z.boolean().default(false) });
 
-function unread(ctx: Ctx, userId: string): number {
-  return Number(ctx.db.value(
-    `SELECT count(*) FROM notification n LEFT JOIN "row" r ON r.id = n.row_id LEFT JOIN notebook nb ON nb.id = n.notebook_id
-     WHERE n.user_id = ? AND n.read_at IS NULL AND (r.id IS NOT NULL OR nb.id IS NOT NULL) AND r.deleted_at IS NULL AND nb.deleted_at IS NULL`, userId));
+/** How many unread notifications the reader checks against what they can see now. Older unread ones count without
+ *  the check, so the cost stays bounded. */
+export const UNREAD_CHECKED = 200;
+
+/** The unread count: the unread notifications on a live row or notebook that the reader can open now. Only the newest
+ *  `UNREAD_CHECKED` get the access check (the same check as the list); the rest count as they are. */
+function unread(ctx: Ctx, userId: string, actor: Actor): number {
+  const live = `FROM notification n LEFT JOIN "row" r ON r.id = n.row_id LEFT JOIN notebook nb ON nb.id = n.notebook_id
+     WHERE n.user_id = ? AND n.read_at IS NULL AND (r.id IS NOT NULL OR nb.id IS NOT NULL) AND r.deleted_at IS NULL AND nb.deleted_at IS NULL`;
+  const newest = ctx.db.all<Notification>("notification", `SELECT n.* ${live} ORDER BY n.created_at DESC, n.id DESC LIMIT ?`, userId, UNREAD_CHECKED);
+  const [rows] = visible(ctx, actor, newest);
+  const notebooks = visibleNotebooks(ctx, actor, newest);
+  const seen = newest.filter((n) => (n.row_id && rows.has(n.row_id)) || (n.notebook_id && notebooks.has(n.notebook_id))).length;
+  if (newest.length < UNREAD_CHECKED) return seen;
+  return seen + Math.max(0, Number(ctx.db.value(`SELECT count(*) ${live}`, userId)) - UNREAD_CHECKED);
 }
 
 /** The rows (and their boards) of `items` the reader can open now: live rows on boards they see, through the row gate. */
@@ -115,13 +126,13 @@ router.get("/me/inbox", (c) => {
       actor: { id: n.actor_id, name: a?.name || n.actor_label || "Someone", image: a ? a.image : null },
     });
   }
-  return c.json({ unread: unread(ctx, user.id), items, next: page.length === limit ? page[page.length - 1].id : null });
+  return c.json({ unread: unread(ctx, user.id, actor), items, next: page.length === limit ? page[page.length - 1].id : null });
 });
 
 /** Mark notifications read: `ids`, or every one (`all`). */
 router.post("/me/inbox/read", async (c) => {
   const ctx = c.get("ctx");
-  const { user } = accountUser(c);
+  const { user, actor } = accountUser(c);
   const b = await body(c, InboxReadIn);
   if (b.all || b.ids.length) {
     ctx.db.tx(() => {
@@ -131,5 +142,5 @@ router.post("/me/inbox/read", async (c) => {
       if (n) notifyUser(ctx, user.id);
     });
   }
-  return c.json({ unread: unread(ctx, user.id) });
+  return c.json({ unread: unread(ctx, user.id, actor) });
 });

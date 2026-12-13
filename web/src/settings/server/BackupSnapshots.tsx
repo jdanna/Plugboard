@@ -12,6 +12,14 @@ import { SettingsCard } from "../Section";
 import { BACKUPS_KEY, PasswordDialog, snapshotsKey, TAGS } from "./backupShared";
 import { useInstanceWorkspaces } from "./shared";
 
+/** A new list of snapshots, with what each snapshot holds kept from the list before: the list comes without it, and an
+ *  open snapshot would else read it from the destination again. */
+export function keepManifests(next: BackupSnapshot[], old: BackupSnapshot[] | undefined): BackupSnapshot[] {
+  if (!old?.length) return next;
+  const known = new Map(old.filter((s) => s.manifest).map((s) => [s.id, s.manifest]));
+  return next.map((s) => (s.manifest || !known.has(s.id) ? s : { ...s, manifest: known.get(s.id)! }));
+}
+
 const TAG_COLORS: Record<string, string> = { nightly: "blue", manual: "violet", restore: "orange" };
 
 /** Browse a destination's snapshots, newest first; open one to see its workspaces and restore a board of one. */
@@ -21,9 +29,11 @@ export function SnapshotsCard({ overview }: { overview: BackupOverview }) {
   const dests = overview.destinations;
   const [chosen, setChosen] = useState<string | undefined>();
   const dest = dests.find((x) => x.id === chosen) ?? dests.find((x) => x.snapshots) ?? dests[0];
+  // Each read lists the destination (an S3 bucket, an SFTP folder): never on a tab focus. Refresh reads it again.
   const snapshots = useQuery({
-    queryKey: snapshotsKey(dest?.id ?? ""), enabled: !!dest,
-    queryFn: () => api.get<BackupSnapshot[]>(`/instance/backups/destinations/${dest!.id}/snapshots`),
+    queryKey: snapshotsKey(dest?.id ?? ""), enabled: !!dest, staleTime: Infinity, refetchOnWindowFocus: false,
+    queryFn: async () => keepManifests(await api.get<BackupSnapshot[]>(`/instance/backups/destinations/${dest!.id}/snapshots`),
+      qc.getQueryData<BackupSnapshot[]>(snapshotsKey(dest!.id))),
   });
   const [refreshing, setRefreshing] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
@@ -31,8 +41,11 @@ export function SnapshotsCard({ overview }: { overview: BackupOverview }) {
   const refresh = async () => {
     setRefreshing(true);
     const list = await run(() => api.post<BackupSnapshot[]>(`/instance/backups/destinations/${dest.id}/snapshots/refresh`),
-      { failed: `Couldn't read ${dest.name}`, invalidate: [BACKUPS_KEY] });
-    if (list) qc.setQueryData(snapshotsKey(dest.id), list);
+      { failed: `Couldn't read ${dest.name}` });
+    if (list) qc.setQueryData<BackupSnapshot[]>(snapshotsKey(dest.id), (old) => keepManifests(list, old));
+    // Only the overview (the counts): BACKUPS_KEY is also the start of every snapshot list's key, which would read the
+    // destination a second time.
+    qc.invalidateQueries({ queryKey: BACKUPS_KEY, exact: true });
     setRefreshing(false);
   };
   return (
@@ -85,7 +98,7 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
   const qc = useQueryClient();
   // The list comes without what each snapshot holds: read it when one is opened.
   const manifest = useQuery({
-    queryKey: [...snapshotsKey(dest.id), snap.id, "manifest"], enabled: !snap.manifest, gcTime: 0,
+    queryKey: [...snapshotsKey(dest.id), snap.id, "manifest"], enabled: !snap.manifest, gcTime: 0, staleTime: Infinity, refetchOnWindowFocus: false,
     queryFn: async () => {
       const read = await api.post<BackupSnapshot>(`/instance/backups/destinations/${dest.id}/snapshots/${snap.id}/manifest`);
       qc.setQueryData<BackupSnapshot[]>(snapshotsKey(dest.id), (list) => list?.map((s) => (s.id === read.id ? read : s)));
@@ -95,13 +108,17 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
   const [open, setOpen] = useState<string | null>(null);
   const [server, setServer] = useState(false);
   const [restoring, setRestoring] = useState<BackupWorkspace | null>(null);
+  // A workspace of the snapshot that the server no longer has: its boards can't be restored one by one (the board
+  // restore needs the workspace), only the whole workspace.
+  const live = useInstanceWorkspaces();
+  const onServer = (id: string) => !live.data || live.data.some((w) => w.id === id);
   const m = snap.manifest ?? manifest.data?.manifest;
   const workspaces = (m?.workspaces ?? []) as BackupWorkspace[];
   return (
     <div className="backup-snap-body">
       {!m && (manifest.error ? <div className="error-text">{errorMessage(manifest.error)}</div> : <Spinner />)}
       {m && !m.include_files && <p className="hint">Files weren't included in this snapshot: a restore leaves the files that are here as they are.</p>}
-      {!dest.enabled && <p className="hint">Turn {dest.name} on to restore from it.</p>}
+      {!dest.enabled && <p className="hint">Turn {dest.name} on to restore a single board from it.</p>}
       {workspaces.map((w) => (
         <div key={w.id}>
           <div className="list-row">
@@ -111,9 +128,10 @@ function SnapshotBody({ dest, snap }: { dest: BackupDestination; snap: BackupSna
                 {plural(w.boards, "board")} · {plural(w.items, "item")} · {plural(w.members, "member")}
                 {w.files ? ` · ${plural(w.files, "file")} (${formatBytes(w.file_bytes)})` : ""}
               </div>
+              {!onServer(w.id) && <div className="hint">Not on this server any more: restore the workspace to bring it back.</div>}
             </div>
             <div className="list-row-end">
-              {dest.enabled && <button className="btn sm" aria-expanded={open === w.id} onClick={() => setOpen(open === w.id ? null : w.id)}>Boards</button>}
+              {dest.enabled && onServer(w.id) && <button className="btn sm" aria-expanded={open === w.id} onClick={() => setOpen(open === w.id ? null : w.id)}>Boards</button>}
               {!!m?.database && <button className="btn sm" onClick={() => setRestoring(w)}>Restore the workspace…</button>}
             </div>
           </div>

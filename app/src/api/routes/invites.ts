@@ -1,6 +1,6 @@
 /** Email invitations for people who don't have an account yet (api/routes/invites.py).
  *
- *  An admin invites an address; the email links to /invite/<token>, where the person picks a name and password. Accepting
+ *  An admin invites an address; the email links to /invite#<token>, where the person picks a name and password. Accepting
  *  creates the account through Better Auth's internals (public sign-ups don't exist)
  *  and adds the workspace membership. */
 import { checkSeat } from "../../services/entitlements";
@@ -25,6 +25,8 @@ import { body, uuidParam } from "../validate";
 export const router = new Hono<HonoEnv>();
 
 const AcceptIn = z.object({ name: z.string().max(1000), password: z.string().max(1000) });
+const InviteTokenIn = z.object({ token: z.string().max(500) });
+const AcceptTokenIn = AcceptIn.extend({ token: z.string().max(500) });
 /** The accept request comes without a session: a small body is enough. */
 const PUBLIC_BODY_BYTES = 16 * 1024;
 /** The longest email address (RFC 5321). */
@@ -84,7 +86,8 @@ export async function sendInvite(ctx: Ctx, workspace: Workspace, email: string, 
       Object.assign(invite, { role, token_hash: tokenHash, invited_by: inviter.id, expires_at: expires, no_access: noAccess, updated_at: now });
       ctx.db.update("invite", { role, token_hash: tokenHash, invited_by: inviter.id, expires_at: expires, no_access: noAccess, updated_at: now }, "id = ?", invite.id);
     }
-    const url = `${ctx.tenant.origin.replace(/\/+$/, "")}/invite/${token}`;
+    // The token goes after `#`: a browser never sends it, so no access log holds it.
+    const url = `${ctx.tenant.origin.replace(/\/+$/, "")}/invite#${token}`;
     const heading = `${short(inviter.name || inviter.email, MAX_DISPLAY_NAME)} invited you to “${short(workspace.name, MAX_WORKSPACE_NAME)}”`;
     const [text, page] = mail.render(ctx, {
       heading,
@@ -142,10 +145,10 @@ function limited(c: Context<HonoEnv>): void {
   ratelimit.checkKept(c.get("ctx"), `invite:${ratelimit.clientIp(c.req.raw)}`, INVITE_RATE_PER_MINUTE);
 }
 
-/** The invite of the link. Call `limited` first. */
-async function byToken(c: Context<HonoEnv>): Promise<Invite> {
+/** The invite of the link. Call `limited` first. `token`: from the body; else the path (the older routes). */
+async function byToken(c: Context<HonoEnv>, token?: string): Promise<Invite> {
   const ctx = c.get("ctx");
-  const invite = ctx.db.one<Invite>("invite", "SELECT * FROM invite WHERE token_hash = ?", await sha256Hex(c.req.param("token") ?? ""));
+  const invite = ctx.db.one<Invite>("invite", "SELECT * FROM invite WHERE token_hash = ?", await sha256Hex(token ?? c.req.param("token") ?? ""));
   if (!invite || invite.accepted_at !== null) throw new NotFound(INVALID);
   if (invite.expires_at < nowIso()) throw new Invalid("This invite has expired. Ask for a new one.");
   return invite;
@@ -155,20 +158,41 @@ function userByEmail(ctx: Ctx, email: string): User | undefined {
   return ctx.db.one<User>("user", 'SELECT * FROM "user" WHERE lower(email) = ?', email.toLowerCase());
 }
 
-router.get("/invites/accept/:token", async (c) => {
-  const ctx = c.get("ctx");
-  limited(c);
-  const invite = await byToken(c);
+function inviteInfo(ctx: Ctx, invite: Invite): Record<string, unknown> {
   const ws = ctx.db.get<Workspace>("workspace", invite.workspace_id);
   const inviter = invite.invited_by ? ctx.db.one<User>("user", 'SELECT * FROM "user" WHERE id = ?', invite.invited_by) : undefined;
-  return c.json({ email: invite.email, workspace: ws ? ws.name : "", invited_by: inviter ? inviter.name : null, account_exists: Boolean(userByEmail(ctx, invite.email)) });
+  return { email: invite.email, workspace: ws ? ws.name : "", invited_by: inviter ? inviter.name : null, account_exists: Boolean(userByEmail(ctx, invite.email)) };
+}
+
+/** The invite of a token in the body (the page has it after `#`). The token is never in a URL, so no access log holds it.
+ *  Registered before the routes with the token in the path, which would match `check` as a token. */
+router.post("/invites/accept/check", async (c) => {
+  limited(c);
+  const b = await body(c, InviteTokenIn, { maxBytes: PUBLIC_BODY_BYTES });
+  return c.json(inviteInfo(c.get("ctx"), await byToken(c, b.token)));
+});
+
+/** Accept the invite of a token in the body. */
+router.post("/invites/accept", async (c) => {
+  limited(c); // before the body is read
+  const b = await body(c, AcceptTokenIn, { maxBytes: PUBLIC_BODY_BYTES });
+  return c.json(await accept(c, await byToken(c, b.token), b));
+});
+
+/** The older routes, with the token in the path. Kept for one release, for the links of the emails sent before. */
+router.get("/invites/accept/:token", async (c) => {
+  limited(c);
+  return c.json(inviteInfo(c.get("ctx"), await byToken(c)));
 });
 
 router.post("/invites/accept/:token", async (c) => {
-  const ctx = c.get("ctx");
   limited(c); // before the body is read
   const b = await body(c, AcceptIn, { maxBytes: PUBLIC_BODY_BYTES });
-  const invite = await byToken(c);
+  return c.json(await accept(c, await byToken(c), b));
+});
+
+async function accept(c: Context<HonoEnv>, invite: Invite, b: { name: string; password: string }): Promise<Record<string, unknown>> {
+  const ctx = c.get("ctx");
   const user = userByEmail(ctx, invite.email);
   const existing = Boolean(user);
   let userId: string;
@@ -188,5 +212,5 @@ router.post("/invites/accept/:token", async (c) => {
     audit.record(ctx, { type: "user", user_id: userId, label: invite.email }, "invite.accepted",
       { kind: "invite", id: invite.id, label: invite.email, workspace_id: invite.workspace_id }, { new_account: !existing });
   });
-  return c.json({ ok: true, email: invite.email, existing_account: existing, workspace_id: invite.workspace_id });
-});
+  return { ok: true, email: invite.email, existing_account: existing, workspace_id: invite.workspace_id };
+}

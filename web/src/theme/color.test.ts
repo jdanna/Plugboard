@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampPastel, contrast, fromOklch, hexToRgb, mix, rgbToHex, toOklch } from "./color";
+import { clampPastel, contrast, fromOklch, hexToRgb, mix, readable, rgbToHex, toOklch } from "./color";
 import { schemeVars } from "./engine";
 import { PRESETS } from "./schemes";
 
@@ -34,4 +34,23 @@ describe("presets", () => {
       for (const [k, v] of Object.entries(schemeVars(s))) expect(v, k).toMatch(/^(?!.*(undefined|NaN)).+$/);
     });
   }
+});
+
+describe("hint text", () => {
+  it("moves an ink toward the text until it reads at 4.5:1", () => {
+    expect(readable("#94a3b8", "#e2e8f0", ["#0f0f1a"])).toBe("#94a3b8");
+    const c = readable("#777777", "#000000", ["#ffffff"]);
+    expect(contrast(c, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+  });
+  for (const s of PRESETS) {
+    it(`${s.name}: --hint reads at 4.5:1 on its surfaces`, () => {
+      const v = schemeVars(s);
+      for (const ground of ["--bg", "--surface", "--surface-2", "--surface-raised"] as const) {
+        expect(contrast(v["--hint"], v[ground]), ground).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+  }
+  it("Plugboard's own schemes keep their muted color as tokens.css has it", () => {
+    for (const s of PRESETS.slice(0, 2)) expect(schemeVars(s)["--hint"]).toBe(schemeVars(s)["--muted"]);
+  });
 });

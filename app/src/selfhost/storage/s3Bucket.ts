@@ -197,6 +197,8 @@ export class S3Bucket {
   }
 
   private url(key: string, query = ""): string {
+    // A URL drops the segments `.` and `..`: the request would reach another key. R2 keeps such keys, an S3 store cannot.
+    if (key.split("/").some((part) => part === "." || part === "..")) throw new S3BucketError(`The file store cannot hold the key "${key}": it has a segment of dots`);
     return `${this.base}/${key.split("/").map(encodeURIComponent).join("/")}${query}`;
   }
 

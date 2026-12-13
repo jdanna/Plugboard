@@ -26,6 +26,15 @@ while true; do
   echo "The passwords differ or are shorter than 8 characters. Try again." >&2
 done
 
+# A control character (one that a paste can bring) is refused here with a clear message: the app would else refuse
+# the request with a message that does not name the cause.
+for what in email name workspace password; do
+  if [[ "${!what}" =~ [[:cntrl:]] ]]; then
+    echo "The $what holds a control character (for example a tab from a paste). Type it again without it." >&2
+    exit 1
+  fi
+done
+
 # Inside the container: the app on its own port (Caddy refuses /__setup from outside), with SETUP_TOKEN from its
 # environment. The server image (workerd) has curl and no Node; the dev image (`node`) has Node and no curl.
 if dc exec -T app sh -c 'command -v curl' </dev/null >/dev/null 2>&1; then

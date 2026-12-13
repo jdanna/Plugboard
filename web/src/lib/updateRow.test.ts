@@ -1,6 +1,6 @@
-import { QueryClient } from "@tanstack/react-query";
+import { MutationObserver, QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { keepPending, mergeServerRow } from "./hooks";
+import { guardRowLists, keepPending, mergeServerRow } from "./hooks";
 import type { Row, RowsPage } from "./types";
 
 const row = (extra: Partial<Row> = {}): Row => ({
@@ -36,5 +36,48 @@ describe("keepPending", () => {
     mergeServerRow(qc, server, (r) => keepPending(r, server, [{ rowId: "r", values: { b: 2 } }]));
     expect(qc.getQueryData<RowsPage>(key)!.rows[0].values).toEqual({ a: 1, b: 2 });
     expect(qc.getQueryData<RowsPage>(key)!.rows[0].updated_at).toBe("2026-01-01T00:00:01Z");
+  });
+});
+
+describe("guardRowLists", () => {
+  const page = (r: Row): RowsPage => ({ rows: [r], total: 1, limit: 5000, offset: 0 });
+  function deferred<T>() {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((res) => { resolve = res; });
+    return { promise, resolve };
+  }
+
+  it("keeps a settled edit when an older whole list arrives after it", async () => {
+    const qc = new QueryClient();
+    guardRowLists(qc);
+    const list = deferred<RowsPage>();
+    const key = ["rows", "b", {}];
+    const fetching = qc.fetchQuery({ queryKey: key, queryFn: () => list.promise });
+    const saved = row({ updated_at: "2026-01-01T00:00:05Z", values: { s: "Done" } });
+    await new MutationObserver(qc, { mutationKey: ["update-row"], mutationFn: async () => saved }).mutate({ rowId: "r", values: { s: "Done" } });
+    list.resolve(page(row({ values: { s: "Open" } })));
+    await fetching;
+    expect(qc.getQueryData<RowsPage>(key)!.rows[0].values).toEqual({ s: "Done" });
+  });
+
+  it("keeps the value of an edit still on its way", async () => {
+    const qc = new QueryClient();
+    guardRowLists(qc);
+    const answer = deferred<Row>();
+    const m = new MutationObserver(qc, { mutationKey: ["update-row"], mutationFn: () => answer.promise });
+    const done = m.mutate({ rowId: "r", values: { s: "Done" } });
+    await qc.fetchQuery({ queryKey: ["rows-head", "b"], queryFn: async () => page(row({ values: { s: "Open", t: 1 } })) });
+    expect(qc.getQueryData<RowsPage>(["rows-head", "b"])!.rows[0].values).toEqual({ s: "Done", t: 1 });
+    answer.resolve(row({ updated_at: "2026-01-01T00:00:05Z", values: { s: "Done", t: 1 } }));
+    await done;
+  });
+
+  it("leaves a newer copy (someone else's later change) as it came", async () => {
+    const qc = new QueryClient();
+    guardRowLists(qc);
+    await new MutationObserver(qc, { mutationKey: ["update-row"], mutationFn: async () => row({ updated_at: "2026-01-01T00:00:05Z", values: { s: "Done" } }) })
+      .mutate({ rowId: "r", values: { s: "Done" } });
+    await qc.fetchQuery({ queryKey: ["rows", "b", {}], queryFn: async () => page(row({ updated_at: "2026-01-01T00:00:09Z", values: { s: "Stuck" } })) });
+    expect(qc.getQueryData<RowsPage>(["rows", "b", {}])!.rows[0].values).toEqual({ s: "Stuck" });
   });
 });

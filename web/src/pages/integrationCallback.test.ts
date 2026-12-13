@@ -39,3 +39,13 @@ describe("the callback page's request", () => {
     for (const u of ["javascript:alert(1)", "data:text/html,x", "//evil.example", null, undefined, ""]) expect(openableUrl(u)).toBe(false);
   });
 });
+
+describe("a failure of the callback page", () => {
+  it("goes back to My account after a failed Link GitHub, and to Integrations otherwise", async () => {
+    const { failureView, ACCOUNT, INTEGRATIONS } = await import("./integrationCallback");
+    expect(failureView("link")).toEqual({ title: "Couldn't link GitHub", back: ACCOUNT, backLabel: "Back to My account" });
+    for (const kind of ["oauth", "manifest", "manifest_denied"] as const) {
+      expect(failureView(kind)).toEqual({ title: "Couldn't connect", back: INTEGRATIONS, backLabel: "Back to Integrations" });
+    }
+  });
+});

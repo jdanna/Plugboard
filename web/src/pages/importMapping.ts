@@ -31,8 +31,24 @@ export function defaultMapping(columns: ImportColumn[], board: Board | null, imp
   });
 }
 
-/** Why the mapping can't be imported yet, per source column (or "" for the mapping as a whole). */
-export function mappingProblems(targets: Target[]): Partial<Record<number | "", string>> {
+/** The most different values of a group column (backend services/imports.ts `MAX_IMPORT_GROUPS`). */
+export const MAX_IMPORT_GROUPS = 200;
+
+/** How many different group names column `col` holds (as the backend counts them: trimmed, lowercased). */
+export function groupCount(rows: unknown[][], col: number): number {
+  const names = new Set<string>();
+  for (const r of rows) {
+    const v = r[col];
+    if (v === null || v === undefined) continue;
+    const name = String(v).trim();
+    if (name) names.add(name.slice(0, 200).toLowerCase());
+  }
+  return names.size;
+}
+
+/** Why the mapping can't be imported yet, per source column (or "" for the mapping as a whole). With `rows`, a group
+ *  column with too many different values is a problem too. */
+export function mappingProblems(targets: Target[], rows?: unknown[][]): Partial<Record<number | "", string>> {
   const out: Partial<Record<number | "", string>> = {};
   if (!targets.some((t) => t.target !== "skip")) out[""] = "Choose at least one column to import.";
   const seen = new Map<string, number>();
@@ -42,6 +58,10 @@ export function mappingProblems(targets: Target[]): Partial<Record<number | "", 
     else if (key) seen.set(key, i);
     if (t.target === "new" && !t.name?.trim()) out[i] = "Name the new column.";
     if (t.target === "new" && !t.type) out[i] = "Choose a type.";
+    if (t.target === "group" && rows && !out[i]) {
+      const n = groupCount(rows, i);
+      if (n > MAX_IMPORT_GROUPS) out[i] = `This column has ${n.toLocaleString("en-US")} different values; a board works with up to ${MAX_IMPORT_GROUPS} groups.`;
+    }
   });
   return out;
 }

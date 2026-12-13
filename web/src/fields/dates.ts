@@ -135,9 +135,11 @@ export function toDateParts(v: string | null | undefined): DateParts {
   return { date, time };
 }
 
-/** The inputs as the column stores them: a day, or the instant of that local time. */
-export const fromDateParts = (p: DateParts): string | null =>
-  !p.date ? null : p.time ? new Date(`${p.date}T${p.time}`).toISOString() : p.date;
+/** The inputs as the column stores them: a day, or the instant of that local time. `timed`: the column holds times
+ *  ("Include time"), so a day without a time goes as the reader's midnight. The server would read a bare day as UTC's
+ *  midnight, which is the day before in the Americas. */
+export const fromDateParts = (p: DateParts, timed = false): string | null =>
+  !p.date ? null : p.time ? new Date(`${p.date}T${p.time}`).toISOString() : timed ? new Date(`${p.date}T00:00`).toISOString() : p.date;
 
 /** "YYYY-MM-DD" of a local day, as date columns hold days. */
 export const dayValue = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;

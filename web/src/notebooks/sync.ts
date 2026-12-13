@@ -2,12 +2,19 @@
  *  Shared by the notebook page and notebook widgets. No editor imports, so callers decide what shows the body. */
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, api } from "../lib/api";
-import { useMembers, useNotebookRefs } from "../lib/hooks";
+import { ApiError, api, errorMessage } from "../lib/api";
+import { useMe, useMembers, useNotebookRefs } from "../lib/hooks";
 import type { Notebook, NotebookRefs } from "../lib/types";
 import { timeAgo } from "../lib/util";
+import { dropUnsaved, readUnsaved, writeUnsaved, type StashKey, type Unsaved } from "../lib/notebookStash";
 
 const SAVE_DELAY = 700;
+/** Waits before the automatic retries after a failed save: 5 s, 15 s, then every 60 s. */
+export const RETRY_DELAYS = [5_000, 15_000, 60_000];
+/** A refused save that the same request cannot change (a 4xx other than a timeout or a rate limit): no automatic retry. */
+export const finalRefusal = (e: unknown) =>
+  e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429 && e.status !== 409;
+
 /** Same document? The editor adds an empty paragraph after a final table, quote or image when it's clicked into. */
 const same = (a: string, b: string) => a.trimEnd() === b.trimEnd();
 
@@ -21,6 +28,10 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
   const serverRefs = useNotebookRefs(notebook.id).data ?? notebook.refs;
   const showRef = useRef(show);
   showRef.current = show;
+  // Where this tab keeps text that it could not save (lib/notebookStash.ts): per person, workspace and notebook.
+  const user = useMe().data?.user.id ?? null;
+  const stash = useRef<StashKey>({ user, workspace: notebook.workspace_id, notebook: notebook.id });
+  stash.current = { user, workspace: notebook.workspace_id, notebook: notebook.id };
 
   // What the view is based on (the server's body and version), that body as the view holds it, the latest Markdown,
   // and whether that's unsaved.
@@ -31,6 +42,23 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
   const inFlight = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const [state, setState] = useState<SaveState>("saved");
+  // The state as a ref, for the unmount clean-up, and whether the view is still mounted.
+  const stateRef = useRef<SaveState>("saved");
+  stateRef.current = state;
+  const mounted = useRef(true);
+  const failures = useRef(0);
+  // The message of a refused save that an automatic retry cannot change (finalRefusal), or null.
+  const [refused, setRefused] = useState<string | null>(null);
+  const refusedRef = useRef(false);
+  // Text that an earlier view of this notebook could not save (a different text than the server's).
+  const takeUnsaved = (): Unsaved | null => {
+    const u = readUnsaved(stash.current);
+    if (u && same(u.body, notebook.body)) { dropUnsaved(stash.current); return null; }
+    return u;
+  };
+  const [unsaved, setUnsaved] = useState<Unsaved | null>(takeUnsaved);
+  // `/me` can arrive after the first render: look again when the person is known.
+  useEffect(() => { if (user && !unsaved) setUnsaved(takeUnsaved()); }, [user, notebook.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const [uploads, setUploads] = useState(0);
   const [learned, setLearned] = useState<Partial<NotebookRefs>>({});
   // Bumped after each save so a remote version that arrived meanwhile gets looked at again.
@@ -40,30 +68,55 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
     window.clearTimeout(timer.current);
     if (inFlight.current || !dirty.current) return;
     const body = latest.current;
-    if (same(body, loaded.current)) { dirty.current = false; setState("saved"); return; }
+    if (same(body, loaded.current)) {
+      dirty.current = false;
+      if (mounted.current) setState("saved"); else dropUnsaved(stash.current);
+      return;
+    }
     inFlight.current = true;
-    setState("saving");
+    if (mounted.current) setState("saving");
+    let ok = false;
     try {
       const res = await api.patch<Notebook>(`/notebooks/${notebook.id}`, { body, version: base.current.version });
+      ok = true;
+      failures.current = 0;
+      refusedRef.current = false;
+      if (mounted.current) setRefused(null);
       base.current = { version: res.version, body: res.body };
       loaded.current = body;
       dirty.current = !same(latest.current, body);
       qc.setQueryData<Notebook>(["notebook", notebook.id], res);
       qc.setQueryData(["notebook-refs", notebook.id], res.refs);
-      setState(dirty.current ? "pending" : "saved");
+      if (mounted.current) setState(dirty.current ? "pending" : "saved");
+      else if (!dirty.current) dropUnsaved(stash.current);
     } catch (e) {
-      setState(e instanceof ApiError && e.status === 409 ? "conflict" : "error");
-      if (e instanceof ApiError && e.status === 409) qc.invalidateQueries({ queryKey: ["notebook", notebook.id] });
+      failures.current += 1;
+      refusedRef.current = finalRefusal(e);
+      if (mounted.current) setRefused(refusedRef.current ? errorMessage(e) : null);
+      const conflict = e instanceof ApiError && e.status === 409;
+      if (mounted.current) setState(conflict ? "conflict" : "error");
+      if (conflict) qc.invalidateQueries({ queryKey: ["notebook", notebook.id] });
     } finally {
       inFlight.current = false;
-      setSaves((n) => n + 1);
+      if (mounted.current) setSaves((n) => n + 1);
     }
+    // The view closed while this save ran, and the person typed more before that: no effect schedules the next save
+    // now, so send it here. After a failure the text stays in the tab's storage (written at the unmount).
+    if (ok && !mounted.current && dirty.current) void save();
   }, [notebook.id, qc]);
 
   // Keep saving while typing continues, and once more after a save that was overtaken by new edits.
   useEffect(() => {
     if (state === "pending" && !inFlight.current) timer.current = window.setTimeout(save, SAVE_DELAY);
     return () => window.clearTimeout(timer.current);
+  }, [state, saves, save]);
+
+  // A failed save tries again by itself after a growing wait, so text that the person stopped typing still goes out.
+  useEffect(() => {
+    if (state !== "error" || refusedRef.current) return;
+    const wait = RETRY_DELAYS[Math.min(Math.max(failures.current, 1), RETRY_DELAYS.length) - 1];
+    const t = window.setTimeout(() => { dirty.current = true; void save(); }, wait);
+    return () => window.clearTimeout(t);
   }, [state, saves, save]);
 
   const onChange = useCallback((md: string) => {
@@ -86,15 +139,24 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
     }
   }, [notebook.version, notebook.body, saves, load]);
 
-  // Unmounting saves what's pending; closing the tab with unsaved changes asks first.
+  // Unmounting saves what's pending; closing the tab with unsaved changes asks first. Unsaved text also goes into the
+  // tab's storage until a save took it: a conflict (which a save would only refuse), a failed save, or a reload.
   useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => { if (dirty.current) e.preventDefault(); };
+    mounted.current = true;
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!dirty.current) return;
+      writeUnsaved(stash.current, latest.current);
+      e.preventDefault();
+    };
     window.addEventListener("beforeunload", warn);
     return () => {
       window.removeEventListener("beforeunload", warn);
-      void save();
+      mounted.current = false;
+      if (!dirty.current || same(latest.current, loaded.current)) return;
+      writeUnsaved(stash.current, latest.current);
+      if (stateRef.current !== "conflict") void save();
     };
-  }, [save]);
+  }, [save, notebook.id]);
 
   const loadTheirs = () => {
     base.current = { version: notebook.version, body: notebook.body };
@@ -108,6 +170,17 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
     setState("pending");
   };
   const retry = () => { dirty.current = true; void save(); };
+  /** Put the text of an earlier view on screen and save it over the current version, as "Keep mine" does. */
+  const restoreUnsaved = () => {
+    if (!unsaved) return;
+    latest.current = showRef.current(unsaved.body);
+    base.current = { ...base.current, version: notebook.version };
+    dirty.current = !same(latest.current, loaded.current);
+    dropUnsaved(stash.current);
+    setUnsaved(null);
+    setState(dirty.current ? "pending" : "saved");
+  };
+  const discardUnsaved = () => { dropUnsaved(stash.current); setUnsaved(null); };
 
   // References inserted here show their titles before the save brings the server's.
   const refs = useMemo(() => mergeRefs(learned, serverRefs) as NotebookRefs, [learned, serverRefs]);
@@ -117,11 +190,12 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
   const editorName = members.data?.find((m) => m.id === notebook.updated_by)?.name;
   const status = uploads > 0 ? "Uploading…" : {
     saved: `Edited ${timeAgo(notebook.updated_at)}${editorName ? ` by ${editorName}` : ""}`,
-    pending: "Unsaved changes", saving: "Saving…", error: "Couldn't save", conflict: "Changed elsewhere",
+    pending: "Unsaved changes", saving: "Saving…", error: refused ? `Couldn't save: ${refused}` : "Couldn't save", conflict: "Changed elsewhere",
   }[state];
 
   return {
     state, status, editorName, refs, learn, onUploading, onChange, onLoaded, loadTheirs, keepMine, retry,
+    unsaved, restoreUnsaved, discardUnsaved,
     /** The latest Markdown and whether it's unsaved (for views that switch between editors). */
     latest, dirty,
   };

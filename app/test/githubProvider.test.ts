@@ -260,6 +260,26 @@ describe("writing", () => {
   });
 });
 
+describe("a change of the read-only setting (INTG-3)", () => {
+  it("drops the kept token, so a write after read-only is turned off gets a token with write permissions", async () => {
+    const c = await ready({ read_only: true });
+    const i = gh.addIssue(web);
+    expect((await github().fetch(await apiOf(c), "Issue", [i.node_id]))[0].fields.title).toBe("Issue 1");
+    await connections.update(ctx(), reload(c), { settings: { read_only: false }, actor: admin });
+    const before = calls(/access_tokens/).length;
+    await github().update(await apiOf(c), "Issue", i.node_id, { title: "Changed" });
+    expect(gh.issue(i.node_id)!.title).toBe("Changed");
+    expect(calls(/access_tokens/).length).toBe(before + 1);
+  });
+
+  it("keeps the token when the setting does not change", async () => {
+    const c = await ready();
+    const kept = reload(c).tokens;
+    await connections.update(ctx(), reload(c), { name: "Other name", actor: admin });
+    expect(reload(c).tokens).toBe(kept);
+  });
+});
+
 describe("the own steps", () => {
   async function stepWorld() {
     const c = await ready();

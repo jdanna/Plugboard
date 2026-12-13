@@ -174,3 +174,13 @@ export function refreshNote(r: RecordRefresh, service: string): string {
   const count = `${r.total.toLocaleString("en-US")} record${r.total === 1 ? "" : "s"}`;
   return r.started ? `Reading ${count} from ${service} again. ${time}` : `A refresh of this column runs already (${r.done.toLocaleString("en-US")} of ${count}). ${time}`;
 }
+
+/** An import's day filter: the day as picked (`since`), and when it starts where the reader is (`since_at`, their local
+ *  midnight as an ISO time). Providers that read times (Paddle, GitHub) use `since_at`; QuickBooks and Scope compare the
+ *  day. No `since_at` for text that is not a day. */
+export function sinceFilter(day: string): { since: string; since_at?: string } {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return { since: day };
+  const start = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(start.getTime()) ? { since: day } : { since: day, since_at: start.toISOString() };
+}

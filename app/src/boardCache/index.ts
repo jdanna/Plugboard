@@ -16,6 +16,11 @@
  *  `computed_version` and columns are the copy's, and it has at most limits.maxChanges changed rows.
  *  A new part of a row's answer that reads outside the row must write `board_change`, or keep the board out of here.
  *
+ *  The version of a public page (services/publicLinks.ts `contentVersion`) also reads the copy's key and `seq` and the
+ *  highest `seq` of `board_change` in place of the rows of a board with a copy. So while a copy is the board's, its
+ *  change number must only grow: a clean-up may delete entries only up to the copy's `seq` and only when it names a new
+ *  key in the same step, as `finishBuild` does. Any other delete of entries must delete the cache row too.
+ *
  *  On for every server, unless the platform turned it off for one customer (`Entitlements.flags.board_cache` = false). */
 import type { Ctx } from "../ctx";
 import { type Db, nowIso, uuid } from "../db/sql";
@@ -253,6 +258,8 @@ registerJob(CLEANUP_JOB, async (ctx, payload) => {
 export async function sweep(ctx: Ctx, now = Date.now()): Promise<number> {
   const stale = new Date(now - SWEEP_AGE_MS).toISOString();
   ctx.db.run("DELETE FROM board_cache WHERE object_key IS NULL AND build_id IS NULL AND (queued_at IS NULL OR queued_at < ?)", stale);
+  // Changes of a board without a copy row (a board that was deleted, or whose row went) are read by no answer.
+  ctx.db.run("DELETE FROM board_change WHERE board_id NOT IN (SELECT board_id FROM board_cache)");
   const named = new Set(ctx.db.raw<{ k: string }>("SELECT object_key AS k FROM board_cache WHERE object_key IS NOT NULL").map((r) => r.k));
   const old: string[] = [];
   let left = 0;

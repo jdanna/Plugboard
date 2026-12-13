@@ -17,7 +17,8 @@ import { type Board, type User, type WorkspaceMember, PRIVATE } from "../../mode
 import * as audit from "../../services/audit";
 import { canSeeBoard, requireWorkspace } from "../../services/access";
 import { actor as makeActor } from "../../services/actor";
-import { verifyPassword } from "../../services/authAdmin";
+import { checkDbRoom } from "../../services/entitlements";
+import { confirmIdentity } from "../../services/authAdmin";
 import { Conflict, Forbidden, Invalid, NotFound } from "../../services/errors";
 import { enqueue } from "../../services/events";
 import { isSuperadmin, retention } from "../../services/instance";
@@ -126,9 +127,8 @@ router.post("/workspaces/:workspace_id/snapshots/:snapshot_id/restore", async (c
   const who = restorer(c, wsId);
   const snapshotId = snapshotParam(c);
   const b = await body(c, RestoreIn);
-  if (b.mode === "replace" && (await verifyPassword(ctx, who.user.id, b.password)) === false) {
-    throw new Invalid("That isn't your password", { details: { fields: { password: "That isn't your password" } } });
-  }
+  if (b.mode === "copy") checkDbRoom(ctx); // refused at once, not later in the run (`applyBoard` asks again)
+  if (b.mode === "replace") await confirmIdentity(ctx, who.user.id, b.password);
   const archive = await openSnapshot(ctx, snapshotId);
   const listed = (await listBoards(archive, wsId)).find((x) => x.id === b.board_id);
   const live = ctx.db.get<Board>("board", b.board_id);
@@ -159,7 +159,9 @@ registerJob(RESTORE_BOARD_JOB, async (ctx, payload) => {
   if (!run) return;
   try {
     const p = run.params as { workspace_id: string; snapshot_id: string; board_id: string; mode: "copy" | "replace"; name: string | null };
-    const snap = await readBoard(await openSnapshot(ctx, p.snapshot_id), p.workspace_id, p.board_id);
+    // A board that was deleted for good gets its items' history back too.
+    const history = p.mode === "replace" && !ctx.db.value("SELECT 1 FROM board WHERE id = ?", p.board_id);
+    const snap = await readBoard(await openSnapshot(ctx, p.snapshot_id), p.workspace_id, p.board_id, { history });
     let before: string | null = null;
     if (p.mode === "replace" && ctx.db.value("SELECT 1 FROM board WHERE id = ?", p.board_id)) {
       // The board as it is now, kept like a nightly: the way back from this restore.

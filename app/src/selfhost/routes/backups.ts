@@ -15,7 +15,7 @@ import { active, addRun, runOut, runs } from "../../backups/runs";
 import { findSnapshot, listSnapshots } from "../../backups/sources";
 import type { Ctx } from "../../ctx";
 import type { User } from "../../models";
-import { verifyPassword } from "../../services/authAdmin";
+import { confirmIdentity } from "../../services/authAdmin";
 import { Conflict, Invalid, NotFound } from "../../services/errors";
 import { enqueue } from "../../services/events";
 import { requireSuperadmin, retention } from "../../services/instance";
@@ -185,7 +185,7 @@ router.post("/instance/backups/restore/server", async (c) => {
   const ctx = c.get("ctx");
   const me = superadmin(c);
   const b = await body(c, ServerRestoreIn);
-  if ((await verifyPassword(ctx, me.id, b.password)) === false) throw new Invalid("That isn't your password", { details: { fields: { password: "That isn't your password" } } });
+  await confirmIdentity(ctx, me.id, b.password);
   const d = destination(ctx, b.destination_id);
   const sources = destinationSources(ctx, d);
   const found = findSnapshot(sources, b.snapshot_id);
@@ -217,7 +217,7 @@ router.post("/instance/backups/restore/workspace", async (c) => {
   const ctx = c.get("ctx");
   const me = superadmin(c);
   const b = await body(c, WorkspaceRestoreIn);
-  if ((await verifyPassword(ctx, me.id, b.password)) === false) throw new Invalid("That isn't your password", { details: { fields: { password: "That isn't your password" } } });
+  await confirmIdentity(ctx, me.id, b.password);
   const d = destination(ctx, b.destination_id);
   const found = findSnapshot(destinationSources(ctx, d), b.snapshot_id);
   const archive = found ? await found.source.open(found.name) : null;

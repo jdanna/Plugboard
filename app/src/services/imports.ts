@@ -723,9 +723,21 @@ export function importRows(ctx: Ctx, actor: Actor, board: Board, targets: Target
   };
 }
 
+/** The most different values that a group column may hold. A board works with a few groups, not one for each item. */
+export const MAX_IMPORT_GROUPS = 200;
+
 /** Group ids by lowercased name for the names in column `col`, creating the missing groups in the order they first
- *  appear. A new board's own first group takes the first name, so it isn't left empty. */
+ *  appear. A new board's own first group takes the first name, so it isn't left empty. A column with more than
+ *  MAX_IMPORT_GROUPS different values is refused before any group is made. */
 function groupsFor(ctx: Ctx, actor: Actor, board: Board, rows: unknown[][], col: number, newBoard: boolean): Map<string, string> {
+  const names = new Set<string>();
+  for (const r of rows) {
+    const v = col < r.length ? cell(r[col]) : null;
+    if (v !== null) names.add(groupName(v).toLowerCase());
+  }
+  if (names.size > MAX_IMPORT_GROUPS) {
+    throw new Invalid(`The group column has ${names.size.toLocaleString("en-US")} different values; a board works with up to ${MAX_IMPORT_GROUPS} groups. Import that column as a column instead`);
+  }
   const existing = ctx.db.all<Group>("board_group", "SELECT * FROM board_group WHERE board_id = ? ORDER BY position", board.id);
   const byName = new Map(existing.map((g) => [g.name.trim().toLowerCase(), g.id]));
   const svc = new BoardService(ctx, actor);

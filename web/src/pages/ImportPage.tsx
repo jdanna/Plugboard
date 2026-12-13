@@ -19,7 +19,7 @@ import { api, errorMessage } from "../lib/api";
 import { refetchBoardLists, useApiAction, useBoard, useConnections, useMeta } from "../lib/hooks";
 import { providerOf } from "../lib/integrations";
 import { canEditRole, type Board, type ImportPreview, type ImportResult } from "../lib/types";
-import { cx } from "../lib/util";
+import { cx, latestRun } from "../lib/util";
 import { SettingsCard } from "../settings/Section";
 import { defaultMapping, mappingProblems, type Target } from "./importMapping";
 import { IntegrationImport } from "./IntegrationImport";
@@ -57,8 +57,11 @@ export function ImportPage() {
   const [readError, setReadError] = useState("");
   const [result, setResult] = useState<(ImportResult & { name: string }) | null>(null);
 
+  // A second file chosen while the first one is read: only the answer for the latest file counts.
+  const reads = useRef(latestRun()).current;
   const read = async (f: File) => {
     if (!ws) return;
+    const ticket = reads.start();
     setFile(f);
     setPreview(null);
     setResult(null);
@@ -67,14 +70,15 @@ export function ImportPage() {
     const form = new FormData();
     form.append("file", f);
     try {
-      setPreview(await api.upload<ImportPreview>(`/workspaces/${ws.id}/import/preview`, form));
+      const res = await api.upload<ImportPreview>(`/workspaces/${ws.id}/import/preview`, form);
+      if (reads.current(ticket)) setPreview(res);
     } catch (e) {
-      setReadError(errorMessage(e));
+      if (reads.current(ticket)) setReadError(errorMessage(e));
     } finally {
-      setReading(false);
+      if (reads.current(ticket)) setReading(false);
     }
   };
-  const reset = () => { setFile(null); setPreview(null); setResult(null); setReadError(""); };
+  const reset = () => { reads.start(); setFile(null); setPreview(null); setResult(null); setReadError(""); setReading(false); };
 
   return (
     <div className="page">
@@ -156,7 +160,7 @@ function ImportSetup({ preview, workspaceId, onDone }: { preview: ImportPreview;
 
   const newTypes = useMemo(() => (meta.data?.field_types ?? []).filter((t) => isImportable(t.key) && !linksBoards(t.key))
     .map((t) => ({ value: t.key, label: <span className="row"><TypeIcon type={t.key} /> {t.label}</span> })), [meta.data]);
-  const problems = mappingProblems(mapping);
+  const problems = useMemo(() => mappingProblems(mapping, sheet.rows), [mapping, sheet]);
   const grouped = mapping.some((t) => t.target === "group");
   const set = (i: number, t: Target) => setMapping((m) => m.map((x, j) => (j === i ? t : x)));
   const canImport = ready && !Object.keys(problems).length && (dest === "existing" || !!name.trim()) && !busy;

@@ -13,13 +13,14 @@
 import { register as registerAction } from "../automations/actions";
 import { registeredTypes } from "../fields/base";
 import { holdsRemoteFiles } from "../fields/integration";
-import { registerJob, registerPass } from "../jobs";
+import { Defer, registerJob, registerPass } from "../jobs";
 import "../services/fileStorage";
 import { remoteFiles } from "../services/publicLinks";
 import { enqueue } from "../services/events";
 import { registerPrune } from "../services/retention";
 import { registerSteps } from "./automations";
 import { STEPS as githubSteps } from "./github/actions";
+import { WaitLater } from "./http";
 import { STEPS3 as github3Steps } from "./github/actions3";
 import { STEPS as paddleSteps } from "./paddle/actions";
 import { PROVIDERS } from "./providers";
@@ -39,11 +40,19 @@ for (const provider of PROVIDERS.values()) {
   for (const step of OWN[provider.key] ?? []) registerAction(step);
 }
 
-registerJob("integration_sync", async (ctx, payload) => {
-  await sync.run(ctx, String(payload.connection_id));
+/** A service that asks for a long wait: the job comes back after it, and the other jobs run meanwhile. The last
+ *  attempt stores the wait as a failure instead. */
+function deferWaits(e: unknown): never {
+  if (e instanceof WaitLater) throw new Defer(Math.max(5, Math.ceil(e.seconds)), { refund: false, reason: e.message });
+  throw e;
+}
+
+registerJob("integration_sync", async (ctx, payload, job) => {
+  await sync.run(ctx, String(payload.connection_id), { wait: job.attempts < job.max_attempts }).catch(deferWaits);
 });
-registerJob("record_refresh", async (ctx, payload) => {
-  await refresh.slice(ctx, payload, (next, delay) => enqueue(ctx, "record_refresh", next, { delay }));
+registerJob("record_refresh", async (ctx, payload, job) => {
+  await refresh.slice(ctx, payload, (next, delay) => enqueue(ctx, "record_refresh", next, { delay }), { wait: job.attempts < job.max_attempts })
+    .catch(deferWaits);
 });
 registerPass({ name: "integrations", everySeconds: 30, pausable: true, due: (ctx) => sync.nextDue(ctx), run: (ctx) => void sync.duePass(ctx) });
 registerPrune("integration_records", (ctx) => sync.prune(ctx));

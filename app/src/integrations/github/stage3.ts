@@ -15,7 +15,7 @@ import type { Ctx } from "../../ctx";
 import { ids } from "../../db/sql";
 import { typesWith } from "../../fields/base";
 import type { IntegrationConnection } from "../../models";
-import { type Choice, type ConnectionDetails, IntegrationError, type LightHit, type RecordData, type RemoteChange, type SyncHints } from "../base";
+import { type Choice, type ConnectionDetails, IntegrationError, type LightHit, type RecordData, type RemoteChange, type SyncHints, sinceAt } from "../base";
 import type { Api, ApiResponse } from "../http";
 import { ANY_KIND_SQL, RUN_STATUS } from "./entities";
 import { MAX_RUN_MINUTES, REPO_RELEASES_QUERY, SUB_ISSUES_QUERY, fileName, normalizeNode, releaseFromRest, repoVars, workflowRunFromRest } from "./graphql";
@@ -245,7 +245,14 @@ interface RunCursor {
   day: string;
   etag?: string;
   etag_day?: string;
+  /** The last poll read `POLL_RUN_PAGES` full pages: older runs of the window were not in them (GAPE-15). */
+  more?: boolean;
 }
+
+/** Pages of runs one poll of a repository reads at most (100 each, newest first). */
+export const POLL_RUN_PAGES = 5;
+/** Open cached runs that one poll of a repository reads by id at most, when its pages did not reach them. */
+export const OPEN_RUNS = 100;
 
 /** The stage 3 poll: the watched repositories' recent runs (`GET /repos/{o}/{r}/actions/runs?created=>=<day>`) and
  *  releases (`GET /repos/{o}/{r}/releases`), each with an ETag (a 304 costs no record read). Changed records are read
@@ -314,15 +321,45 @@ const listOf = (r: ApiResponse, key?: string): Obj[] => {
   return (Array.isArray(list) ? list : []).map(obj).filter((x): x is Obj => x !== null);
 };
 
+/** The ids of the cached runs of a repository that are not done (queued or in progress), except `seen`. */
+function openRuns(host: Stage3Host, api: Api, name: string, seen: Set<string>): string[] {
+  const repo = host.repos(api.settings).find((r) => r.name.toLowerCase() === name.toLowerCase());
+  return api.ctx.db.raw<{ external_id: string }>(
+    `SELECT external_id FROM external_record WHERE connection_id = ? AND entity = 'WorkflowRun' AND deleted = 0 AND status IN (?, ?)
+       AND (json_extract(fields, '$.repo_id') = ? OR lower(json_extract(fields, '$.repo')) = ?) ORDER BY id LIMIT ?`,
+    api.connId, RUN_STATUS.queued, RUN_STATUS.running, repo?.node_id ?? "", name.toLowerCase(), OPEN_RUNS + seen.size)
+    .map((r) => r.external_id).filter((id) => !seen.has(id)).slice(0, OPEN_RUNS);
+}
+
+/** The runs of a repository created since `rc.day`, newest first: up to `POLL_RUN_PAGES` pages while each page is full. A
+ *  run that is still open but older than the pages read is read by id when the cache holds it (GAPE-15): a busy
+ *  repository can start more runs during a long run than one page holds. */
 async function pollRuns(host: Stage3Host, api: Api, name: string, rc: RunCursor, entities: Set<string>, start: string): Promise<RemoteChange[]> {
   const sameAddress = Boolean(rc.etag) && rc.etag_day === rc.day;
-  const r = await host.call(api, "GET", `/repos/${name}/actions/runs`, { params: { created: `>=${rc.day}`, per_page: PAGE, exclude_pull_requests: true },
-    headers: sameAddress ? { "If-None-Match": rc.etag! } : {}, ok: [304] });
-  if (r.status === 304) return [];
-  const runs = listOf(r, "workflow_runs");
-  const etag = r.headers.get("etag");
+  const runs: Obj[] = [];
+  let etag: string | null = null;
+  let full = false;
+  for (let page = 1; page <= POLL_RUN_PAGES; page++) {
+    const r = await host.call(api, "GET", `/repos/${name}/actions/runs`, {
+      params: { created: `>=${rc.day}`, per_page: PAGE, exclude_pull_requests: true, ...(page > 1 ? { page } : {}) },
+      headers: page === 1 && sameAddress ? { "If-None-Match": rc.etag! } : {}, ok: [304] });
+    if (r.status === 304) {
+      // The first page did not change. Open runs past the pages can still have changed: read them by id.
+      const open = rc.more ? openRuns(host, api, name, new Set()) : [];
+      return open.length ? host.readChanges(api, open, entities, start) : [];
+    }
+    const list = listOf(r, "workflow_runs");
+    if (page === 1) etag = r.headers.get("etag");
+    runs.push(...list);
+    full = list.length >= PAGE;
+    if (!full) break;
+  }
   const cached = cachedOf(api, runs.map((x) => text(x.node_id)).filter(Boolean));
   const read = runs.filter((x) => text(x.node_id) && cached.get(text(x.node_id))?.version !== text(x.updated_at)).map((x) => text(x.node_id));
+  if (full) {
+    rc.more = true;
+    read.push(...openRuns(host, api, name, new Set(runs.map((x) => text(x.node_id)))));
+  } else delete rc.more;
   // The next window: from the oldest run that is not done (it can still change), else from the newest run's day.
   const open = runs.filter((x) => lower(x.status) !== "completed").map((x) => text(x.created_at).slice(0, 10)).filter(Boolean).sort();
   const days = runs.map((x) => text(x.created_at).slice(0, 10)).filter(Boolean).sort();
@@ -383,6 +420,8 @@ export async function listStage3(host: Stage3Host, api: Api, entity: string, whe
   if (i >= repos.length) return [[], null];
   const repo = repos[i];
   const since = dayOf(where.since);
+  // The reader's local midnight of `since` when the web app sent it (`since_at`); else days compare in UTC as before.
+  const from = since ? sinceAt({ since, since_at: where.since_at }) : null;
   const statuses: string[] = Array.isArray(where.statuses) ? where.statuses.map(String) : [];
   if (entity === "Release") {
     const { data } = await host.gql(api, REPO_RELEASES_QUERY, { ...repoVars(repo.name)!, first: PAGE, after: after?.after ?? null });
@@ -392,7 +431,7 @@ export async function listStage3(host: Stage3Host, api: Api, entity: string, whe
     for (const n of (page?.nodes ?? []) as unknown[]) {
       const found = normalizeNode(n, normalizeOpts(api));
       if (!found || found.entity !== "Release") continue;
-      if (since && text(obj(n)?.createdAt).slice(0, 10) < since) {
+      if (since && (from ? !(Date.parse(text(obj(n)?.createdAt)) >= Date.parse(from)) : text(obj(n)?.createdAt).slice(0, 10) < since)) {
         stop = true; // newest first: the first older one ends the list
         break;
       }
@@ -406,7 +445,7 @@ export async function listStage3(host: Stage3Host, api: Api, entity: string, whe
   const workflow = text(where.workflow);
   const params: Obj = { per_page: PAGE, page, exclude_pull_requests: true };
   if (text(where.branch)) params.branch = text(where.branch);
-  if (since) params.created = `>=${since}`;
+  if (since) params.created = `>=${from ?? since}`;
   if (statuses.length === 1 && REST_STATUS[statuses[0]]) params.status = REST_STATUS[statuses[0]];
   const path = workflow ? `/repos/${repo.name}/actions/workflows/${encodeURIComponent(workflow)}/runs` : `/repos/${repo.name}/actions/runs`;
   const r = await host.call(api, "GET", path, { params, ok: [404] });

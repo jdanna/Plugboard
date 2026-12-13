@@ -14,6 +14,8 @@
   --border-strong: rgba(255, 255, 255, 0.14);
   --text: #e2e8f0;
   --muted: #94a3b8;
+  /* Hint text and placeholders: at least 4.5:1 on every surface (theme/engine.ts schemeVars). */
+  --hint: #94a3b8;
   --subtle: #5b6577;
 
   --accent: #65b3a1;
@@ -72,6 +74,7 @@
   --border-strong: rgba(15, 15, 40, 0.18);
   --text: #12131c;
   --muted: #535a6b;
+  --hint: #535a6b;
   --subtle: #8a91a1;
   --accent: #347969;
   --accent-dim: #2b695b;

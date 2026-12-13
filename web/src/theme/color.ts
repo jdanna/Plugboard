@@ -41,6 +41,16 @@ export function contrast(a: string, b: string): number {
   return (x + 0.05) / (y + 0.05);
 }
 
+/** `ink`, moved toward `toward` in steps of 5 % until it has at least `min` contrast on every one of `grounds` (WCAG AA
+ *  for small text is 4.5). null when no step reaches it. */
+export function readable(ink: string, toward: string, grounds: string[], min = 4.5): string | null {
+  for (let pct = 0; pct <= 100; pct += 5) {
+    const c = pct ? mix(ink, toward, pct) : ink;
+    if (grounds.every((g) => contrast(c, g) >= min)) return c;
+  }
+  return null;
+}
+
 /** Whichever of `inks` reads best on `bg`. */
 export const bestInk = (bg: string, inks: string[]) => inks.reduce((best, c) => (contrast(c, bg) > contrast(best, bg) ? c : best));
 

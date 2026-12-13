@@ -10,6 +10,15 @@ import { forgetMemberships, getMembership, withGrants } from "./memberships";
 import { compileFilters } from "./filters";
 import { DataGraph } from "./graph";
 
+/** Refuse an account that an owner deactivated, for work that runs in a job after the request (an import): the
+ *  sign-in check of the request (api/deps.ts) does not cover its later slices. Each database has the account settings
+ *  (a hosted cell holds a copy). */
+export function requireActive(ctx: Ctx, userId: string | null | undefined): void {
+  if (userId && ctx.db.value("SELECT deactivated_at FROM user_setting WHERE user_id = ? AND deactivated_at IS NOT NULL", userId) !== undefined) {
+    throw new Forbidden("The account that started the import is deactivated");
+  }
+}
+
 export function requireWorkspace(ctx: Ctx, workspaceId: string, actor: Actor, role = "viewer"): WorkspaceMember | null {
   if (trusted(actor)) return null;
   if (actor.workspace_scope && actor.workspace_scope !== workspaceId) throw new NotFound("Workspace not found");
@@ -199,10 +208,12 @@ export function boardScope(ctx: Ctx, board: Board): string | null {
   return scopeOf(board, getFolder(ctx, board.folder_id));
 }
 
-/** Private boards whose owner has left the workspace stay reachable for its admins. */
-export function canSee(scope: string | null, userId: string | null, role: string, memberIds: Set<string>): boolean {
+/** Private boards whose owner has left the workspace stay reachable for its admins. `present`: the members who have
+ *  not left (`presentIds`). A deactivated member counts as left: their private pages, and the links, feeds and hooks
+ *  on them that an owner took over (services/handOver.ts), stay reachable. */
+export function canSee(scope: string | null, userId: string | null, role: string, present: Set<string>): boolean {
   if (scope === null || scope === userId) return true;
-  return (ROLE_RANK[role] ?? 0) >= ROLE_RANK.admin && !memberIds.has(scope);
+  return (ROLE_RANK[role] ?? 0) >= ROLE_RANK.admin && !present.has(scope);
 }
 
 export function memberIds(ctx: Ctx, workspaceId: string): Set<string> {
@@ -210,11 +221,18 @@ export function memberIds(ctx: Ctx, workspaceId: string): Set<string> {
     new Set(ctx.db.raw<{ user_id: string }>("SELECT user_id FROM workspace_member WHERE workspace_id = ?", workspaceId).map((r) => r.user_id)));
 }
 
+/** The members of the workspace who are not deactivated: the set that `canSee` reads. */
+export function presentIds(ctx: Ctx, workspaceId: string): Set<string> {
+  return ctx.memo(`present:${workspaceId}`, () => new Set(ctx.db.raw<{ user_id: string }>(
+    `SELECT m.user_id FROM workspace_member m LEFT JOIN user_setting s ON s.user_id = m.user_id
+     WHERE m.workspace_id = ? AND s.deactivated_at IS NULL`, workspaceId).map((r) => r.user_id)));
+}
+
 export function canSeeBoard(ctx: Ctx, board: Board, m: WorkspaceMember): boolean {
   if (boardGrant(m, rootBoardId(board)) === null || !nestingOk(ctx, board)) return false;
   const scope = boardScope(ctx, board);
   if (scope === null || scope === m.user_id) return true;
-  return canSee(scope, m.user_id, m.role, memberIds(ctx, board.workspace_id));
+  return canSee(scope, m.user_id, m.role, presentIds(ctx, board.workspace_id));
 }
 
 export function notebookScope(ctx: Ctx, nb: Notebook): string | null {
@@ -225,7 +243,7 @@ export function canSeeNotebook(ctx: Ctx, nb: Notebook, m: WorkspaceMember): bool
   if (!notebookGranted(m, nb.id)) return false;
   const scope = notebookScope(ctx, nb);
   if (scope === null || scope === m.user_id) return true;
-  return canSee(scope, m.user_id, m.role, memberIds(ctx, nb.workspace_id));
+  return canSee(scope, m.user_id, m.role, presentIds(ctx, nb.workspace_id));
 }
 
 export function requireNotebook(ctx: Ctx, notebookId: string, actor: Actor, opts: { write?: boolean; includeDeleted?: boolean } = {}): Notebook {
@@ -249,7 +267,7 @@ export function canSeePane(ctx: Ctx, pane: Pane, m: WorkspaceMember): boolean {
   if (!paneGranted(m, pane.id)) return false;
   const scope = scopeOf(pane, getFolder(ctx, pane.folder_id));
   if (scope === null || scope === m.user_id) return true;
-  return canSee(scope, m.user_id, m.role, memberIds(ctx, pane.workspace_id));
+  return canSee(scope, m.user_id, m.role, presentIds(ctx, pane.workspace_id));
 }
 
 /** The pane itself only; its widgets are filtered per reader (`layouts.visibleWidgets`). */
@@ -279,7 +297,7 @@ export class Visibility {
     const boards = new Map(ctx.db.all<Board>("board", "SELECT * FROM board WHERE workspace_id = ?", workspaceId).map((b) => [b.id, b]));
     const rows = (t: string) => new Map(ctx.db.all<PageRow>(t,
       `SELECT id, folder_id, visibility, own_visibility, created_by, deleted_at FROM ${t} WHERE workspace_id = ?`, workspaceId).map((r) => [r.id, r]));
-    return new Visibility(folders, boards, m, members ?? memberIds(ctx, workspaceId), rows("notebook"), rows("pane"));
+    return new Visibility(folders, boards, m, members ?? presentIds(ctx, workspaceId), rows("notebook"), rows("pane"));
   }
 
   asMember(m: WorkspaceMember | null): Visibility {
@@ -350,7 +368,7 @@ export function visibleBoards(ctx: Ctx, userId: string): Map<string, Set<string>
 /** Member id → what `visibleBoards` gives them in this one workspace: one snapshot, checked per member. */
 export function workspaceVisibility(ctx: Ctx, workspaceId: string): Map<string, Set<string>> {
   const ms = withGrants(ctx, ctx.db.all("workspace_member", "SELECT * FROM workspace_member WHERE workspace_id = ?", workspaceId));
-  const vis = Visibility.load(ctx, workspaceId, null, new Set(ms.map((m) => m.user_id)));
+  const vis = Visibility.load(ctx, workspaceId, null, presentIds(ctx, workspaceId));
   return new Map(ms.map((m) => [m.user_id, vis.asMember(m).visibleIds()]));
 }
 

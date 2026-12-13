@@ -3,7 +3,7 @@ import { Popover } from "radix-ui";
 import { useMemo, useState } from "react";
 import { useBoardCtx } from "../board/context";
 import { PopoverBox } from "../components/ui/HoverScroll";
-import { dayValue, holdsDates } from "../fields/dates";
+import { dayValue, fromDateParts, holdsDates } from "../fields/dates";
 import { isEditableType } from "../fields/types";
 import type { Board, CalendarConfig, Row, ViewConfig } from "../lib/types";
 import { Calendar } from "../widgets/Calendar";
@@ -43,7 +43,7 @@ export function CalendarView({ board, rows, config, setConfig }: { board: Board;
         onAdd={ctx.canEdit && !ctx.full && writable ? setCreating : undefined} />
       {creating && writable && (
         <NewItemDialog ctx={ctx} groupId={board.groups[0]?.id ?? null} onClose={() => setCreating(null)}
-          initial={{ [writable.id]: { raw: dayValue(creating), shown: dayValue(creating) } }} first={fields} />
+          initial={{ [writable.id]: { raw: fromDateParts({ date: dayValue(creating), time: "" }, !!writable.config.include_time), shown: dayValue(creating) } }} first={fields} />
       )}
     </div>
   );

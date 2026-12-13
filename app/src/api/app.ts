@@ -19,6 +19,7 @@ import { nowIso } from "../db/sql";
 import { cleanDisplayName } from "../services/instance";
 import type { TenantDO } from "../tenant";
 import { logError } from "../errorLog";
+import { invalidateNames } from "../services/computed";
 
 export type HonoEnv = { Bindings: { tenant: TenantDO }; Variables: { ctx: Ctx; auth?: Auth } };
 
@@ -201,8 +202,7 @@ export async function authRequest(ctx: Ctx, req: Request): Promise<[Request, (()
       out.name = name;
       // Names show in rows' derived values, as in `PATCH /me` (computed.invalidate_user).
       if (user && user.name !== name) {
-        after = () => ctx.db.run(
-          "UPDATE board SET computed_version = computed_version + 1 WHERE workspace_id IN (SELECT workspace_id FROM workspace_member WHERE user_id = ?)", user.id);
+        after = () => void invalidateNames(ctx, "b.workspace_id IN (SELECT workspace_id FROM workspace_member WHERE user_id = ?)", user.id);
       }
     }
     if ("image" in sent) {

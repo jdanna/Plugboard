@@ -7,7 +7,7 @@ import { useToast } from "../components/ui/toast";
 import { api } from "../lib/api";
 import { refetchBoardLists } from "../lib/hooks";
 import type { Board, Group } from "../lib/types";
-import { cx } from "../lib/util";
+import { cx, isEnter } from "../lib/util";
 import { useBoardCtx } from "./context";
 import { DEFAULT_MAX_ROWS, DndContext } from "./gridShared";
 
@@ -98,7 +98,7 @@ export function GroupHeader({ board, group, count, collapsed, setCollapsed, fixe
               setEditing(false);
               if (e.target.value.trim() && e.target.value !== group.name) patch.mutate({ id: group.id, name: e.target.value.trim() });
             }}
-            onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+            onKeyDown={(e) => isEnter(e) && (e.target as HTMLInputElement).blur()}
           />
         ) : (
           <button className="group-name" onClick={() => canEdit && setEditing(true)}>{group.name}</button>

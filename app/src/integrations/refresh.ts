@@ -9,6 +9,7 @@ import type { Ctx } from "../ctx";
 import { nowIso } from "../db/sql";
 import type { Field } from "../models";
 import { IntegrationError } from "./base";
+import { WaitLater } from "./http";
 import * as connections from "./connections";
 import { getProvider } from "./registry";
 import * as sync from "./sync";
@@ -69,7 +70,9 @@ export function start(ctx: Ctx, f: Field, enqueue: (payload: Record<string, unkn
 }
 
 /** One slice of the job. A column, a connection or a refresh that is gone ends the work without an error. */
-export async function slice(ctx: Ctx, payload: Record<string, unknown>, enqueue: (payload: Record<string, unknown>, delay: number) => void): Promise<void> {
+/** `opts.wait`: a `WaitLater` is thrown again, for the job to defer; else it ends the refresh with its message. */
+export async function slice(ctx: Ctx, payload: Record<string, unknown>, enqueue: (payload: Record<string, unknown>, delay: number) => void,
+  opts: { wait?: boolean } = {}): Promise<void> {
   const fieldId = String(payload.field_id);
   const st = state(ctx, fieldId);
   if (!st || st.finished_at || st.started_at !== payload.run) return;
@@ -87,8 +90,9 @@ export async function slice(ctx: Ctx, payload: Record<string, unknown>, enqueue:
   let recs;
   try {
     connections.requirePlan(ctx, conn.provider);
-    recs = await getProvider(conn.provider).fetch(await connections.api(ctx, conn), entity, list);
+    recs = await getProvider(conn.provider).fetch(sync.jobLimits(await connections.api(ctx, conn)), entity, list);
   } catch (e) {
+    if (opts.wait && e instanceof WaitLater) throw e;
     if (!(e instanceof IntegrationError) && !(e as { status?: number })?.status) throw e;
     return end({ error: e instanceof Error ? e.message.slice(0, 300) : "The service refused the request" });
   }

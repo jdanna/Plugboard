@@ -23,7 +23,7 @@ import { edition } from "../../edition";
 import { fieldType } from "../../fields";
 import type { Board, Field, Notebook, Pane, Row, StoredFile, Workspace } from "../../models";
 import {
-  Visibility, isRestricted, requireBoard, requireNotebook, requirePane, requireWorkspace, rowGate, scopeOf, visibleViews,
+  Visibility, isRestricted, requireActive, requireBoard, requireNotebook, requirePane, requireWorkspace, rowGate, scopeOf, visibleViews,
 } from "../access";
 import { type Actor, actor as makeActor } from "../actor";
 import { Forbidden, HttpError, NotFound, ServiceError } from "../errors";
@@ -170,14 +170,7 @@ export function callerOf(act: Actor): SourceCaller {
   return { user_id: act.user_id, type: act.type, label: act.label, workspace_scope: act.workspace_scope ?? null };
 }
 
-/** Refuse an account that an owner deactivated. The import runs in a job after the request, so the sign-in check of
- *  the request (api/deps.ts) does not cover its later slices. Each database has the account settings (a hosted cell
- *  holds a copy). */
-export function requireActive(ctx: Ctx, userId: string): void {
-  if (ctx.db.value("SELECT deactivated_at FROM user_setting WHERE user_id = ? AND deactivated_at IS NOT NULL", userId) !== undefined) {
-    throw new Forbidden("The account that started the import is deactivated");
-  }
-}
+export { requireActive } from "../access";
 
 function actorOf(ctx: Ctx, who: SourceCaller): Actor {
   // Never a trusted actor: the source checks this person's access.

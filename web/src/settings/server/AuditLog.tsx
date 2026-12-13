@@ -8,7 +8,7 @@ import { Select, Skeleton, Spinner } from "../../components/ui/primitives";
 import { api, errorMessage } from "../../lib/api";
 import { useMe } from "../../lib/hooks";
 import { planLocks } from "../../lib/plan";
-import { formatDate } from "../../lib/util";
+import { formatDate, isEnter } from "../../lib/util";
 import { SettingsCard, SettingsSection } from "../Section";
 import { useInstanceWorkspaces } from "./shared";
 
@@ -23,6 +23,7 @@ const WORDS: Record<string, string> = {
   user: "Account", member: "Member", invite: "Invite", workspace: "Workspace", board: "Board", notebook: "Notebook", pane: "Pane",
   public_link: "Public link", automation: "Automation", webhook: "Webhook", api_key: "API key", connection: "Integration",
   export: "Export", import: "Import", settings: "Settings", subscription: "Subscription", data: "Data",
+  inbound_hook: "Inbound hook", folder: "Folder", identity: "Linked account",
 };
 
 /** "member.role_changed" → "Member: role changed". */
@@ -78,7 +79,7 @@ export function AuditLogSection() {
             <Select value={groupChoice} onChange={setGroup} ariaLabel="Kind of event"
               options={[{ value: "all", label: "All events" }, ...groups.map((g) => ({ value: g, label: WORDS[g] ?? g }))]} />
             <input className="input" placeholder="Search a person or a name" aria-label="Search the audit log" value={text}
-              onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && setQ(text.trim())} onBlur={() => setQ(text.trim())} />
+              onChange={(e) => setText(e.target.value)} onKeyDown={(e) => isEnter(e) && setQ(text.trim())} onBlur={() => setQ(text.trim())} />
           </div>
           {log.error && <div className="error-text">{errorMessage(log.error)}</div>}
           {log.isLoading ? <Skeleton rows={8} /> : !events.length ? <div className="hint">No events{workspace || group || q ? " match" : " yet"}.</div> : (

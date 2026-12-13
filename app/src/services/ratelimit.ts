@@ -19,6 +19,9 @@ export const LIMITS = {
   passwordReset: 10, // per client address, asking for reset links and using them
   unfurl: 120, // per client address, link previews for chat apps' crawlers
   public: 600, // per client address, reading public links (each page makes several calls)
+  publicVersion: 60, // per client address and link, a public page's version that must be computed (a kept one takes only `public`)
+  publicSearch: 300, // per client address, searches on public pages without a kept text (each reads every row of the scope)
+  publicSearchLink: 300, // per link, such searches on its pages from every address together
   unlock: 10, // per client address, passwords tried on public links
   form: 10, // per client address, public form submissions (a form takes 10× that from everyone)
   integrationHook: 120, // per integration connection, webhooks from its provider (they only wake a sync)
@@ -159,6 +162,21 @@ export function hitKept(db: Db, key: string, capacity: number, windowSeconds = 6
   if (live.length >= KEPT_MAX_KEYS) live = live.sort((a, b) => b[1] - a[1]).slice(0, KEPT_MAX_KEYS - 1);
   db.setMeta(KEPT_META, { ...Object.fromEntries(live), [key.slice(0, 200)]: fullAt + cost });
   return null;
+}
+
+/** Give back a token that `hitKept` took, for a request that turned out not to count. Writes only when the bucket
+ *  is not full. */
+export function refundKept(db: Db, key: string, capacity: number, windowSeconds = 60): void {
+  if (capacity <= 0) return;
+  const now = Date.now() / 1000, cost = windowSeconds / capacity;
+  const kept = db.meta<Record<string, number>>(KEPT_META) ?? {};
+  const fullAt = Number(kept[key]) || 0;
+  if (fullAt <= now) return;
+  const back = fullAt - cost;
+  const next = { ...kept };
+  if (back > now) next[key] = back;
+  else delete next[key];
+  db.setMeta(KEPT_META, next);
 }
 
 /** `check` for a low-volume security limit: the bucket survives when the TenantDO leaves memory. Do not use it on a

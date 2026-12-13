@@ -1,6 +1,6 @@
-import { CopyIcon, PlusIcon, ReloadIcon, TrashIcon } from "@radix-ui/react-icons";
+import { CopyIcon, Pencil1Icon, PlusIcon, ReloadIcon, TrashIcon } from "@radix-ui/react-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useConfirm } from "../components/ui/confirm";
 import { Checkbox, Field, Modal, Select, Spinner, Switch } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
@@ -24,6 +24,7 @@ export function Webhooks({ workspaceId, boardId }: { workspaceId: string; boardI
   const [open, setOpen] = useState(false);
   const [secret, setSecret] = useState<string | null>(null);
   const [viewing, setViewing] = useState<Webhook | null>(null);
+  const [editing, setEditing] = useState<Webhook | null>(null);
   const shown = (hooks.data ?? []).filter((h) => !boardId || h.board_id === boardId || h.board_id === null);
   const refresh = () => qc.invalidateQueries({ queryKey: ["webhooks", workspaceId] });
   const invalidate = [["webhooks", workspaceId]];
@@ -59,6 +60,7 @@ export function Webhooks({ workspaceId, boardId }: { workspaceId: string; boardI
             toast.info("Ping queued", "Check deliveries in a moment.");
           }, { failed: "Couldn't send a test" })}>Test</button>
           <button className="btn ghost sm" onClick={() => setViewing(h)}>Deliveries</button>
+          <button className="btn ghost icon sm" aria-label={`Edit ${h.name}`} title="Edit" onClick={() => setEditing(h)}><Pencil1Icon /></button>
           <button className="btn ghost icon sm" aria-label="Rotate secret" title="Rotate secret" onClick={async () => {
             if (!(await confirm({ title: "Rotate signing secret?", description: "The old secret stops working immediately." }))) return;
             const r = await run(() => api.post<Webhook>(`/webhooks/${h.id}/rotate-secret`), { failed: "Couldn't rotate the secret", invalidate });
@@ -70,38 +72,48 @@ export function Webhooks({ workspaceId, boardId }: { workspaceId: string; boardI
         </div>
       ))}
       {!hooks.isLoading && !shown.length && <div className="hint">No webhooks yet.</div>}
-      <CreateWebhook open={open} onOpenChange={setOpen} workspaceId={workspaceId} boardId={boardId} onCreated={(s) => { setSecret(s); refresh(); }} />
-      <Modal open={!!secret} onOpenChange={(o) => !o && setSecret(null)} title="Signing secret" description="Copy it now — it won't be shown again."
-        footer={<button className="btn primary" onClick={() => setSecret(null)}>Done</button>}>
-        <div className="row"><code className="code-block grow">{secret}</code><button className="btn icon" onClick={() => secret && copy(secret)} aria-label="Copy"><CopyIcon /></button></div>
+      <WebhookDialog open={open} onOpenChange={setOpen} workspaceId={workspaceId} boardId={boardId} onSaved={(w) => { setSecret(w.secret); refresh(); }} />
+      {editing && <WebhookDialog key={editing.id} open editing={editing} onOpenChange={(o) => !o && setEditing(null)} workspaceId={workspaceId}
+        onSaved={() => { toast.info("Webhook saved"); refresh(); }} />}
+      {/* The secret shows once: only the button closes this dialog, never a press outside or Escape. */}
+      <Modal open={!!secret} onOpenChange={(o) => !o && setSecret(null)} keepOpen title="Signing secret" description="Copy it now — it won't be shown again."
+        footer={<button className="btn primary" onClick={() => setSecret(null)}>I copied it</button>}>
+        <div className="row"><code className="code-block grow">{secret}</code><button className="btn icon"
+          onClick={() => secret && copy(secret).then(() => toast.info("Copied"), (e) => toast.error("The secret was not copied", e))} aria-label="Copy"><CopyIcon /></button></div>
       </Modal>
       <Deliveries hook={viewing} onClose={() => setViewing(null)} />
     </SettingsCard>
   );
 }
 
-function CreateWebhook({ open, onOpenChange, workspaceId, boardId, onCreated }: {
-  open: boolean; onOpenChange: (o: boolean) => void; workspaceId: string; boardId?: string; onCreated: (secret: string) => void;
+/** "Add webhook", or with `editing` the edit of one (a PATCH: its name, address, board and events; the secret stays). */
+function WebhookDialog({ open, onOpenChange, workspaceId, boardId, editing, onSaved }: {
+  open: boolean; onOpenChange: (o: boolean) => void; workspaceId: string; boardId?: string; editing?: Webhook; onSaved: (w: Webhook) => void;
 }) {
   const boards = useBoards(workspaceId);
   const meta = useMeta();
-  const [name, setName] = useState("n8n");
-  const [url, setUrl] = useState("");
-  const [board, setBoard] = useState<string>(boardId ?? "*");
-  const [selected, setSelected] = useState<string[]>(["*"]);
+  const [name, setName] = useState(editing?.name ?? "n8n");
+  const [url, setUrl] = useState(editing?.url ?? "");
+  const [board, setBoard] = useState<string>(editing ? editing.board_id ?? "*" : boardId ?? "*");
+  const [selected, setSelected] = useState<string[]>(editing?.events.length ? editing.events : ["*"]);
   const [error, setError] = useState<string | null>(null);
+  // The error of an earlier try does not show again when the dialog opens.
+  useEffect(() => { if (open) setError(null); }, [open]);
   const create = useMutation({
-    mutationFn: () => api.post<Webhook>(`/workspaces/${workspaceId}/webhooks`, { name, url, board_id: board === "*" ? null : board, events: selected }),
-    onSuccess: (w) => { onOpenChange(false); onCreated(w.secret); setUrl(""); },
+    mutationFn: () => {
+      const body = { name, url, board_id: board === "*" ? null : board, events: selected };
+      return editing ? api.patch<Webhook>(`/webhooks/${editing.id}`, body) : api.post<Webhook>(`/workspaces/${workspaceId}/webhooks`, body);
+    },
+    onSuccess: (w) => { onOpenChange(false); onSaved(w); if (!editing) setUrl(""); },
     onError: (e) => setError(errorMessage(e)),
   });
   const toggle = (e: string) => setSelected((s) => (e === "*" ? ["*"] : s.includes(e) ? s.filter((x) => x !== e) : [...s.filter((x) => x !== "*"), e]));
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title="Add webhook" footer={
+    <Modal open={open} onOpenChange={onOpenChange} title={editing ? `Edit ${editing.name}` : "Add webhook"} footer={
       <>
         {error && <span className="error-text" style={{ marginRight: "auto" }}>{error}</span>}
         <button className="btn ghost" onClick={() => onOpenChange(false)}>Cancel</button>
-        <button className="btn primary" disabled={!url || create.isPending} onClick={() => create.mutate()}>Create</button>
+        <button className="btn primary" disabled={!url || create.isPending} onClick={() => create.mutate()}>{editing ? "Save" : "Create"}</button>
       </>
     }>
       <div className="stack">
@@ -127,6 +139,12 @@ function Deliveries({ hook, onClose }: { hook: Webhook | null; onClose: () => vo
   return (
     <Modal open={!!hook} onOpenChange={(o) => !o && onClose()} wide title={`Deliveries · ${hook?.name ?? ""}`}>
       {q.isLoading && <Spinner />}
+      {q.error && !q.data && (
+        <div className="row" role="alert">
+          <span className="error-text grow">{errorMessage(q.error)}</span>
+          <button className="btn sm" disabled={q.isFetching} onClick={() => q.refetch()}>Retry</button>
+        </div>
+      )}
       {q.data && !q.data.length && <div className="hint">No deliveries yet.</div>}
       {q.data?.map((d) => (
         <details key={d.id} className="list-row" style={{ display: "block" }}>

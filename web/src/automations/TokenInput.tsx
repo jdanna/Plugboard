@@ -52,9 +52,11 @@ function openReference(e: React.MouseEvent<HTMLAnchorElement>) {
  *  (Connections, References to them, integration columns) opens its own columns: `{Column[Inner]}`. `boards`: the boards
  *  `fields` link to (the board detail's `linked_boards`). `mentions` (a comment's text): it also offers @mentions of a People
  *  column's people, who triggered it, or a member (by name while that names only them; backend automations/columns.py). */
-export function TokenInput({ value, onChange, fields, boards = [], multiline, rows = 5, placeholder, mentions }: {
+export function TokenInput({ value, onChange, fields, boards = [], multiline, rows = 5, placeholder, mentions, ariaLabel }: {
   value: string; onChange: (v: string) => void; fields: Field[]; boards?: BoardWithFields[]; multiline?: boolean; rows?: number; placeholder?: string;
   mentions?: boolean;
+  /** The text box's name for a screen reader, where no <label> names it (the line's label). */
+  ariaLabel?: string;
 }) {
   const meta = useMeta();
   const ws = useWorkspace();
@@ -89,13 +91,13 @@ export function TokenInput({ value, onChange, fields, boards = [], multiline, ro
   return (
     <div className="token-input">
       {multiline ? (
-        <textarea ref={ref} className="textarea code" rows={rows} value={value ?? ""} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} />
+        <textarea ref={ref} className="textarea code" rows={rows} value={value ?? ""} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={ariaLabel} />
       ) : (
-        <input ref={ref} className="input" value={value ?? ""} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} />
+        <input ref={ref} className="input" value={value ?? ""} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={ariaLabel} />
       )}
       <Popover.Root>
         <Popover.Trigger asChild>
-          <button className="btn sm" style={{ height: 38 }} title="Insert a token" type="button">{"{ }"}</button>
+          <button className="btn sm" style={{ height: 38 }} title="Insert a token" aria-label="Insert a token" type="button">{"{ }"}</button>
         </Popover.Trigger>
         <Popover.Portal>
           <PopoverBox collisionPadding={8} className="popover wide" sideOffset={4} align="end">

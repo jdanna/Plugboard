@@ -1,7 +1,7 @@
 import { QueryClient, queryOptions, useInfiniteQuery, useMutation, useQuery, useQueryClient, type Query, type QueryKey } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { Activity, Automation, Board, BoardSummary, Comment, Connection, Folder, Group, Inbox, Me, Meta, Layout, Notebook, NotebookRefs, NotebookSummary, Pane, PaneSummary, Row, RowOrder, RowsPage, TrashPage, User, ViewConfig } from "./types";
+import type { Activity, Automation, Board, BoardSummary, Comment, Connection, Folder, Group, HistoryLimit, Inbox, Me, Meta, Layout, Notebook, NotebookRefs, NotebookSummary, Pane, PaneSummary, Row, RowOrder, RowsPage, TrashPage, User, ViewConfig } from "./types";
 import { useToast } from "../components/ui/toast";
 import { registerFieldTypes } from "../fields/types";
 import { registerEventTypes } from "./events";
@@ -127,12 +127,15 @@ export const boardQuery = (boardId: string | undefined) =>
     refetchOnWindowFocus: false });
 export const useBoard = (boardId: string | undefined) => useQuery(boardQuery(boardId));
 
-export interface RowQuery { q?: string; filters?: ViewConfig["filters"]; sort?: ViewConfig["sort"]; limit?: number }
+/** `fields`: only these columns in each row's `values` (a widget that reads a few columns of a big board). Such a list
+ *  holds every row, so live updates treat it as a whole list when it has no search, filter, sort or limit. */
+export interface RowQuery { q?: string; filters?: ViewConfig["filters"]; sort?: ViewConfig["sort"]; limit?: number; fields?: string[] }
 
 /** The cache key's part for a row query: the same rows asked for in different words (`sort: []` or none, `q: ""`) share
  *  one entry, so a widget and the board page don't download a board twice. */
-function rowsKey({ q, filters, sort, limit }: RowQuery): RowQuery {
-  return { ...(q && { q }), filters: filters ?? [], ...(sort?.length && { sort }), ...(limit !== undefined && { limit }) };
+function rowsKey({ q, filters, sort, limit, fields }: RowQuery): RowQuery {
+  return { ...(q && { q }), filters: filters ?? [], ...(sort?.length && { sort }), ...(limit !== undefined && { limit }),
+    ...(fields && { fields: [...new Set(fields)].sort() }) };
 }
 
 const queryBody = (query: RowQuery) => ({ ...query, filters: query.filters ?? [], sort: query.sort ?? [], tz: timeZone() });
@@ -147,6 +150,26 @@ export const rowsQuery = (boardId: string | undefined, query: RowQuery = {}) =>
     refetchOnWindowFocus: false,
   });
 export const useRows = (boardId: string | undefined, query: RowQuery = {}) => useQuery(rowsQuery(boardId, query));
+
+/** `POST /boards/{id}/rows/tally`: each distinct set of values of `fields` among a query's rows, with its row count
+ *  (`[n, value of fields[0], …]`). `$group` is the row's group id. */
+export interface RowTally { total: number; tallies: unknown[][] }
+/** Most columns of one tally (the server's `MAX_TALLY_FIELDS`). */
+export const MAX_TALLY_FIELDS = 200;
+
+/** A query's rows as counts of the distinct values of `fields` (a summary or a chart widget of a big board): a few
+ *  kilobytes in place of every row. The key holds the columns sorted, and the answer's values follow that order. Live
+ *  updates fetch it again (`refetchBoardLists`, `refetchOrderedLists`). */
+export const tallyQuery = (boardId: string | undefined, query: RowQuery & { fields: string[] }) => {
+  const key = rowsKey({ q: query.q, filters: query.filters, fields: query.fields });
+  return queryOptions<RowTally, Error, RowTally, QueryKey>({
+    queryKey: ["tally", boardId, key],
+    queryFn: ({ signal }) => api.post<RowTally>(`/boards/${boardId}/rows/tally`, { filters: key.filters, ...(key.q && { q: key.q }), fields: key.fields, tz: timeZone() }, { signal }),
+    enabled: !!boardId,
+    placeholderData: (prev: RowTally | undefined) => prev,
+    refetchOnWindowFocus: false,
+  });
+};
 
 /** Items a board page shows before the whole board arrives (`headQuery`): a screenful and more. */
 export const HEAD_ROWS = 200;
@@ -220,6 +243,8 @@ export function useBoardRows(boardId: string | undefined, query: RowQuery = {}, 
     isPlaceholderData: whole.isPlaceholderData || (ordered && (order.isPlaceholderData || waiting)),
     isFetching: whole.isFetching || (ordered && order.isFetching),
     error: whole.error ?? (ordered ? order.error : null),
+    /** Fetch again after a failure: the whole list, and the order when one is asked. */
+    refetch: () => { void whole.refetch(); if (ordered) void order.refetch(); },
   };
 }
 
@@ -237,6 +262,10 @@ export const useRow = (rowId: string | undefined) =>
 
 export const useActivity = (rowId: string | undefined) =>
   useQuery({ queryKey: ["activity", rowId], queryFn: () => api.get<Activity[]>(`/rows/${rowId}/activity`), enabled: !!rowId });
+
+/** How many edits an item's history keeps (fewer while the database is near full). Not on public links. */
+export const useHistoryLimit = (rowId: string | undefined) =>
+  useQuery({ queryKey: ["history-limit", rowId], queryFn: () => api.get<HistoryLimit>(`/rows/${rowId}/history-limit`), enabled: !!rowId, staleTime: 60_000 });
 
 /** The workspace's trash matching `q`, newest first, a page at a time (`fetchNextPage` follows the server's `next`). */
 export const useTrash = (workspaceId: string | undefined, q: string, enabled = true) =>
@@ -272,7 +301,7 @@ export function patchRowCaches(qc: QueryClient, ids: string | Iterable<string>, 
   const cache = qc.getQueryCache();
   // Only the lists holding a row are set: setting any other, even to the same page, marks it updated, and whatever reads
   // its update time (widgets' sources) works everything out again, on every edit anywhere.
-  for (const q of [...cache.findAll({ queryKey: ["rows"] }), ...cache.findAll({ queryKey: ["subitems"] })]) {
+  for (const q of [...cache.findAll({ queryKey: ["rows"] }), ...cache.findAll({ queryKey: ["rows-head"] }), ...cache.findAll({ queryKey: ["subitems"] })]) {
     const page = q.state.data as RowsPage | undefined;
     if (page?.rows.some((r) => set.has(r.id))) qc.setQueryData(q.queryKey, { ...page, rows: page.rows.map((r) => (set.has(r.id) ? fn(r) : r)) });
   }
@@ -292,15 +321,18 @@ export const subitemsOf = (b: string) => (q: Query) => (q.state.data as Subitems
 /** Refetch every list of a board's rows (and the subitem lists, for a subitems board). */
 export function refetchBoardLists(qc: QueryClient, boardId: string) {
   refetchAfter(qc, ["rows", boardId]);
+  refetchAfter(qc, ["tally", boardId]);
   qc.invalidateQueries({ queryKey: ["order", boardId] });
   qc.invalidateQueries({ queryKey: ["subitems"], predicate: subitemsOf(boardId) });
 }
 
-/** Refetch a board's searched, filtered, sorted or limited lists and orders: a change to its rows can move rows into or out
- *  of them. */
+/** Refetch a board's searched, filtered, sorted or limited lists and orders, and its tallies: a change to its rows can move
+ *  rows into or out of them. */
 export function refetchOrderedLists(qc: QueryClient, boardId: string) {
   qc.invalidateQueries({ queryKey: ["rows", boardId], predicate: (q) => !isWholeList(q.queryKey) });
   qc.invalidateQueries({ queryKey: ["order", boardId] });
+  // A tally counts the values themselves: any change to a row can change it.
+  refetchAfter(qc, ["tally", boardId]);
 }
 
 /** Lists waiting for their current fetch to end before they fetch again (`refetchAfter`), per client. */
@@ -420,12 +452,62 @@ export function pendingEdits(qc: QueryClient, rowId: string, self?: RowEdit): Ro
     .filter((v): v is RowEdit => !!v && v !== self && v.rowId === rowId);
 }
 
+/** How long a settled edit of this tab guards the lists against older copies of its row. */
+export const EDIT_GUARD_MS = 60_000;
+const guarded = new WeakSet<QueryClient>();
+
+/** A row list that the server built before an edit of this tab can arrive after the edit's answer (a whole board takes
+ *  a second or more). The list would put the old row back, and the live message of the tab's own edit fetches nothing.
+ *  So, once per client: each fetched list of rows gets the newer server copies of this tab's recent edits, and the
+ *  values of the edits still on their way. */
+export function guardRowLists(qc: QueryClient) {
+  if (guarded.has(qc)) return;
+  guarded.add(qc);
+  const settled = new Map<string, { row: Row; at: number }>();
+  qc.getMutationCache().subscribe((e) => {
+    if (e.type !== "updated" || e.action.type !== "success" || e.mutation.options.mutationKey?.[0] !== UPDATE_ROW[0]) return;
+    const row = e.action.data as Row | undefined;
+    if (!row?.id) return;
+    const had = settled.get(row.id);
+    if (!had || Date.parse(had.row.updated_at) <= Date.parse(row.updated_at)) settled.set(row.id, { row, at: Date.now() });
+  });
+  qc.getQueryCache().subscribe((e) => {
+    if (e.type !== "updated" || e.action.type !== "success" || e.action.manual) return;
+    if (!["rows", "rows-head", "subitems"].includes(e.query.queryKey[0] as string)) return;
+    const now = Date.now();
+    for (const [id, s] of settled) if (now - s.at > EDIT_GUARD_MS) settled.delete(id);
+    const page = e.query.state.data as RowsPage | undefined;
+    if (!page?.rows?.length) return;
+    const waiting = qc.getMutationCache().findAll({ mutationKey: UPDATE_ROW, status: "pending" }).map((m) => m.state.variables as RowEdit | undefined);
+    if (!settled.size && !waiting.length) return;
+    let changed = false;
+    const rows = page.rows.map((r) => {
+      let next = r;
+      const s = settled.get(r.id);
+      if (s && Date.parse(r.updated_at) < Date.parse(s.row.updated_at)) next = { ...next, ...s.row, subitem_count: next.subitem_count };
+      for (const w of waiting) {
+        if (w?.rowId !== r.id) continue;
+        next = {
+          ...next,
+          values: { ...next.values, ...(w.values ?? {}), ...(w.optimistic ?? {}) },
+          group_id: w.group_id ?? next.group_id,
+          position: w.position ?? next.position,
+        };
+      }
+      if (next !== r) changed = true;
+      return next;
+    });
+    if (changed) qc.setQueryData(e.query.queryKey, { ...page, rows });
+  });
+}
+
 /** Lists of subitems that hold row `rowId`. */
 const holdsRow = (rowId: string) => (q: Query) => !!(q.state.data as RowsPage | undefined)?.rows?.some((r) => r.id === rowId);
 
 export function useUpdateRow() {
   const qc = useQueryClient();
   const toast = useToast();
+  guardRowLists(qc);
   return useMutation({
     mutationKey: UPDATE_ROW,
     mutationFn: ({ rowId, values, group_id, position }: RowEdit) => api.patch<Row>(`/rows/${rowId}`, { values: values ?? {}, group_id, position }),
@@ -588,5 +670,7 @@ export function useDebouncedSave<A extends unknown[]>(save: (...args: A) => unkn
     if (pending.current) window.clearTimeout(pending.current.timer);
     pending.current = { timer: window.setTimeout(flush, ms), run: () => save(...args) };
   };
-  return Object.assign(schedule, { flush });
+  /** Whether a call waits for its time. */
+  const waiting = () => !!pending.current;
+  return Object.assign(schedule, { flush, waiting });
 }

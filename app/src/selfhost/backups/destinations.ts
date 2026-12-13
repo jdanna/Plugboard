@@ -72,6 +72,9 @@ export interface Destination {
   last_error: string | null;
   /** How many snapshots it held when it was last listed. */
   snapshots: number;
+  /** The text of the destination's key file (encrypt.ts `KEY_FILE`), when it encrypts: written again when it is missing
+   *  there. It holds a salt and a check value, no secret. */
+  key_file?: string | null;
   created_at: string;
 }
 
@@ -153,6 +156,8 @@ export async function updateDestination(ctx: Ctx, id: string, input: { name?: st
     patch.secrets = await seal(ctx, secrets);
     patch.secrets_set = Object.keys(secrets);
     patch.last_error = null;
+    // Another place can hold another key file: the copy is read again from there.
+    if (JSON.stringify(c.config) !== JSON.stringify(current.config)) patch.key_file = null;
   }
   ctx.db.tx(() => patchDestination(ctx, id, patch));
   return destination(ctx, id);
@@ -173,7 +178,9 @@ export async function storeOf(ctx: Ctx, d: Destination): Promise<WritableStore> 
     // The host's key, pinned at the first connection.
     base = sftpStore(d.config as never, secrets as never, (seen) => patchDestination(ctx, d.id, { config: { ...destination(ctx, d.id).config, host_key: seen } }));
   } else throw new Invalid("Unknown kind of destination");
-  return secrets.passphrase ? encryptedStore(base, String(secrets.passphrase)) : base;
+  return secrets.passphrase
+    ? encryptedStore(base, String(secrets.passphrase), { text: d.key_file ?? null, save: (text) => patchDestination(ctx, d.id, { key_file: text }) })
+    : base;
 }
 
 /** Write a small object, read it back and delete it. The result is kept on the destination. */

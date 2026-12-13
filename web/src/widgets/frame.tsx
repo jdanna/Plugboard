@@ -1,6 +1,6 @@
 /** The card every widget renders in: drag grip, title, the widget's own header buttons and menu, plus what all widgets
  *  share (rename, width, remove) and the resize corner. WidgetGrid provides the context; widget types render the frame. */
-import { ArrowRightIcon, ChevronDownIcon, ChevronUpIcon, Cross2Icon, DragHandleDots2Icon, EnterFullScreenIcon, ExitFullScreenIcon, MagnifyingGlassIcon, Pencil1Icon, TrashIcon, WidthIcon } from "@radix-ui/react-icons";
+import { ArrowRightIcon, ChevronDownIcon, ChevronUpIcon, Cross2Icon, DragHandleDots2Icon, EnterFullScreenIcon, ExitFullScreenIcon, HeightIcon, MagnifyingGlassIcon, MoveIcon, Pencil1Icon, TrashIcon, WidthIcon } from "@radix-ui/react-icons";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { ActionMenu, nativeContextMenu, WithContextMenu, type MenuEntry } from "../components/ui/menu";
@@ -28,8 +28,30 @@ export interface FrameCtx {
   onResizeStart: (e: React.PointerEvent) => void;
   onChange: (patch: Partial<Widget>, immediate?: boolean) => void;
   onRemove: () => void;
+  /** Moves the card one step (the menu's Move entries; absent where the grid has no places, as in tests). */
+  onStep?: (dir: "left" | "right" | "up" | "down") => void;
+  /** The ways `onStep` offers now: up and down only in the one-column layout of a narrow window. */
+  steps?: readonly ("left" | "right" | "up" | "down")[];
   /** The card can't be resized shorter than this many px. */
   setMinHeight: (px: number) => void;
+}
+
+/** A widget's fewest and most rows (WidgetGrid sizes widgets by them; the menu's Height entries keep to them). */
+export const MIN = { h: 3 };
+export const MAX_H = 40;
+
+/** The menu's Move and Height entries: the keyboard's way to do what the drag of the header and of the corner do. Move
+ *  offers only `steps` (no left or right in one column); Height steps two rows (the width has its own entry). */
+export function layoutEntries({ widget, steps, onStep, onChange, maximized, shaded }: Pick<FrameCtx, "widget" | "onStep" | "onChange" | "maximized" | "shaded">
+  & { steps: readonly ("left" | "right" | "up" | "down")[] }): MenuEntry[] {
+  if (maximized) return [];
+  return [
+    !!onStep && { kind: "sub", label: "Move", icon: <MoveIcon />, items: steps.map((d) => ({ label: `Move ${d}`, onSelect: () => onStep(d) })) },
+    !shaded && { kind: "sub", label: "Height", icon: <HeightIcon />, items: [
+      { label: "Taller", disabled: widget.h >= MAX_H, onSelect: () => onChange({ h: Math.min(MAX_H, widget.h + 2) }, true) },
+      { label: "Shorter", disabled: widget.h <= MIN.h, onSelect: () => onChange({ h: Math.max(MIN.h, widget.h - 2) }, true) },
+    ] },
+  ];
 }
 
 export const FrameContext = createContext<FrameCtx | null>(null);
@@ -88,7 +110,7 @@ export function WidgetFrame({ title, href, color, hint, actions, menu = [], clas
   className?: string; minContent?: (body: HTMLElement) => number; search?: WidgetSearch; children: ReactNode;
 }) {
   const tabs = useContext(WidgetTabsContext);
-  const { widget, editable, active, shaded, onShade, maximized, onMaximize, resizing, onGrab, onResizeStart, onChange, onRemove, setMinHeight } = useFrame();
+  const { widget, editable, active, shaded, onShade, maximized, onMaximize, resizing, onGrab, onResizeStart, onChange, onRemove, onStep, steps = ["left", "right", "up", "down"], setMinHeight } = useFrame();
   const card = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   // Re-measured after every render (the content may have changed) and whenever the body or its content changes size.
@@ -128,6 +150,7 @@ export function WidgetFrame({ title, href, color, hint, actions, menu = [], clas
         const t = await prompt({ title: "Widget title", value: widget.title ?? "", placeholder: title });
         if (t !== null) onChange({ title: t.trim() || null }, true);
       } },
+      ...layoutEntries({ widget, steps, onStep, onChange, maximized, shaded }),
       { kind: "sub", label: "Width", icon: <WidthIcon />, items: [3, 4, 6, 8, 12].map((n) => ({ label: n === 12 ? "Full" : `${n}/12`, onSelect: () => onChange({ w: n }, true) })) },
       !!tabs && tabs.tabs.length > 1 && { kind: "sub", label: "Move to tab", icon: <ArrowRightIcon />,
         items: tabs.tabs.filter((t) => t.id !== tabOf(widget, tabs.tabs)).map((t) => ({ label: t.name, onSelect: () => tabs.move(widget.id, t.id) })) },

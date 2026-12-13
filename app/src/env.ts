@@ -29,6 +29,10 @@ export interface Env {
   MAILER_TOKEN?: string;
   /** "true": the self-hosted dev stack seeds the dev accounts (TenantDO.devSeed). */
   DEV_SEED?: string;
+  /** The workerd network service that reaches only public addresses (docker/workerd/config.capnp.in `public-net`).
+   *  Webhooks and the step "Send a webhook" go through it (`services/webhooks.ts` `outbound`). Not set under
+   *  `wrangler dev`. */
+  PUBLIC_NET?: Fetcher;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
   /** Development only: with MODE=dev, the GitHub integration calls these in place of https://api.github.com and
@@ -64,10 +68,11 @@ export interface TenantInfo {
 /** Headers that only the server sets. The Worker deletes every one of them from a client's request (src/worker.ts).
  *  The last six are for a customer whose workspaces each have their own TenantDO (the hosted edition): `identity`,
  *  `entity` and `accountVersion` go from the customer's first object to a workspace's object with a request;
- *  `notHere`, `membersVersion` and `itemsRead` come back on the answer and never reach a client. A new header of this
+ *  `notHere`, `membersVersion`, `itemsRead` and `itemsWritten` come back on the answer and never reach a client. A new header of this
  *  kind must be in this list. */
 export const TENANT_HEADERS = {
   id: "x-tsaas-tenant", slug: "x-tsaas-slug", status: "x-tsaas-status", origin: "x-tsaas-origin", noBoardCache: "x-tsaas-no-board-cache",
   identity: "x-tsaas-identity", entity: "x-tsaas-entity", accountVersion: "x-tsaas-account-v",
   notHere: "x-tsaas-not-here", membersVersion: "x-tsaas-members-v", itemsRead: "x-tsaas-items-read", auditMark: "x-tsaas-audit",
+  itemsWritten: "x-tsaas-items-written",
 } as const;

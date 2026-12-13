@@ -2,7 +2,7 @@
  *  board page's own queries so live updates refresh them), and the pieces of their settings forms. */
 import { ArrowDownIcon, ArrowUpIcon, CaretSortIcon, Cross2Icon, MixerHorizontalIcon, PlusIcon } from "@radix-ui/react-icons";
 import { Popover } from "radix-ui";
-import { useQueries, type QueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { allOps, SUMMARY_LABELS, summaryOp } from "../board/summary";
 import { PopoverBox } from "../components/ui/HoverScroll";
@@ -12,9 +12,10 @@ import { Field as FormField, Modal, Select } from "../components/ui/primitives";
 import type { MenuEntry } from "../components/ui/menu";
 import { useWorkspace } from "../layout/workspace";
 import { activeFilters, FilterEditor, onlyTyped, SortEditor } from "../board/Toolbar";
-import { boardQuery, orderQuery, pickRows, rowsQuery, useBoard, useBoards, useSettled, type RowQuery } from "../lib/hooks";
-import { isPublic } from "../lib/api";
-import type { Board, Field, Filter, RowsPage } from "../lib/types";
+import { boardQuery, MAX_TALLY_FIELDS, orderQuery, pickRows, rowsQuery, tallyQuery, useBoard, useBoards, useSettled, type RowQuery, type RowTally } from "../lib/hooks";
+import { errorMessage, isPublic } from "../lib/api";
+import { loadErrorKind } from "../lib/loadErrors";
+import type { Board, Field, Filter, Row, RowsPage } from "../lib/types";
 import { useFrame } from "./frame";
 import type { SourceRows } from "./chartData";
 import { cx } from "../lib/util";
@@ -23,7 +24,12 @@ import { COUNT, GROUP, isReady, readsRows, type Source, type Widget } from "./ty
 /** Each source's board and its rows: those its filters keep, in its order (and matching `q`, the board's own search, when
  *  given). Filters and sorts on columns deleted since are left out. `data` holds the sources that have loaded, in order;
  *  `missing` counts those that failed (deleted since, or no longer visible). */
-export function useSources(sources: Source[], q = "", wantsRows?: (s: Source) => boolean): { loading: boolean; missing: number; data: SourceRows[] } {
+export function useSources(sources: Source[], q = "", wantsRows?: (s: Source) => boolean, columns?: (s: Source) => string[] | null): {
+  loading: boolean; missing: number; data: SourceRows[];
+  /** The first failure, for MissingHint (a deleted board, or a failed request), and a way to ask the failed ones again. */
+  error: unknown; retry: () => void;
+} {
+  const qc = useQueryClient();
   // A source whose rows the widget does not show (`wantsRows`: a summary's source with only formula tiles) loads its
   // board alone and has no rows here.
   const wants = sources.map((s) => wantsRows?.(s) ?? true);
@@ -36,13 +42,16 @@ export function useSources(sources: Source[], q = "", wantsRows?: (s: Source) =>
     a.length === b.length && b.every((s, i) => s.board_id === a[i].board_id && same(s.sort, a[i].sort)
       && (same(s.filters, a[i].filters) || onlyTyped(boards[i]?.data, activeFilters(a[i].filters), activeFilters(s.filters)))));
   // Widgets of a page that read the same rows share one query (one per key, `unique`), and so does the board page.
-  const rowSet = unique(asked.map((s, i) => (wants[i] ?? true ? sourceRowsQuery(s, boards[i]?.data, q) : noRowsQuery(s))));
+  const rowQueries = asked.map((s, i) => (wants[i] ?? true ? sourceRowsQuery(s, boards[i]?.data, q, columns?.(s) ?? null, qc) : noRowsQuery(s)));
+  const rowSet = unique(rowQueries);
   const rowResults = useQueries({ queries: rowSet.list });
   const rows = rowSet.at.map((i) => rowResults[i]);
-  const orderSet = unique(asked.map((s, i) => sourceOrderQuery(s, wants[i] ?? true ? boards[i]?.data : undefined, q)));
+  // A tally has no order: its rows are counts of values (`tallyPage`).
+  const orderBoard = (i: number) => (wants[i] ?? true) && !isTally(rowQueries[i]) ? boards[i]?.data : undefined;
+  const orderSet = unique(asked.map((s, i) => sourceOrderQuery(s, orderBoard(i), q)));
   const orderResults = useQueries({ queries: orderSet.list });
   const orders = orderSet.at.map((i) => orderResults[i]);
-  const ordered = asked.map((s, i) => !!sourceOrderQuery(s, wants[i] ?? true ? boards[i]?.data : undefined, q).enabled);
+  const ordered = asked.map((s, i) => !!sourceOrderQuery(s, orderBoard(i), q).enabled);
   // A source's last rows while its query changes (each character typed into a filter): useQueries gives a new key a new
   // observer, which has no previous data for placeholderData to keep, so the source would drop out of `data` (the
   // filter popover then lost its input) and the widget blank to a skeleton.
@@ -65,6 +74,8 @@ export function useSources(sources: Source[], q = "", wantsRows?: (s: Source) =>
     loading: boards.some((x) => x.isLoading) || rows.some((x, i) => (x.isLoading || (ordered[i] && orders[i].isLoading)) && !pages[i]),
     missing: boards.filter((x) => x.isError).length + rows.filter((x, i) => x.isError || (ordered[i] && orders[i].isError)).length,
     data,
+    error: [...boards, ...rows, ...orders.filter((_, i) => ordered[i])].find((x) => x.isError)?.error ?? null,
+    retry: () => { for (const x of [...boards, ...rows, ...orders]) if (x.isError) void x.refetch(); },
   };
 }
 
@@ -104,10 +115,57 @@ export function sourceQuery(s: Source, board: Board | undefined, q = ""): RowQue
  *  should not cost all of it. A public page always asks for its own: its link serves only the page's own row queries. */
 const sharesWholeList = (query: RowQuery) => !isPublic() && !query.q && !query.filters?.length;
 
-/** A source's rows, as `useSources` asks for them: the board's whole list (`sharesWholeList`), else its own query. */
-export function sourceRowsQuery(s: Source, board: Board | undefined, q = "") {
+/** A source's rows, as `useSources` asks for them: the board's whole list (`sharesWholeList`), else its own query.
+ *  `columns`: the only columns the widget reads (`sourceColumns`; null: every column). Then the source asks for a tally
+ *  (`tallyQuery`): each distinct set of these values with its row count, a few kilobytes and a SQL read on the server
+ *  for a 10,000-item board. The rows are then one stand-in row for each item, which holds only these values and the
+ *  group (`tallyPage`). The board's whole list is still used when the cache of `qc` holds it already (the board page,
+ *  or a widget that reads every column). A public page has no tally route: it asks for the rows with only these
+ *  values (`fields`). */
+export function sourceRowsQuery(s: Source, board: Board | undefined, q = "", columns: string[] | null = null, qc?: QueryClient) {
   const query = sourceQuery(s, board, q);
-  return { ...rowsQuery(s.board_id, sharesWholeList(query) ? {} : query), enabled: !!board, staleTime: SOURCE_STALE_MS };
+  const whole = sharesWholeList(query);
+  const cached = whole && !!qc?.getQueryData(rowsQuery(s.board_id, {}).queryKey);
+  if (columns && !cached && !isPublic() && columns.length <= MAX_TALLY_FIELDS) {
+    const t = tallyQuery(s.board_id, { ...query, fields: columns.length ? columns : [GROUP] });
+    const fields = (t.queryKey[2] as RowQuery).fields!;
+    // The same rows for the same answer, so what a widget works out from them is kept between renders.
+    const select = (data: RowTally) => tallyPage(data, fields);
+    return { ...t, select, enabled: !!board, staleTime: SOURCE_STALE_MS } as unknown as ReturnType<typeof rowsQuery> & { enabled: boolean; staleTime: number };
+  }
+  const fields = columns && !cached ? { fields: columns } : {};
+  return { ...rowsQuery(s.board_id, { ...(whole ? {} : query), ...fields }), enabled: !!board, staleTime: SOURCE_STALE_MS };
+}
+
+const isTally = (o: { queryKey: readonly unknown[] }) => o.queryKey[0] === "tally";
+
+const TALLY_PAGES = new WeakMap<RowTally, RowsPage>();
+/** A tally as a page of rows: for each distinct set of values, one stand-in row (`values` with only `fields`, and the
+ *  group for `$group`), repeated once for each item that holds it. A summary and a chart read only these. */
+export function tallyPage(t: RowTally, fields: string[]): RowsPage {
+  let page = TALLY_PAGES.get(t);
+  if (page) return page;
+  const rows: Row[] = [];
+  t.tallies.forEach(([n, ...values], i) => {
+    const row = { id: `tally-${i}`, group_id: null, values: {} } as unknown as Row;
+    fields.forEach((f, k) => {
+      if (f === GROUP) row.group_id = values[k] as string | null;
+      else if (values[k] !== null && values[k] !== undefined) row.values[f] = values[k];
+    });
+    for (let c = 0; c < (n as number); c++) rows.push(row);
+  });
+  TALLY_PAGES.set(t, (page = { rows, total: t.total, limit: t.total, offset: 0 }));
+  return page;
+}
+
+/** The columns of a source that a widget reads, when it reads only some: a summary's columns, a chart's categories,
+ *  measure and splits (`$group` for a chart by group). Null for the other widgets, which show items with any of their
+ *  columns. */
+export function sourceColumns(w: Widget, s: Source): string[] | null {
+  const ids = w.type === "summary" ? s.fields ?? [] : w.type === "chart" ? [s.x, s.y, s.by] : null;
+  if (!ids) return null;
+  // A chart by group reads the rows' group (`$group`, which a tally counts too). A summary never does.
+  return [...new Set(ids.filter((k): k is string => !!k && k !== COUNT && (k !== GROUP || w.type === "chart")))];
 }
 
 /** The order of a source's sort over the board's whole list, when it reads that list and has a sort; else disabled. */
@@ -155,10 +213,10 @@ export function prefetchSources(qc: QueryClient, widgets: Widget[]) {
       }
       void qc.ensureQueryData(boardQuery(s.board_id))
         .then((board) => {
-          const rows = sourceRowsQuery(s, board), order = sourceOrderQuery(s, board);
+          const rows = sourceRowsQuery(s, board, "", sourceColumns(w, s), qc), order = sourceOrderQuery(s, board);
           return Promise.all([
             once(rows.queryKey) && qc.ensureQueryData(rows),
-            order.enabled && once(order.queryKey) && qc.ensureQueryData(order),
+            !isTally(rows) && order.enabled && once(order.queryKey) && qc.ensureQueryData(order),
           ]);
         })
         .catch(() => undefined);  // the widget shows the failure itself
@@ -226,9 +284,22 @@ export function MenuPopover({ filters, onClose, children }: { filters?: boolean;
   );
 }
 
-/** Under a widget reading several boards, when some couldn't be loaded (deleted since, or no longer visible). */
-export const MissingHint = ({ count }: { count: number }) =>
-  count > 0 ? <p className="hint">{count === 1 ? "A board" : `${count} boards`} couldn't be loaded.</p> : null;
+/** Under a widget reading several boards, when some couldn't be loaded: deleted since or no longer visible, or a failed
+ *  request (offline, a server error), which gets its reason and Retry. */
+export function MissingHint({ count, error, retry }: { count: number; error?: unknown; retry?: () => void }) {
+  if (count <= 0) return null;
+  const which = count === 1 ? "A board" : `${count} boards`;
+  if (!error || loadErrorKind(error) === "missing") return <p className="hint">{which} couldn't be loaded.</p>;
+  return (
+    <p className="hint" role="alert">
+      {which} couldn't be loaded: {errorMessage(error).replace(/\.$/, "")}.{" "}
+      {retry && <button className="link-btn" onClick={retry}>Retry</button>}
+    </p>
+  );
+}
+
+/** True when the sources failed for a reason other than a deleted or hidden board. */
+export const sourcesFailed = (error: unknown) => !!error && loadErrorKind(error) === "failed";
 
 // ── settings ─────────────────────────────────────────────────────────────
 

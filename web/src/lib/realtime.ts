@@ -4,7 +4,7 @@ import { CLIENT_ID, api } from "./api";
 import { isComputed, linksBoards } from "../fields/types";
 import { eventType, eventTypesKnown } from "./events";
 import { ensureMeta, insertRow, keepPending, mergeServerRow, pendingEdits, refetchBoardLists, refetchOrderedLists, removeRow, subitemsOf } from "./hooks";
-import { storedWorkspaceId } from "./storage";
+import { onShownWorkspace, shownWorkspaceId } from "./storage";
 import type { Board, EventTypeMeta, Me, NotebookRefs, Row, RowsPage } from "./types";
 
 /** `to`: sent to this user only (their notifications changed), with no workspace, board or row.
@@ -62,8 +62,17 @@ export function ownRowEdits(qc: QueryClient): { covers: (rowId: string, n?: numb
   return { covers, stop };
 }
 
-/** Per flush, single-row edits beyond this many refetch their boards' lists instead of each row. */
-const MAX_ROW_FETCHES = 20;
+/** Per flush and board, the changed rows up to this many are read in one request (`rows/batch`; one row: `GET
+ *  /rows/{id}`). More reload the board's lists instead (`reloadLists`). The server's limit of one batch. */
+export const MAX_ROW_FETCHES = 100;
+/** While changes keep coming, a board's searched, filtered, sorted and limited lists fetch again at most once in this
+ *  time: at the first change at once, then once at the end of the time for all changes in it. Each such fetch reads
+ *  every item of the board on the server (`rows/order`), once for each tab. */
+export const ORDER_GAP_MS = 3_000;
+/** A board's whole lists load again after a flush with more than MAX_ROW_FETCHES changed rows at once. While such
+ *  flushes keep coming, the next load waits this long, and the wait doubles up to RELOAD_MAX_MS. */
+export const RELOAD_FIRST_MS = 2_000;
+export const RELOAD_MAX_MS = 10_000;
 
 /** The client sends "ping" this often; the server answers "pong". */
 const PING_MS = 25_000;
@@ -82,7 +91,7 @@ export function reconnectDelay(n: number, random: () => number = Math.random): n
 }
 
 /** Kinds of query that show a board's content. */
-const BOARD_KINDS = new Set(["board", "rows", "order", "subitems", "row"]);
+const BOARD_KINDS = new Set(["board", "rows", "order", "subitems", "row", "tally"]);
 
 /** Board queries whose data arrived before `since` (the first open of the live connection) and that are not fetching now:
  *  an edit made between their fetch and the open was not heard, so they fetch again. A query still in flight at the open
@@ -99,7 +108,7 @@ function shownBoards(qc: QueryClient): string[] {
     if (!q.getObserversCount()) continue;
     const [kind, id] = q.queryKey as [string, string | undefined];
     const data = q.state.data as any;
-    if ((kind === "rows" || kind === "order" || kind === "board") && id) out.add(id);
+    if ((kind === "rows" || kind === "order" || kind === "board" || kind === "tally") && id) out.add(id);
     if (kind === "board" && data) {
       // Schema changes there refresh this board's copy of their columns.
       if (data.subitems_board) out.add(data.subitems_board.id);
@@ -187,7 +196,7 @@ interface Link {
 }
 
 /** The path of the shown workspace's own socket, or null when the main socket carries its events. The shown workspace
- *  is the stored one, or the first of the list (as layout/AppShell.tsx chooses it). `feeds` of /me names the workspaces
+ *  is the one this tab shows (`shownWorkspaceId`), or the first of the list (as layout/AppShell.tsx chooses it). `feeds` of /me names the workspaces
  *  that have a socket of their own; a server that keeps everything in one database gives none. */
 export function feedPath(me: Me | undefined, stored: string | null): string | null {
   const feeds = (me as { feeds?: string[] } | undefined)?.feeds;
@@ -237,6 +246,43 @@ export function connectRealtime(qc: QueryClient): () => void {
   });
 
   const refetchLists = (b: string) => refetchBoardLists(qc, b);
+
+  // Per board: when its ordered lists last fetched again, and the fetch that waits for the end of ORDER_GAP_MS.
+  const orders = new Map<string, { at: number; timer?: number }>();
+  const refetchOrdered = (b: string) => {
+    const now = Date.now();
+    const o = orders.get(b);
+    if (!o || now - o.at >= ORDER_GAP_MS) {
+      orders.set(b, { at: now });
+      return refetchOrderedLists(qc, b);
+    }
+    if (o.timer !== undefined) return;
+    o.timer = window.setTimeout(() => {
+      o.timer = undefined;
+      o.at = Date.now();
+      refetchOrderedLists(qc, b);
+    }, o.at + ORDER_GAP_MS - now);
+  };
+
+  // Per board: when its whole lists last loaded again after too many changed rows, the wait before the next load, and
+  // the load that waits.
+  const reloads = new Map<string, { at: number; gap: number; timer?: number }>();
+  const reloadLists = (b: string) => {
+    const now = Date.now();
+    const r = reloads.get(b);
+    // The first time, or after a quiet time: at once.
+    if (!r || now - r.at >= r.gap + RELOAD_MAX_MS) {
+      reloads.set(b, { at: now, gap: RELOAD_FIRST_MS });
+      return refetchLists(b);
+    }
+    if (r.timer !== undefined) return;
+    r.timer = window.setTimeout(() => {
+      r.timer = undefined;
+      r.at = Date.now();
+      r.gap = Math.min(r.gap * 2, RELOAD_MAX_MS);
+      refetchLists(b);
+    }, Math.max(0, r.at + r.gap - now));
+  };
 
   /** A board's schema changed by columns being added or removed: once it has refetched, refetch the lists too if a new
    *  column is one the server fills in (computed values, links) or the board has computed columns (which may have read a
@@ -344,7 +390,7 @@ export function connectRealtime(qc: QueryClient): () => void {
     for (const b of boards) {
       if (structural.has(b)) refetchLists(b);
       // A page (home widgets) depends on order too: an edit can move a row into or out of it.
-      else refetchOrderedLists(qc, b);
+      else refetchOrdered(b);
     }
     for (const b of columns) if (!structural.has(b)) columnsChanged(b);
     const cached = cachedRowIds(qc);
@@ -355,19 +401,38 @@ export function connectRealtime(qc: QueryClient): () => void {
         .map(([r, b]): [string, string, boolean] => [r, b, true]),
       ...[...patchable].filter(([r, b]) => !structural.has(b) && !placed.has(r) && cached.has(r)).map(([r, b]): [string, string, boolean] => [r, b, false]),
     ];
-    if (fetches.length > MAX_ROW_FETCHES) {
-      for (const b of new Set(fetches.map(([, b]) => b))) refetchLists(b);
-    } else {
-      for (const [rowId, b, isPlaced] of fetches) {
+    const apply = (row: Row, rowId: string, isPlaced: boolean) => (isPlaced ? place(row)
+      : mergeServerRow(qc, row, (r) => ({
+        subitem_count: recount.has(rowId) ? row.subitem_count : r.subitem_count,
+        // This tab's own edits of the row that are still on their way stay on screen.
+        ...keepPending(r, row, pendingEdits(qc, rowId)),
+      })));
+    const byBoard = new Map<string, [string, boolean][]>();
+    for (const [rowId, b, isPlaced] of fetches) byBoard.set(b, [...(byBoard.get(b) ?? []), [rowId, isPlaced]]);
+    for (const [b, list] of byBoard) {
+      if (list.length > MAX_ROW_FETCHES) {
+        reloadLists(b);
+      } else if (list.length === 1) {
+        const [[rowId, isPlaced]] = list;
         api.get<Row>(`/rows/${rowId}?format=values`)
-          .then((row) => (isPlaced ? place(row)
-            : mergeServerRow(qc, row, (r) => ({
-              subitem_count: recount.has(rowId) ? row.subitem_count : r.subitem_count,
-              // This tab's own edits of the row that are still on their way stay on screen.
-              ...keepPending(r, row, pendingEdits(qc, rowId)),
-            }))))
+          .then((row) => apply(row, rowId, isPlaced))
           // A row this reader can't see (a view-restricted member) isn't theirs to show.
           .catch((e) => !(isPlaced && e?.status === 404) && refetchLists(b));
+      } else {
+        // The rows of one board in one request: one request for each tab, not one for each row.
+        api.post<{ rows: Row[] }>(`/boards/${b}/rows/batch`, { ids: list.map(([rowId]) => rowId), format: "values" })
+          .then(({ rows }) => {
+            const got = new Map(rows.map((r) => [r.id, r]));
+            let missing = false;
+            for (const [rowId, isPlaced] of list) {
+              const row = got.get(rowId);
+              if (row) apply(row, rowId, isPlaced);
+              // A row this reader can't see is left out of the answer: a new one isn't theirs to show.
+              else if (!isPlaced) missing = true;
+            }
+            if (missing) refetchLists(b);
+          })
+          .catch(() => refetchLists(b));
       }
     }
     for (const b of schema) {
@@ -475,7 +540,7 @@ export function connectRealtime(qc: QueryClient): () => void {
    *  workspace and a new /me both cause one. */
   function follow() {
     if (closed) return;
-    const want = feedPath(qc.getQueryData<Me>(["me"]), storedWorkspaceId());
+    const want = feedPath(qc.getQueryData<Me>(["me"]), shownWorkspaceId());
     if (want === feed.at) return;
     drop(feed);
     window.clearTimeout(feed.reconnect);
@@ -488,13 +553,17 @@ export function connectRealtime(qc: QueryClient): () => void {
 
   connect(main);
   follow();
+  const unfollow = onShownWorkspace(follow);
   return () => {
     closed = true;
     unwatch();
+    unfollow();
     ownEdits.stop();
     window.clearTimeout(subTimer);
     window.clearTimeout(catchUp);
     window.clearTimeout(timer);
+    for (const o of orders.values()) window.clearTimeout(o.timer);
+    for (const r of reloads.values()) window.clearTimeout(r.timer);
     for (const l of links) {
       window.clearTimeout(l.reconnect);
       drop(l);

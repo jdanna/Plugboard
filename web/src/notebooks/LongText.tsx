@@ -12,8 +12,9 @@ import { PHONE, useMediaQuery } from "../lib/media";
 import { NO_REFS, useTextRefs } from "../lib/refs";
 import { readLocal, writeLocal } from "../lib/storage";
 import type { NotebookRefs } from "../lib/types";
-import { cx } from "../lib/util";
+import { cx, isEnter } from "../lib/util";
 import { NotebookEditor, PLACEHOLDER, type NotebookEditorHandle } from "./Editor";
+import { ConflictBanner } from "./Conflict";
 
 const MODE_KEY = "plugboard:notebook-mode";
 const same = (a: string, b: string) => a.trimEnd() === b.trimEnd();
@@ -26,11 +27,12 @@ const merge = (a: NotebookRefs, b: Partial<NotebookRefs>): NotebookRefs => ({
 });
 
 /** Following a chip: rows open in the item panel (closing what's over it first), pages as pages. */
-function useOpeners(before?: () => void) {
+/** `before` runs first and may answer false to stay (the long text editor asks about a change by someone else). */
+function useOpeners(before?: () => boolean) {
   const navigate = useNavigate();
   const { openRow } = useRowParam();
-  const openRowFn = useCallback((id: string) => { before?.(); openRow(id); }, [before, openRow]);
-  const openBoard = useCallback((id: string) => { before?.(); navigate(`/boards/${id}`); }, [before, navigate]);
+  const openRowFn = useCallback((id: string) => { if (before?.() !== false) openRow(id); }, [before, openRow]);
+  const openBoard = useCallback((id: string) => { if (before?.() !== false) navigate(`/boards/${id}`); }, [before, navigate]);
   return { openRow: openRowFn, openBoard };
 }
 
@@ -109,13 +111,27 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, onClose }:
 
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   const done = useRef(false);
-  const close = useCallback(() => {
-    if (uploads > 0 || done.current) return;
+  // The cell's value when the editor opened. `value` follows the cell, so a change by someone else shows here.
+  const opened = useRef(value);
+  const [clash, setClash] = useState(false);
+  const finish = useCallback((save: boolean) => {
+    if (done.current) return;
     done.current = true;
     const text = mode === "markdown" ? source : latest.current;
-    if (canEdit && !same(text, value) && !same(text, loaded.current)) onSave(text.trim() ? text.trimEnd() : null);
+    if (save) onSave(text.trim() ? text.trimEnd() : null);
     onClose();
-  }, [uploads, mode, source, canEdit, value, onSave, onClose]);
+  }, [mode, source, onSave, onClose]);
+  /** Close, saving an edit. False when the dialog stays open (an upload runs, or the person must choose). */
+  const close = useCallback((): boolean => {
+    if (done.current) return true;
+    if (uploads > 0) return false;
+    const text = mode === "markdown" ? source : latest.current;
+    const edited = canEdit && !same(text, value) && !same(text, loaded.current);
+    // Someone else changed the cell while this editor was open: saving would remove their change, so ask first.
+    if (edited && !same(value, opened.current)) { setClash(true); return false; }
+    finish(edited);
+    return true;
+  }, [uploads, mode, source, canEdit, value, finish]);
   const { openRow, openBoard } = useOpeners(close);
 
   return (
@@ -132,7 +148,7 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, onClose }:
       onInteractOutside={(e) => e.preventDefault()}
       onKeyDown={(e) => {
         stop(e);
-        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); close(); }
+        if (isEnter(e) && (e.metaKey || e.ctrlKey)) { e.preventDefault(); close(); }
       }}
       onClick={stop} onPointerDown={stop} onMouseDown={stop} onDoubleClick={stop} onContextMenu={stop} onDragStart={stop}>
       <div className="long-text-head">
@@ -148,8 +164,9 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, onClose }:
               title="View and edit the Markdown"><MdiIcon name="language-markdown-outline" /> Markdown</button>
           </div>
         )}
-        <button className="btn primary sm" onClick={close} disabled={uploads > 0}>{uploads > 0 ? "Uploading…" : canEdit ? "Done" : "Close"}</button>
+        <button className="btn primary sm" onClick={() => close()} disabled={uploads > 0}>{uploads > 0 ? "Uploading…" : canEdit ? "Done" : "Close"}</button>
       </div>
+      {clash && <ConflictBanner who={undefined} theirs="Keep theirs" onTheirs={() => finish(false)} onMine={() => finish(true)} />}
       {canEdit && <div ref={setToolbarSlot} className="long-text-toolbar" hidden={mode === "markdown"} />}
       <div className="long-text-scroll">
         <div hidden={mode === "markdown"}>

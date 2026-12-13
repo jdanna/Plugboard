@@ -108,6 +108,14 @@ export function between(before: number | undefined, after: number | undefined): 
   return (before + after) / 2;
 }
 
+/** The position that moves the entry at `i` of `positions` (in order) one step up (`dir` -1) or down (1): past its
+ *  neighbor, as a drag there would. null at an end. A menu's Move up and Move down use it. */
+export function stepPosition(positions: number[], i: number, dir: -1 | 1): number | null {
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= positions.length) return null;
+  return dir < 0 ? between(positions[j - 1], positions[j]) : between(positions[j], positions[j + 1]);
+}
+
 /** `n` positions in order between two neighbors, evenly spaced (one is `between`'s). */
 export function spread(before: number | undefined, after: number | undefined, n: number): number[] {
   if (n === 1) return [between(before, after)];
@@ -145,5 +153,33 @@ export async function copy(text: string): Promise<void> {
   }
 }
 
+/** Whether an address from the server may be opened: only http or https (never `javascript:` or `data:`). */
+export function openableUrl(url: string | null | undefined): url is string {
+  return typeof url === "string" && /^https?:\/\//i.test(url);
+}
+
+/** The API's description (OpenAPI), served by the app Worker in both editions (`OPENAPI_PATH` in app/src/worker.ts). */
+export const API_REFERENCE = "/api/openapi.json";
+
+/** The fewest characters of a password (the server's rule: `MIN_PASSWORD` in app/src/services/authAdmin.ts). */
+export const MIN_PASSWORD = 8;
+
+/** True for an Enter keydown that is not part of an input method's composition. A Japanese, Chinese or Korean input
+ *  method uses Enter to confirm a word: that Enter must not submit or create anything. Safari sends it as a plain
+ *  `key: "Enter"`, with `isComposing` or with `keyCode` 229. */
+export function isEnter(e: { key: string; keyCode?: number; nativeEvent?: { isComposing?: boolean }; isComposing?: boolean }): boolean {
+  if (e.key !== "Enter") return false;
+  return !(e.nativeEvent?.isComposing || e.isComposing || e.keyCode === 229);
+}
+
 /** The name of the key that goes with Enter for a shortcut: ⌘ on Apple devices, else Ctrl. Both work everywhere. */
 export const MOD_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+/** A shortcut of the modifier key and `key` as this device names it: "⌘K" on Apple devices, else "Ctrl+K". */
+export const modShortcut = (key: string) => (MOD_KEY === "⌘" ? `⌘${key}` : `Ctrl+${key}`);
+
+/** For work that can start again before the earlier run ends (a file read, a search): `start()` gives the run a ticket,
+ *  and `current(ticket)` answers whether no later run has started since. Only the latest run may set state. */
+export function latestRun() {
+  let last = 0;
+  return { start: () => ++last, current: (ticket: number) => ticket === last };
+}

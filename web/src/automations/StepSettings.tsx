@@ -1,5 +1,6 @@
 /** The inputs for a trigger's or action's settings, driven by their declarations in `/meta` (`SettingMeta.type`). */
 import { Cross2Icon, PlusIcon } from "@radix-ui/react-icons";
+import { useEffect, useState, type ReactNode } from "react";
 import { Checkbox, Field as FormField, Select } from "../components/ui/primitives";
 import { fieldUI } from "../fields/registry";
 import { acceptsUploads, filterInput, hasValue, isClickable, isEditableType, linksBoards, linksRecords } from "../fields/types";
@@ -7,6 +8,7 @@ import { useBoard, useBoards, useConnections, useMeta, useNotebooks } from "../l
 import { entityOfColumn, limitedFolderHint, providerOf, readableFields, writableConnection } from "../lib/integrations";
 import type { Board, Field, SettingMeta } from "../lib/types";
 import type { Step } from "./flow";
+import { isStructured, pairsOf, pairsValue, pairText, repeatedKeys, samePairs, type Pair } from "./pairs";
 import { type ColumnOption, groupedColumns, namedRecordColumn, readsSubitemColumns, takesSubitemRecords } from "./recordColumns";
 import { RemoteChoice, choiceContext } from "./RemoteChoice";
 import { ScheduleInput } from "./ScheduleInput";
@@ -16,6 +18,43 @@ import { TokenInput } from "./TokenInput";
 const multiline = (f: Field | undefined) => !!f && !!fieldUI(f.type).formInput?.multiline;
 
 const NONE = "__none__";
+
+/** A key and value list (webhook headers, "Set a column", "Set a field"). The lines are kept as a list (`pairs.ts`), so a
+ *  key that another line uses does not merge the two lines; the later line is marked. `used` names the keys of the
+ *  other lines, for a select to leave out. */
+function PairList({ value, onChange, addLabel, removeLabel, newKey, canAdd = true, keyInput, valueInput }: {
+  value: unknown; onChange: (v: Record<string, unknown>) => void; addLabel: string; removeLabel: string;
+  newKey: (used: Set<string>) => string; canAdd?: boolean;
+  keyInput: (key: string, set: (k: string) => void, used: Set<string>) => ReactNode;
+  valueInput: (key: string, value: string, set: (v: string) => void) => ReactNode;
+}) {
+  const [pairs, setPairs] = useState<Pair[]>(() => pairsOf(value));
+  // The step changed elsewhere (another step, an undo): the lines start again from it.
+  useEffect(() => { setPairs((p) => (samePairs(p, value) ? p : pairsOf(value))); }, [value]);
+  const put = (next: Pair[]) => { setPairs(next); onChange(pairsValue(next)); };
+  const twice = repeatedKeys(pairs);
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      {pairs.map(([k, v], i) => {
+        const used = new Set(pairs.filter((_, j) => j !== i).map(([x]) => x).filter(Boolean));
+        return (
+          <div key={i} className="stack" style={{ gap: 2 }}>
+            <div className="row">
+              {keyInput(k, (nk) => put(pairs.map((x, j) => (j === i ? [nk, x[1]] : x))), used)}
+              {isStructured(v)
+                ? <input className="input" style={{ width: 170, flex: 1 }} value={pairText(v)} readOnly title="Set through the API. Remove the line to set it here." />
+                : valueInput(k, pairText(v), (nv) => put(pairs.map((x, j) => (j === i ? [x[0], nv] : x))))}
+              <button className="btn ghost icon sm" onClick={() => put(pairs.filter((_, j) => j !== i))} aria-label={removeLabel}><Cross2Icon /></button>
+            </div>
+            {twice.has(i) && <span className="hint" role="status">Used twice: only this last one counts.</span>}
+          </div>
+        );
+      })}
+      <div><button className="btn sm" type="button" disabled={!canAdd}
+        onClick={() => put([...pairs, [newKey(new Set(pairs.map(([x]) => x))), ""]])}><PlusIcon /> {addLabel}</button></div>
+    </div>
+  );
+}
 
 function ValueInput({ field, value, onChange }: { field?: Field; value: any; onChange: (v: any) => void }) {
   if (field && filterInput(field.type) === "options") {
@@ -168,32 +207,22 @@ export function SettingInput({ setting, board, step, value, onChange, subitems =
               {listed.map((f) => (
                 <div key={f.key} className="row">
                   <span className="truncate" style={{ width: 140, flexShrink: 0 }} title={f.label}>{f.label}{f.required && <span className="hint"> *</span>}</span>
-                  <TokenInput value={values[f.key] ?? ""} onChange={(nv) => put(f.key, nv)} fields={board.fields} boards={board.linked_boards} placeholder={placeholder(f)} />
+                  <TokenInput value={values[f.key] ?? ""} onChange={(nv) => put(f.key, nv)} fields={board.fields} boards={board.linked_boards} placeholder={placeholder(f)} ariaLabel={f.label} />
                 </div>
               ))}
             </div>
           </FormField>
         );
       }
-      const entries = Object.entries(values);
-      const set = (list: [string, string][]) => onChange(Object.fromEntries(list));
       return (
         <FormField label={label}>
-          <div className="stack" style={{ gap: 6 }}>
-            {entries.map(([k, v], i) => {
-              const remote = writable.find((f) => f.key === k);
-              return (
-                <div key={i} className="row">
-                  <Select value={k} onChange={(nk) => set(entries.map((x, j) => (j === i ? [nk, x[1]] : x)) as [string, string][])} options={writable.map((f) => ({ value: f.key, label: f.label }))} style={{ width: 180 }} />
-                  <TokenInput value={v} onChange={(nv) => set(entries.map((x, j) => (j === i ? [x[0], nv] : x)) as [string, string][])} fields={board.fields} boards={board.linked_boards}
-                    placeholder={placeholder(remote)} />
-                  <button className="btn ghost icon sm" onClick={() => set(entries.filter((_, j) => j !== i))} aria-label="Remove value"><Cross2Icon /></button>
-                </div>
-              );
-            })}
-            <div><button className="btn sm" type="button" disabled={entries.length >= writable.length}
-              onClick={() => set([...entries, [writable.find((f) => !(f.key in values))?.key ?? "", ""]])}><PlusIcon /> Set a field</button></div>
-          </div>
+          <PairList value={values} onChange={onChange} addLabel="Set a field" removeLabel="Remove value"
+            canAdd={Object.keys(values).length < writable.length}
+            newKey={(used) => writable.find((f) => !used.has(f.key))?.key ?? ""}
+            keyInput={(k, set, used) => <Select value={k} onChange={set} style={{ width: 180 }}
+              options={writable.map((f) => ({ value: f.key, label: f.label, disabled: used.has(f.key) }))} />}
+            valueInput={(k, v, set) => <TokenInput value={v} onChange={set} fields={board.fields} boards={board.linked_boards}
+              placeholder={placeholder(writable.find((f) => f.key === k))} ariaLabel={writable.find((f) => f.key === k)?.label ?? "Value"} />} />
         </FormField>
       );
     }
@@ -211,7 +240,7 @@ export function SettingInput({ setting, board, step, value, onChange, subitems =
             {entity.lines.map((f) => (
               <div key={f.key} className="row">
                 <span className="hint truncate" style={{ width: 130, flexShrink: 0 }} title={f.label}>{f.label}</span>
-                <TokenInput value={cfg.values?.[f.key] ?? ""} fields={fields} boards={board.linked_boards} placeholder={f.hint || undefined}
+                <TokenInput value={cfg.values?.[f.key] ?? ""} fields={fields} boards={board.linked_boards} placeholder={f.hint || undefined} ariaLabel={f.label}
                   onChange={(nv) => put({ values: { ...(cfg.values ?? {}), [f.key]: nv } })} />
               </div>
             ))}
@@ -340,43 +369,26 @@ export function SettingInput({ setting, board, step, value, onChange, subitems =
         </FormField>
       );
     }
-    case "keyvalue": {
-      const entries = Object.entries((value ?? {}) as Record<string, string>);
-      const set = (list: [string, string][]) => onChange(Object.fromEntries(list));
+    case "keyvalue":
       return (
         <FormField label={label}>
-          <div className="stack" style={{ gap: 6 }}>
-            {entries.map(([k, v], i) => (
-              <div key={i} className="row">
-                <input className="input" style={{ width: 180 }} value={k} placeholder="Header" onChange={(e) => set(entries.map((x, j) => (j === i ? [e.target.value, x[1]] : x)) as [string, string][])} />
-                <TokenInput value={v} placeholder="Value" fields={board.fields} boards={board.linked_boards}
-                  onChange={(nv) => set(entries.map((x, j) => (j === i ? [x[0], nv] : x)) as [string, string][])} />
-                <button className="btn ghost icon sm" onClick={() => set(entries.filter((_, j) => j !== i))} aria-label="Remove header"><Cross2Icon /></button>
-              </div>
-            ))}
-            <div><button className="btn sm" type="button" onClick={() => set([...entries, ["", ""]])}><PlusIcon /> Header</button></div>
-          </div>
+          <PairList value={value} onChange={onChange} addLabel="Header" removeLabel="Remove header" newKey={() => ""}
+            keyInput={(k, set) => <input className="input" style={{ width: 180 }} value={k} placeholder="Header" aria-label="Header name" onChange={(e) => set(e.target.value)} />}
+            valueInput={(k, v, set) => <TokenInput value={v} placeholder="Value" fields={board.fields} boards={board.linked_boards} onChange={set}
+              ariaLabel={k.trim() ? `Value of ${k.trim()}` : "Header value"} />} />
         </FormField>
       );
-    }
     case "values": {
       const fields = setting.board_key === "$subitems" ? board.subitems_board?.fields ?? [] : target.data?.fields ?? [];
-      const entries = Object.entries((value ?? {}) as Record<string, string>);
-      const set = (list: [string, string][]) => onChange(Object.fromEntries(list));
       if (setting.board_key === "$subitems" && !board.subitems_board) return <p className="hint">Subitem columns appear once the board has subitems; the new subitem's name can be set via “Name”.</p>;
       return (
         <FormField label={label}>
-          <div className="stack" style={{ gap: 6 }}>
-            {entries.map(([k, v], i) => (
-              <div key={i} className="row">
-                <Select value={k} onChange={(nk) => set(entries.map((x, j) => (j === i ? [nk, x[1]] : x)) as [string, string][])} options={editable(fields).map((f) => ({ value: f.id, label: f.name }))} style={{ width: 180 }} />
-                <TokenInput value={v} onChange={(nv) => set(entries.map((x, j) => (j === i ? [x[0], nv] : x)) as [string, string][])} fields={board.fields} boards={board.linked_boards}
-                  multiline={multiline(fields.find((f) => f.id === k))} rows={3} />
-                <button className="btn ghost icon sm" onClick={() => set(entries.filter((_, j) => j !== i))} aria-label="Remove value"><Cross2Icon /></button>
-              </div>
-            ))}
-            <div><button className="btn sm" type="button" disabled={!fields.length} onClick={() => set([...entries, [editable(fields).find((f) => !(f.id in (value ?? {})))?.id ?? "", ""]])}><PlusIcon /> Set a column</button></div>
-          </div>
+          <PairList value={value} onChange={onChange} addLabel="Set a column" removeLabel="Remove value" canAdd={!!fields.length}
+            newKey={(used) => editable(fields).find((f) => !used.has(f.id))?.id ?? ""}
+            keyInput={(k, set, used) => <Select value={k} onChange={set} style={{ width: 180 }}
+              options={editable(fields).map((f) => ({ value: f.id, label: f.name, disabled: used.has(f.id) }))} />}
+            valueInput={(k, v, set) => <TokenInput value={v} onChange={set} fields={board.fields} boards={board.linked_boards}
+              multiline={multiline(fields.find((f) => f.id === k))} rows={3} ariaLabel={fields.find((f) => f.id === k)?.name ?? "Value"} />} />
         </FormField>
       );
     }

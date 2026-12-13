@@ -8,7 +8,7 @@ import { Spinner } from "../components/ui/primitives";
 import { canGroupBy } from "../fields/groups";
 import { useCreateRow } from "../lib/hooks";
 import type { Board, Field, Group, Row, TableConfig } from "../lib/types";
-import { colorStyle, cx } from "../lib/util";
+import { colorStyle, cx, isEnter } from "../lib/util";
 import { CellEditProvider } from "./CellEditor";
 import { findField, useBoardCtx } from "./context";
 import { orderedFields, storedCollapsed, useStableFn } from "./gridShared";
@@ -142,7 +142,7 @@ function AddItem({ board, groupId, primary }: { board: Board; groupId: string | 
   return (
     <label className="sub-tree-add">
       {create.isPending ? <Spinner /> : <PlusIcon />}
-      <input value={value} placeholder="Add item" onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()}
+      <input value={value} placeholder="Add item" onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => isEnter(e) && submit()}
         onBlur={submit} aria-label="New item name" {...nativeContextMenu} />
     </label>
   );

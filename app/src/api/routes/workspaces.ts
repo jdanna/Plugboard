@@ -32,6 +32,9 @@ import { accountUser, actorOf, currentUser, largeBodyTurn, parseCookies, session
 import { boardSummary, members, userDict, workspaceOut } from "../serializers";
 import { body, query, uuidParam } from "../validate";
 import { sendInvite } from "./invites";
+import { closeLocal } from "../../services/sockets";
+import { handOver, holderFor } from "../../services/handOver";
+import { invalidateNames } from "../../services/computed";
 
 export const router = new Hono<HonoEnv>();
 type C = Context<HonoEnv>;
@@ -194,8 +197,8 @@ router.patch("/me", async (c) => {
   const user = getUser(ctx, me.id)!;
   ctx.db.tx(() => {
     if (user.name !== next) {
-      // Names show in rows' derived values (computed.invalidate_user).
-      ctx.db.run("UPDATE board SET computed_version = computed_version + 1 WHERE workspace_id IN (SELECT workspace_id FROM workspace_member WHERE user_id = ?)", user.id);
+      // Names show in rows' derived values (computed.invalidate_user): only boards with a column that shows a name.
+      invalidateNames(ctx, "b.workspace_id IN (SELECT workspace_id FROM workspace_member WHERE user_id = ?)", user.id);
     }
     ctx.db.run('UPDATE "user" SET name = ?, updatedAt = ? WHERE id = ?', next, nowIso(), user.id);
   });
@@ -471,6 +474,8 @@ router.patch("/workspaces/:workspace_id/members/:user_id", async (c) => {
     if (m.role !== b.role) audit.record(ctx, act, "member.role_changed", audit.userTarget(ctx, m.user_id, wsId), { from: m.role, to: b.role });
   });
   forgetMemberships(ctx);
+  // An open socket keeps the rights it was opened with: close it, so that the page connects again with the new role.
+  if (m.role !== b.role) closeLocal(ctx, [m.user_id], "Role changed");
   return c.json({ ok: true });
 });
 
@@ -556,6 +561,8 @@ router.put("/workspaces/:workspace_id/members/:user_id/access", async (c) => {
     setAccess(ctx, m, access);
     audit.record(ctx, act, "member.access_changed", audit.userTarget(ctx, m.user_id, wsId));
   });
+  // The new grants count at once: the sockets open again and are checked with them.
+  closeLocal(ctx, [m.user_id], "Access changed");
   return c.json({ role: m.role, access: memberAccess(m) });
 });
 
@@ -568,10 +575,16 @@ router.delete("/workspaces/:workspace_id/members/:user_id", (c) => {
   const m = requireMember(ctx, wsId, userId);
   keepAnAdmin(ctx, m, me.id);
   ctx.db.tx(() => {
+    // What acts as the person in this workspace passes to an owner first: the one who removes them, else the first
+    // active owner (services/handOver.ts).
+    const to = holderFor(ctx, userId, me.id);
+    if (to) handOver(ctx, userId, to, { workspaceId: wsId, by: act, reason: "removed" });
     ctx.db.run("DELETE FROM workspace_member WHERE id = ?", m.id);
     audit.record(ctx, act, userId === me.id ? "member.left" : "member.removed", audit.userTarget(ctx, userId, wsId));
   });
   forgetMemberships(ctx);
+  // The person hears nothing more of this workspace: their sockets in this object close now.
+  closeLocal(ctx, [userId], "Removed from a workspace");
   return c.json({ ok: true });
 });
 

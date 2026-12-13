@@ -23,6 +23,8 @@
  *  one (as the original's `materialized_filter` did), for kept and stored columns alike, so no type needs SQL of its own. */
 import type { Ctx } from "../ctx";
 import { ids } from "../db/sql";
+import { SUB_TOKEN, fieldType, typesWith } from "../fields/base";
+import { parse, referencedTokens } from "../formula/parser";
 import { numericSortKey } from "../formula/values";
 import { registerPass } from "../jobs";
 import type { Field, Row } from "../models";
@@ -36,9 +38,16 @@ const BATCH = 1000;
 /** Dirty rows a request recomputes before it answers; more wait for the `kept_values` pass (queries use JS meanwhile). */
 const SETTLE_MAX = 5000;
 /** Rows that show the dirty rows (linked rows, parent rows) which one `settle` recomputes, over all levels. When a level
- *  has more, `propagate` gives the boards of that level a new version and the `kept_values` pass recomputes them. The
+ *  has more, `propagate` leaves its rows in `row_dirty` and the `kept_values` pass recomputes them. The
  *  number is the same as SETTLE_MAX: one settle then recomputes at most 10,000 rows, which is one full board. */
 const PROPAGATE_MAX = 5000;
+/** A level of more than PROPAGATE_MAX rows waits in `row_dirty` for the `kept_values` pass. Only a level of more than this
+ *  gives its boards a new version (`invalidateBoards`): two full boards. */
+const QUEUE_MAX = 20_000;
+/** `ctx.info` key: the columns that `RowService.update` wrote in this request, for each row (`noteWritten`). */
+const WRITTEN = "kept:written";
+/** System column types whose value changes at every write of a row. */
+const EVERY_WRITE = ["updated_at", "updated_by"];
 /** Rows the `kept_values` pass recomputes per alarm. The limit is a count and not a time: on a deployed Worker
  *  `Date.now()` does not move during synchronous work, so a loop with only SQL never sees a time budget pass. 2,000 rows
  *  (two batches) keep one pass well below the CPU limit of an invocation (30 s), also on a board with many formulas.
@@ -106,15 +115,16 @@ function planOf(g: DataGraph, boardId: string): Plan {
   return { kept: searched.filter((f) => keeps(g, f)), searched, searchable: !searched.some((f) => g.ftype(f).volatile(g)) };
 }
 
-/** Recompute these live rows' kept values; returns the rows whose values or text changed. */
-export function refresh(ctx: Ctx, rowIds: Iterable<string>): Set<string> {
+/** Recompute these live rows' kept values; returns the rows whose values or text changed. `kept`, when given, gets the
+ *  rows whose kept values changed (not only their search text). */
+export function refresh(ctx: Ctx, rowIds: Iterable<string>, kept?: Set<string>): Set<string> {
   const list = [...new Set(rowIds)];
   const changed = new Set<string>();
-  for (let i = 0; i < list.length; i += BATCH) for (const id of refreshBatch(ctx, list.slice(i, i + BATCH))) changed.add(id);
+  for (let i = 0; i < list.length; i += BATCH) for (const id of refreshBatch(ctx, list.slice(i, i + BATCH), kept)) changed.add(id);
   return changed;
 }
 
-function refreshBatch(ctx: Ctx, batch: string[]): string[] {
+function refreshBatch(ctx: Ctx, batch: string[], kept?: Set<string>): string[] {
   const rows = ctx.db.all<Row>("row", `SELECT ${ROW_COLUMNS}, computed, computed_cv, search_text FROM "row"
     WHERE id IN (SELECT value FROM json_each(?)) AND deleted_at IS NULL`, ids(batch));
   if (!rows.length) return [];
@@ -148,6 +158,7 @@ function refreshBatch(ctx: Ctx, batch: string[]): string[] {
       const old = r.computed === null || r.computed === undefined ? null : JSON.stringify(r.computed);
       const differs = computed !== old || search !== (r.search_text ?? null);
       if (differs) changed.push(r.id);
+      if (kept && computed !== old) kept.add(r.id);
       // `computed_cv` is in an index (ix_row_live_board_cv): a statement that names it writes the index entry again,
       // also when the value stays the same. So each statement names only what changed.
       if (differs && cv !== r.computed_cv) {
@@ -159,23 +170,165 @@ function refreshBatch(ctx: Ctx, batch: string[]): string[] {
   return changed;
 }
 
+/** What `noteWritten` keeps for a row: the columns written, and the row's place then (`placeOf`). */
+interface Written {
+  cols: Set<string>;
+  place: string;
+}
+
+/** The row's columns that make it dirty besides its data: a change of one is more than a column write. */
+const placeOf = (r: { board_id: string; group_id: string | null; parent_row_id: string | null; deleted_at: string | null }): string =>
+  JSON.stringify([r.board_id, r.group_id ?? null, r.parent_row_id ?? null, r.deleted_at ?? null]);
+
+/** Note the columns that a write of a row changed in this request (`RowService.update`), with the row as it is saved.
+ *  `null`: more than columns changed (a move to another group or item, links), so the row's neighbours are recomputed as
+ *  before. A row without a note (a new row, a trash, a restore, any other write path) counts as `null` too, and so does
+ *  a noted row whose place (board, group, item, trash) changed after the note. `settle` uses a note once. */
+export function noteWritten(ctx: Ctx, row: { id: string; board_id: string; group_id: string | null; parent_row_id: string | null; deleted_at: string | null },
+  fieldIds: string[] | null): void;
+export function noteWritten(ctx: Ctx, row: string, fieldIds: null): void;
+export function noteWritten(ctx: Ctx, row: string | { id: string; board_id: string; group_id: string | null; parent_row_id: string | null; deleted_at: string | null },
+  fieldIds: string[] | null): void {
+  const m = ctx.memo(WRITTEN, () => new Map<string, Written | null>());
+  const id = typeof row === "string" ? row : row.id;
+  const had = m.get(id);
+  // A row that is dirty already from before this note (an earlier request whose settle did not reach it) can owe its
+  // neighbours more than these columns: it leads in any case.
+  const older = had === undefined && ctx.db.value("SELECT 1 FROM row_dirty WHERE row_id = ?", id) !== undefined;
+  if (fieldIds === null || typeof row === "string" || had === null || older) {
+    m.set(id, null);
+    return;
+  }
+  const place = placeOf(row);
+  if (had && had.place === place) for (const f of fieldIds) had.cols.add(f);
+  else m.set(id, had ? null : { cols: new Set(fieldIds), place });
+}
+
+/** A field found by id, or by name on its board, as `DataGraph.tokenField` finds a token. */
+function tokenFieldOf(fields: Field[], token: string): Field | undefined {
+  const name = token.trim().toLowerCase();
+  return fields.find((f) => f.id === token) ?? fields.find((f) => f.name.trim().toLowerCase() === name);
+}
+
+/** The `{Column[sub]}` tokens of every formula with one, as [the formula's board, the column, the sub name]. A formula
+ *  reads with them a column of the rows that a Connection links, also through a Reference that lists such rows
+ *  (`FieldType.subBoard`, `subItems`). Kept for the request. */
+function subTokens(ctx: Ctx): [string, string, string][] {
+  return ctx.memo("kept:sub_tokens", () => {
+    const out: [string, string, string][] = [];
+    for (const f of ctx.db.raw<{ board_id: string; expr: string | null }>(`SELECT board_id, json_extract(config, '$.expression') AS expr FROM field
+        WHERE type = 'formula' AND instr(json_extract(config, '$.expression'), '[') > 0`)) {
+      let tokens: Set<string>;
+      try {
+        tokens = referencedTokens(parse(String(f.expr ?? "")));
+      } catch {
+        continue; // a formula that does not parse reads nothing
+      }
+      for (const t of tokens) {
+        const m = t.startsWith("$") ? null : SUB_TOKEN.exec(t);
+        if (m) out.push([f.board_id, t, m[2]]);
+      }
+    }
+    return out;
+  });
+}
+
+/** The columns of `boardId` that a formula elsewhere reads with a `{Column[sub]}` token. A token that names a column of
+ *  the formula's own board (a name with brackets) reads nothing else, as in `DataGraph.tokenValue`. */
+function subTokenColumns(ctx: Ctx, boardId: string, own: Field[]): Set<string> {
+  const out = new Set<string>();
+  const list = subTokens(ctx);
+  if (!list.length) return out;
+  const fieldsOf = (b: string) => ctx.memo(`kept:fields:${b}`, () => ctx.db.all<Field>("field", "SELECT * FROM field WHERE board_id = ?", b));
+  const lookup = (id: unknown) => (typeof id === "string" ? ctx.db.get<Field>("field", id) : undefined);
+  for (const [board, token, sub] of list) {
+    const fields = fieldsOf(board);
+    if (tokenFieldOf(fields, token)) continue;
+    const m = SUB_TOKEN.exec(token);
+    const col = m ? tokenFieldOf(fields, m[1]) : undefined;
+    if (!col) continue;
+    let target: string | null = null;
+    try {
+      target = fieldType(col).subBoard(lookup);
+    } catch {
+      continue;
+    }
+    if (target !== boardId) continue;
+    const read = tokenFieldOf(own, sub);
+    if (read) out.add(read.id);
+  }
+  return out;
+}
+
+/** The columns of this board that a row of another board, or the parent row, can show: the primary column (the title
+ *  that connections show), the targets of Reference and Subitem math columns, and the columns that formulas read with
+ *  `{Connection[Column]}` (`subTokenColumns`). `"all"`: such a column can change without a write of its own (Modified at,
+ *  Modified by, the links of a Connection). */
+function shownColumns(ctx: Ctx, boardId: string): Set<string> | "all" {
+  const own = ctx.db.all<Field>("field", "SELECT * FROM field WHERE board_id = ?", boardId);
+  const shown = new Set(own.filter((f) => f.is_primary).map((f) => f.id));
+  const targets = new Set(ctx.db.raw<{ t: string }>(`SELECT DISTINCT json_extract(config, '$.target_field_id') AS t FROM field
+    WHERE type IN ('reference', 'subitem_math') AND json_extract(config, '$.target_field_id') IN (SELECT value FROM json_each(?))`,
+  ids(own.map((f) => f.id))).map((r) => r.t));
+  for (const id of subTokenColumns(ctx, boardId, own)) targets.add(id);
+  const linking = new Set(typesWith("linksBoards"));
+  for (const f of own) {
+    if (!targets.has(f.id)) continue;
+    if (EVERY_WRITE.includes(f.type) || linking.has(f.type)) return "all";
+    shown.add(f.id);
+  }
+  return shown;
+}
+
+/** The seeds that lead one level on. A seed with a note leads only when its kept values changed, when its place changed
+ *  after the note, or when it wrote a column that another row can show (`shownColumns`). Every other seed leads: what it
+ *  shows may be gone. The notes of the seeds are used up. */
+function seedsThatLead(ctx: Ctx, seeds: Set<string>, keptChanged: Set<string>): string[] {
+  const notes = ctx.info.get(WRITTEN) as Map<string, Written | null> | undefined;
+  if (!notes?.size) return [...seeds];
+  const noted = [...seeds].filter((s) => notes.get(s));
+  if (!noted.length) return [...seeds];
+  const now = new Map(ctx.db.raw<{ id: string; board_id: string; group_id: string | null; parent_row_id: string | null; deleted_at: string | null }>(
+    'SELECT id, board_id, group_id, parent_row_id, deleted_at FROM "row" WHERE id IN (SELECT value FROM json_each(?))', ids(noted)).map((r) => [r.id, r]));
+  const shown = new Map<string, Set<string> | "all">();
+  const out = [...seeds].filter((s) => {
+    const note = notes.get(s);
+    if (!note || keptChanged.has(s)) return true;
+    const r = now.get(s);
+    if (!r || placeOf(r) !== note.place) return true;
+    if (!shown.has(r.board_id)) shown.set(r.board_id, shownColumns(ctx, r.board_id));
+    const cols = shown.get(r.board_id)!;
+    return cols === "all" || [...note.cols].some((f) => cols.has(f));
+  });
+  for (const s of seeds) notes.delete(s);
+  return out;
+}
+
 /** Recompute `seeds` (rows a write changed), then rows linked to them either way and their parent rows, level by level
- *  as long as values keep changing. Seeds always lead one level on: what they show may be gone (a trashed row).
+ *  as long as values keep changing. A seed leads one level on unless a note says that it wrote only columns that no
+ *  other row shows and its kept values stayed the same (`seedsThatLead`): what it shows may be gone (a trashed row).
  *
- *  At most `max` rows other than the seeds are recomputed. A level that does not fit is not recomputed here: the boards
- *  of its rows, and every board that reads from them, get a new version (`invalidateBoards`), and the `kept_values`
- *  pass recomputes them. A new version makes every row of these boards unknown, so no level after it is missed.
- *  Returns the number of rows recomputed. */
-export function propagate(ctx: Ctx, seeds: Set<string>, max = PROPAGATE_MAX): number {
+ *  At most `max` rows other than the seeds are recomputed. A level that does not fit is not recomputed here: its rows
+ *  wait in `row_dirty` for the `kept_values` pass, which recomputes them as seeds. A level of more than QUEUE_MAX rows
+ *  gives its boards, and every board that reads from them, a new version (`invalidateBoards`) instead. A new version
+ *  makes every row of these boards unknown, so no level after it is missed. Returns the number of rows recomputed. */
+export function propagate(ctx: Ctx, seeds: Set<string>, max = PROPAGATE_MAX, queueMax = QUEUE_MAX): number {
   const done = new Set(seeds);
-  let frontier = new Set([...refresh(ctx, seeds), ...seeds]);
+  const keptChanged = new Set<string>();
+  refresh(ctx, seeds, keptChanged);
+  let frontier = new Set(seedsThatLead(ctx, seeds, keptChanged));
   let room = max;
   for (let i = 0; i < MAX_DEPTH && frontier.size; i++) {
     const next = [...neighbors(ctx, frontier)].filter((x) => !done.has(x));
     if (!next.length) break;
     if (next.length > room) {
-      invalidateBoards(ctx, ctx.db.raw<{ board_id: string }>('SELECT DISTINCT board_id FROM "row" WHERE id IN (SELECT value FROM json_each(?))',
-        ids(next)).map((r) => r.board_id));
+      if (next.length > queueMax) {
+        invalidateBoards(ctx, ctx.db.raw<{ board_id: string }>('SELECT DISTINCT board_id FROM "row" WHERE id IN (SELECT value FROM json_each(?))',
+          ids(next)).map((r) => r.board_id));
+      } else {
+        ctx.db.run("INSERT OR IGNORE INTO row_dirty (row_id) SELECT value FROM json_each(?)", ids(next));
+        markPending(ctx);
+      }
       break;
     }
     room -= next.length;
@@ -196,7 +349,7 @@ function neighbors(ctx: Ctx, rowIds: Set<string>): Set<string> {
 
 /** These boards and every board whose rows read from them: through a connection to them (titles, references), or as the
  *  parent of a subitems board (subitem math), transitively. */
-export function dependents(ctx: Ctx, boardIds: Iterable<string>): Set<string> {
+export function dependents(ctx: Pick<Ctx, "db">, boardIds: Iterable<string>): Set<string> {
   const out = new Set(boardIds);
   let frontier = new Set(out);
   for (let i = 0; i <= MAX_DEPTH && frontier.size; i++) {
@@ -211,14 +364,28 @@ export function dependents(ctx: Ctx, boardIds: Iterable<string>): Set<string> {
 }
 
 /** A column changed: its board's kept values, and those of boards reading from it, are unknown until recomputed. */
-export function invalidateBoards(ctx: Ctx, boardIds: Iterable<string>): void {
+export function invalidateBoards(ctx: Pick<Ctx, "db">, boardIds: Iterable<string>): void {
   const all = dependents(ctx, boardIds);
   if (!all.size) return;
   ctx.db.run("UPDATE board SET computed_version = computed_version + 1 WHERE id IN (SELECT value FROM json_each(?))", ids([...all]));
   markPending(ctx);
 }
 
-function markPending(ctx: Ctx): void {
+/** People's names changed: give a new version to the boards whose kept values can show a name (PERF-4). `where` (SQL on
+ *  the board `b`, with `params`) names the boards to look at. Of them, only the boards with a column that shows a name
+ *  (`FieldType.showsNames`: People, Created by, Modified by) count, with every board that reads from them (`dependents`).
+ *  A board without such a column keeps its version, its kept values and its copy. Returns the boards that got one. */
+export function invalidateNames(ctx: Pick<Ctx, "db">, where: string, ...params: string[]): Set<string> {
+  const types = typesWith("showsNames");
+  const shown = ctx.db.raw<{ id: string }>(`SELECT DISTINCT b.id FROM board b JOIN field f ON f.board_id = b.id
+    WHERE f.type IN (SELECT value FROM json_each(?)) AND (${where})`, JSON.stringify(types), ...params).map((r) => r.id);
+  if (!shown.length) return new Set();
+  const all = dependents(ctx, shown);
+  invalidateBoards(ctx, all);
+  return all;
+}
+
+function markPending(ctx: Pick<Ctx, "db">): void {
   if (!ctx.db.meta<boolean>(PENDING)) ctx.db.setMeta(PENDING, true);
 }
 

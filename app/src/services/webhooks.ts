@@ -3,8 +3,10 @@
  *  Network I/O (`send`) is async; everything else is synchronous database work. `deliver` reads, sends, then writes.
  *
  *  SSRF guard. The original resolves the host itself and checks the address it connects to. A Worker can't resolve names
- *  or pick the address of a `fetch`, and it can't reach private networks at all, so what is kept is: http(s) only, the
- *  blocked host names, and the address rules for hosts written as IP literals (every spelling `URL` accepts). */
+ *  or pick the address of a `fetch`. A hosted Worker can't reach private networks at all, so what is kept is: http(s)
+ *  only, the blocked host names, and the address rules for hosts written as IP literals (every spelling `URL` accepts).
+ *  A self-hosted server can reach its network: there `outbound` sends through a workerd network service that allows
+ *  only public addresses, and `checkUrl` refuses more (see `Outbound`). */
 import type { Ctx } from "../ctx";
 import { nowIso, uuid } from "../db/sql";
 import type { Board, Row, WebhookDelivery, WebhookSubscription, WorkspaceMember } from "../models";
@@ -15,6 +17,8 @@ import { type DomainEvent, enqueue } from "./events";
 import { DataGraph, rowUrl } from "./graph";
 import { ROLE_RANK } from "./instance";
 import { getMembership } from "./memberships";
+import { DEPTH_HEADER, MAX_HOP_DEPTH } from "./actor";
+import { takeOver } from "./handOver";
 
 export const USER_AGENT = "Plugboard-Webhooks/1.0";
 export const HIDDEN = "(response hidden: the server is on a private network)";
@@ -23,6 +27,34 @@ export const MAX_ATTEMPTS = 5;
 /** Names that never leave the platform (the original's `webhook_blocked_hosts`: its own services and cloud metadata). */
 export const BLOCKED_HOSTS = ["auth", "api", "web", "worker", "postgres", "garage", "localhost", "metadata.google.internal"];
 const BLOCKED_SUFFIXES = [".localhost", ".internal", ".local"];
+/** The services of the self-hosted compose stack (docker-compose.yml): never a webhook target. */
+export const COMPOSE_HOSTS = ["app", "mailer", "garage", "web", "caddy", "migrate-files"];
+
+/** How a self-hosted server sends webhooks. `fetch`: the transport. `allowPrivate`: the owner setting
+ *  `webhooks_private` ("Allow webhooks to private addresses"). null on the hosted service and in `MODE=dev`: a Worker
+ *  there reaches no private network, and the checks stay as they were. */
+export interface Outbound {
+  fetch: typeof fetch;
+  allowPrivate: boolean;
+}
+
+/** The owner setting that lets webhooks reach private addresses on a self-hosted server. */
+export const PRIVATE_SETTING = "webhooks_private";
+
+export function privateAllowed(ctx: Pick<Ctx, "db" | "env">): boolean {
+  if (ctx.env.MODE !== "selfhost") return false;
+  return ctx.db.value("SELECT value FROM instance_setting WHERE key = ?", PRIVATE_SETTING) === "true";
+}
+
+/** The transport of webhooks on this server. Self-hosted: the network service `PUBLIC_NET`, which reaches only public
+ *  addresses, unless the owner allows private addresses. Without the binding (`wrangler dev`), the default fetch and
+ *  the address checks of `checkUrl`. */
+export function outbound(ctx: Pick<Ctx, "db" | "env">): Outbound | null {
+  if (ctx.env.MODE !== "selfhost") return null;
+  const allowPrivate = privateAllowed(ctx);
+  const net = ctx.env.PUBLIC_NET;
+  return { allowPrivate, fetch: !allowPrivate && net ? (input, init) => net.fetch(input as RequestInfo, init) : (input, init) => fetch(input, init) };
+}
 
 export class BlockedURL extends Error {}
 /** The request never got an answer (httpx.HTTPError): connection refused, timeout, bad response. Retried. */
@@ -122,15 +154,22 @@ function checkIp(a: Address): void {
   if (c.loopback) throw new BlockedURL(`Loopback address ${a.text} is not allowed`);
 }
 
-function checkHost(host: string): string {
+function checkHost(host: string, net: Outbound | null): string {
   host = host.toLowerCase().replace(/\.+$/, "");
   if (BLOCKED_HOSTS.includes(host) || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) throw new BlockedURL(`Host '${host}' is not allowed`);
+  if (net) {
+    if (COMPOSE_HOSTS.includes(host)) throw new BlockedURL(`Host '${host}' is not allowed`);
+    // A name without a dot is a name of the local network (a container, a search domain).
+    if (!net.allowPrivate && !host.includes(".") && !hostAddress(host)) throw new BlockedURL(`Host '${host}' is on the private network. An owner can allow private addresses in the settings`);
+  }
   return host;
 }
 
 /** Refuse URLs that would let users reach internal services (SSRF). Used when saving a URL and again when sending.
- *  Returns whether the host is on the public internet (false: a private address written as a literal). */
-export function checkUrl(url: string): boolean {
+ *  Returns whether the host is on the public internet (false: a private address written as a literal).
+ *  `net` (a self-hosted server, `outbound`): the compose services are refused, and without the owner setting also names
+ *  without a dot and private addresses written as literals. */
+export function checkUrl(url: string, net: Outbound | null = null): boolean {
   let parts: URL;
   try {
     parts = new URL(url);
@@ -139,11 +178,14 @@ export function checkUrl(url: string): boolean {
   }
   if (!["http:", "https:"].includes(parts.protocol) || !parts.hostname) throw new BlockedURL("Only http(s) URLs are allowed");
   // WHATWG URL parsing already turns 0x7f.1, 2130706433 and the like into dotted IPv4, so one spelling is checked.
-  const host = checkHost(parts.hostname);
+  const host = checkHost(parts.hostname, net);
   const addr = hostAddress(host);
-  if (!addr) return true;
+  // A name without a dot is a name of the local network: with private addresses allowed, its answer counts as private.
+  if (!addr) return !(net?.allowPrivate && !host.includes("."));
   checkIp(addr);
-  return classify(addr).global;
+  const global = classify(addr).global;
+  if (net && !net.allowPrivate && !global) throw new BlockedURL(`Address ${addr.text} is on the private network. An owner can allow private addresses in the settings`);
+  return global;
 }
 
 export interface SendResponse {
@@ -194,6 +236,8 @@ export function eventPayload(ctx: Ctx, event: DomainEvent): Record<string, any> 
 /** Queue one delivery job per matching subscription, as many as this month's allowance still holds. Each counts as one
  *  delivery; its retries do not count again. The subscriptions past the allowance get nothing, now or later. */
 export function fanOut(ctx: Ctx, event: DomainEvent): number {
+  // Only a loop through webhooks makes an event this deep (services/actor.ts `hopDepth`).
+  if (event.actor.depth >= MAX_HOP_DEPTH) return 0;
   let subs = ctx.db.all<WebhookSubscription>("webhook_subscription",
     "SELECT * FROM webhook_subscription WHERE workspace_id = ? AND enabled = 1 AND (board_id IS NULL OR board_id = ?)",
     event.workspace_id, event.board_id);
@@ -213,7 +257,7 @@ export function fanOut(ctx: Ctx, event: DomainEvent): number {
   const now = nowIso();
   for (const sub of subs) {
     const id = ctx.db.insertId("webhook_delivery", { subscription_id: sub.id, event: event.type, url: sub.url, request_body: body, status: "pending", attempts: 0, created_at: now });
-    enqueue(ctx, "deliver_webhook", { delivery_id: id }, { maxAttempts: MAX_ATTEMPTS });
+    enqueue(ctx, "deliver_webhook", { delivery_id: id, depth: Math.min(MAX_HOP_DEPTH, event.actor.depth + 1) }, { maxAttempts: MAX_ATTEMPTS });
   }
   countWebhookDeliveries(ctx.db, subs.length);
   return subs.length;
@@ -234,8 +278,15 @@ export function maySubscribe(ctx: Ctx, m: WorkspaceMember | null | undefined, bo
  *  Ownerless ones were made by admins and keep delivering. */
 function stillAllowed(ctx: Ctx, subs: WebhookSubscription[], board: Board | null): WebhookSubscription[] {
   const allowed = new Map<string, boolean>();
+  const holders = new Map<string, string | null | undefined>();
   return subs.filter((s) => {
     if (s.created_by === null) return true;
+    // A subscription never delivers for a deactivated person: it passes to an owner at its first use
+    // (services/handOver.ts).
+    if (!holders.has(s.created_by)) holders.set(s.created_by, takeOver(ctx, s.created_by));
+    const holder = holders.get(s.created_by);
+    if (!holder) return false;
+    s.created_by = holder;
     const key = `${s.created_by}|${s.board_id === null}`;
     if (!allowed.has(key)) {
       const m = getMembership(ctx, s.workspace_id, s.created_by);
@@ -258,6 +309,10 @@ export interface SendOptions {
   secret?: string | null;
   event?: string | null;
   deliveryId?: number | string | null;
+  /** The automation depth for DEPTH_HEADER. Not sent when not given. */
+  depth?: number | null;
+  /** The transport and rules of a self-hosted server (`outbound`). Absent or null: the default fetch. */
+  net?: Outbound | null;
 }
 
 /** The most bytes read of a response. 4,000 characters are kept, and one character is at most 4 bytes in UTF-8. */
@@ -296,15 +351,17 @@ export async function send(url: string, opts: SendOptions): Promise<SendResponse
   for (const [k, v] of Object.entries(opts.headers ?? {})) set(k, v);
   if (opts.event) set("X-Plugboard-Event", opts.event);
   if (opts.deliveryId !== null && opts.deliveryId !== undefined) set("X-Plugboard-Delivery", String(opts.deliveryId));
+  if (typeof opts.depth === "number") set(DEPTH_HEADER, String(Math.max(0, Math.min(MAX_HOP_DEPTH, opts.depth))));
   if (opts.secret && opts.body !== null) set("X-Plugboard-Signature", await sign(opts.secret, opts.body, Math.floor(Date.now() / 1000)));
-  const isPublic = checkUrl(url);
+  const net = opts.net ?? null;
+  const isPublic = checkUrl(url, net);
   const sendsBody = opts.body !== null && method !== "GET" && method !== "HEAD";
   let r: Response;
   let text: string;
   try {
     const headers = new Headers();
     for (const [k, v] of hdrs.values()) headers.set(k, headerValue(v));
-    r = await fetch(url, { method, headers, body: sendsBody ? opts.body : undefined, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_SECONDS * 1000) });
+    r = await (net ? net.fetch : fetch)(url, { method, headers, body: sendsBody ? opts.body : undefined, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_SECONDS * 1000) });
     text = await readStart(r, MAX_RESPONSE_BYTES);
   } catch (e) {
     const err = e as Error;
@@ -314,7 +371,7 @@ export async function send(url: string, opts: SendOptions): Promise<SendResponse
 }
 
 /** Attempt one delivery; throws on failure so the job runner retries. */
-export async function deliver(ctx: Ctx, deliveryId: number): Promise<void> {
+export async function deliver(ctx: Ctx, deliveryId: number, depth?: number): Promise<void> {
   const d = ctx.db.get<WebhookDelivery>("webhook_delivery", deliveryId);
   if (!d || d.status === "success") return;
   const sub = d.subscription_id ? ctx.db.get<WebhookSubscription>("webhook_subscription", d.subscription_id) ?? null : null;
@@ -327,7 +384,7 @@ export async function deliver(ctx: Ctx, deliveryId: number): Promise<void> {
   save({ attempts });
   let res: SendResponse;
   try {
-    res = await send(d.url, { body: d.request_body, secret: sub ? sub.secret : null, event: d.event, deliveryId: d.id });
+    res = await send(d.url, { body: d.request_body, secret: sub ? sub.secret : null, event: d.event, deliveryId: d.id, depth, net: outbound(ctx) });
   } catch (e) {
     if (e instanceof BlockedURL) {
       save({ status: "failed", response_body: `Blocked: ${e.message}` });

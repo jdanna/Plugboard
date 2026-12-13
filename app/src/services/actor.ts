@@ -36,4 +36,20 @@ export function actorFrom(d: Record<string, unknown> | null | undefined): Actor 
   });
 }
 
+/** The header that tells a server how many automation hops made a request (the loop guard across servers). "Send a
+ *  webhook" sends the depth of its run's actor; a delivery of an event sends the event's depth plus one. A request to the
+ *  inbound hooks or the API that carries it starts its actor at that depth (`hopDepth`), so a loop through the server's
+ *  own hook or API stops as a loop inside one server does. A client can only lower its own rights with it. */
+export const DEPTH_HEADER = "X-Plugboard-Depth";
+/** The highest depth a request can bring in: one more than the automations' MAX_DEPTH (automations/engine.ts). An
+ *  event at this depth comes only from a loop through webhooks: it starts no automation and no webhook delivery. */
+export const MAX_HOP_DEPTH = 6;
+
+/** The depth that a request's DEPTH_HEADER asks for: 0 without it, at most MAX_HOP_DEPTH. */
+export function hopDepth(headers: Headers): number {
+  const raw = headers.get(DEPTH_HEADER);
+  if (!raw || !/^\s*\d{1,6}\s*$/.test(raw)) return 0;
+  return Math.min(MAX_HOP_DEPTH, Number(raw));
+}
+
 export const SYSTEM: Actor = actor({ type: "system", label: "System" });

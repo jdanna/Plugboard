@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import shared from "../../../shared-cases/relative_days.json";
-import { dateVariants, relativeDay, relativeDayLabel, relativeOperand } from "./dates";
+import { dateVariants, fromDateParts, relativeDay, relativeDayLabel, relativeOperand } from "./dates";
 
 describe("relative days in date filters (shared with services/filters.py)", () => {
   for (const c of shared.cases) {
@@ -36,4 +36,27 @@ describe("date variants (shortened to fit narrow columns)", () => {
     expect(dateVariants("nonsense")).toEqual(["nonsense"]);
     expect(dateVariants(null)).toEqual([]);
   });
+});
+
+describe("fromDateParts", () => {
+  const withTz = (tz: string, fn: () => void) => {
+    const was = process.env.TZ;
+    process.env.TZ = tz;
+    try { fn(); } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+  };
+
+  it("keeps a bare day in a column without times", () => {
+    withTz("America/New_York", () => expect(fromDateParts({ date: "2026-12-15", time: "" })).toBe("2026-12-15"));
+  });
+
+  it("sends a day without a time in a timed column as the reader's midnight", () => {
+    withTz("America/New_York", () => expect(fromDateParts({ date: "2026-12-15", time: "" }, true)).toBe("2026-12-15T05:00:00.000Z"));
+    withTz("Asia/Tokyo", () => expect(fromDateParts({ date: "2026-12-15", time: "" }, true)).toBe("2026-12-14T15:00:00.000Z"));
+  });
+
+  it("sends a given time as that local instant", () => {
+    withTz("America/New_York", () => expect(fromDateParts({ date: "2026-12-15", time: "09:30" }, true)).toBe("2026-12-15T14:30:00.000Z"));
+  });
+
+  it("sends nothing without a day", () => expect(fromDateParts({ date: "", time: "10:00" }, true)).toBeNull());
 });

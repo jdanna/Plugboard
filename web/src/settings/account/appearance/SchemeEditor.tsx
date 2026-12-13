@@ -1,7 +1,7 @@
 import { ChevronRightIcon, ExclamationTriangleIcon, ResetIcon } from "@radix-ui/react-icons";
 import { useEffect, useState } from "react";
 import { Field, Modal, Select, SwitchRow } from "../../../components/ui/primitives";
-import { COLORS } from "../../../lib/util";
+import { COLORS, isEnter } from "../../../lib/util";
 import { contrast, isHex } from "../../../theme/color";
 import { previewScheme, schemeVars } from "../../../theme/engine";
 import { CORE_COLORS, labelsFromScheme, type CoreColor, type Mode, type Scheme } from "../../../theme/schemes";
@@ -120,7 +120,7 @@ function ColorRow({ label, hint, value, onChange, optional }: {
         {hint && <div className="hint">{hint}</div>}
       </div>
       <input className="input mono hex-input" aria-label={`${label} hex`} placeholder={optional ? "Auto" : "#000000"} value={text}
-        onChange={(e) => setText(e.target.value)} onBlur={(e) => commit(e.target.value)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+        onChange={(e) => setText(e.target.value)} onBlur={(e) => commit(e.target.value)} onKeyDown={(e) => isEnter(e) && e.currentTarget.blur()} />
     </div>
   );
 }

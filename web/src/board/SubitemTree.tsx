@@ -7,13 +7,14 @@ import { useCreateRow, useSubitems, useUpdateRow } from "../lib/hooks";
 import { useOpenedOnce } from "../lib/lazy";
 import { writeLocal } from "../lib/storage";
 import type { Board, Field, Row } from "../lib/types";
-import { cx } from "../lib/util";
+import { cx, isEnter } from "../lib/util";
 import { useRowActions } from "./actions";
 import { CellEditProvider } from "./CellEditor";
 import { BoardContext, useBoardCtx } from "./context";
 import { FirstSubitem } from "./Grid";
 import { orderedFields, placeBetween, Store, storedCollapsed, takeAddFocus, useStableFn, useStore } from "./gridShared";
 import { FieldDialog } from "./lazy";
+import { propListTab } from "./cellTab";
 import { FieldProps, PropRow, useTitleEdit } from "./PropList";
 import { summaryTitle, useSummary, useSummaryToggle } from "./summary";
 
@@ -168,7 +169,7 @@ export const ItemNode = memo(function ItemNode({ row, fields, folded, onToggle, 
       </WithContextMenu>
       {!folded && fields.length > 1 && (
         <div className="sub-node-body">
-          <div className="prop-list compact"><FieldProps fields={fields.slice(1)} row={row} fieldMenu={fieldMenu} /></div>
+          <div className="prop-list compact" onKeyDownCapture={propListTab}><FieldProps fields={fields.slice(1)} row={row} fieldMenu={fieldMenu} /></div>
         </div>
       )}
       {children}
@@ -190,7 +191,7 @@ function AddSubitem({ board, parentRowId, primary }: { board: Board; parentRowId
   return (
     <label className="sub-tree-add">
       {create.isPending ? <Spinner /> : <PlusIcon />}
-      <input value={value} autoFocus={autoFocus} placeholder="Add subitem" onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()}
+      <input value={value} autoFocus={autoFocus} placeholder="Add subitem" onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => isEnter(e) && submit()}
         onBlur={submit} aria-label="New subitem name" {...nativeContextMenu} />
     </label>
   );

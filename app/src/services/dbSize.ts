@@ -25,14 +25,15 @@ import type { Ctx } from "../ctx";
 import { nowIso, uuid } from "../db/sql";
 import { Defer, registerJob } from "../jobs";
 import type { User } from "../models";
+import { DB_FULL_FRACTION, DB_LIMIT_BYTES } from "./entitlements";
 import { enqueue } from "./events";
 import { RateLimited } from "./errors";
 import { requireSuperadmin, superadminIds } from "./instance";
 import * as mail from "./mail";
-import { registerPrune } from "./retention";
+import { HISTORY_FULL_COUNT, HISTORY_FULL_FRACTION, registerPrune } from "./retention";
 
 /** Cloudflare's limit of one SQLite Durable Object: 10 GB, read as decimal (the smaller reading). */
-export const DB_LIMIT_BYTES = 10_000_000_000;
+export { DB_LIMIT_BYTES };
 /** The fractions of DB_LIMIT_BYTES that send an email to the owners. */
 export const MILESTONES = [0.5, 0.75, 0.9, 0.95] as const;
 /** From this milestone on, the email says what happens when the database is full (the page's bar turns red at the same
@@ -492,7 +493,7 @@ export function checkMilestones(ctx: Ctx, size = databaseSize(ctx)): number | nu
   if (!owners.length) return null;
   const heading = `Your organization uses ${percent(reached)} of its database space`;
   const url = `${ctx.tenant.origin.replace(/\/+$/, "")}/settings/server/database`;
-  const room = "empty the trash, delete boards that you no longer need, or keep trashed items for a shorter time under Settings → Organization → Retention.";
+  const room = "empty the trash of a workspace (a deleted board keeps its space until then), or keep trashed items for a shorter time under Settings → Organization → Retention.";
   const [text, page] = mail.render(ctx, {
     eyebrow: "Database size",
     heading,
@@ -503,6 +504,8 @@ export function checkMilestones(ctx: Ctx, size = databaseSize(ctx)): number | nu
       reached >= URGENT_MILESTONE
         ? `When the database is full, Plugboard cannot save new items or edits. Make room soon: ${room}`
         : `You do not need to do anything now. To make room at any time, ${room}`,
+      ...(reached >= HISTORY_FULL_FRACTION ? [`From ${percent(HISTORY_FULL_FRACTION)}, each item keeps only its last ${HISTORY_FULL_COUNT} edits in its history, until the database is below that again. Older edits are deleted whole.`] : []),
+      ...(reached >= DB_FULL_FRACTION ? ["From 95 %, Plugboard refuses new items and imports. Edits and deletes still work."] : []),
     ],
     button: ["See what uses the space", url],
     footer: "You get this email because you're an owner of this organization.",
