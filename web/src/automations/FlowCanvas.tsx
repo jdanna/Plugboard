@@ -11,6 +11,7 @@ import { providerOf } from "../lib/integrations";
 import type { Board, Filter } from "../lib/types";
 import { colorStyle, cx } from "../lib/util";
 import { scheduleText } from "./schedule";
+import { optionValueText } from "./valueText";
 import { addrKey, depthOf, isBranch, laneAt, lanesOf, MAX_BRANCH_DEPTH, MAX_PATHS, type Addr, type BranchPath, type Step } from "./flow";
 
 export type Selection = "trigger" | "conditions" | Addr;
@@ -45,7 +46,7 @@ export function useDescribe(board: Board) {
         ?? notebooks.data?.find((n) => n.id === s.notebook_id)?.name;
       // The first text it writes: a column's new value, a comment's body, a webhook's address.
       const text = am?.settings.find((x) => x.type === "template" || x.type === "template_long");
-      const written = text && typeof s[text.key] === "string" ? s[text.key].trim() : "";
+      const written = text && typeof s[text.key] === "string" ? (text.key === "value" ? optionValueText(field(s.field_id), s[text.key].trim()) : s[text.key].trim()) : "";
       const detail = target && written ? `${target} ${text!.key === "value" ? "→" : "·"} ${written}` : target ?? (written || undefined);
       const provider = s.type.includes(".") ? providerOf(meta.data, s.type.split(".")[0]) : undefined;
       const icon = provider ? <ProviderIcon provider={provider} /> : <MdiIcon name={ACTION_ICONS[s.type] ?? "play-circle-outline"} />;

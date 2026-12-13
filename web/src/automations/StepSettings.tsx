@@ -13,6 +13,7 @@ import { type ColumnOption, groupedColumns, namedRecordColumn, readsSubitemColum
 import { RemoteChoice, choiceContext } from "./RemoteChoice";
 import { ScheduleInput } from "./ScheduleInput";
 import { TokenInput } from "./TokenInput";
+import { optionValueText } from "./valueText";
 
 /** A value for this column can hold line breaks (Long text): its token input is a text box, so Enter adds a line. */
 const multiline = (f: Field | undefined) => !!f && !!fieldUI(f.type).formInput?.multiline;
@@ -363,7 +364,7 @@ export function SettingInput({ setting, board, step, value, onChange, subitems =
         ?? board.subitems_board?.fields.find((x) => x.id === step.field_id)) : undefined;
       return (
         <FormField label={label} hint={!f ? setting.help ?? undefined : filterInput(f.type) === "options" ? `Use an option label: ${(f.config.options ?? []).map((o: any) => o.label).join(", ")}` : filterInput(f.type) === "checkbox" ? "true or false" : linksBoards(f.type) ? "Row titles or ids, comma-separated" : undefined}>
-          <TokenInput value={value ?? ""} onChange={onChange} fields={board.fields} boards={board.linked_boards} multiline={setting.type === "template_long" || multiline(f)} mentions={!!setting.mentions}
+          <TokenInput value={optionValueText(f, value ?? "")} onChange={onChange} fields={board.fields} boards={board.linked_boards} multiline={setting.type === "template_long" || multiline(f)} mentions={!!setting.mentions}
             placeholder={setting.key === "url" ? "https://n8n.example.com/webhook/…" : step.type === "send_webhook" ? '{"name": "{Name}", "status": "{Status}"}'
               : step.type === "add_to_notebook" ? "Markdown: - **{Name}** is {Status}" : setting.placeholder ?? undefined} />
         </FormField>
