@@ -10,7 +10,7 @@
 // Each step prints PASS, FAIL or SKIP. A step that needs what a failed step made is skipped. The exit code is 1 when a
 // step failed. The tour makes its own workspace "Smoke <time>" and changes nothing else, except --limits (it writes the
 // entitlements of the dev tenant: use it only on a server of its own, as serve-and-run.sh starts).
-import { BASE, ORIGIN, client, sessions } from "../load/client.mjs";
+import { BASE, ORIGIN, USERS, client, sessions } from "../load/client.mjs";
 
 const args = new Set(process.argv.slice(2));
 const JSON_OUT = args.has("--json");
@@ -119,7 +119,7 @@ async function main() {
   const ws = () => need(s.ws, "the workspace");
 
   await step("add a member and read the access tree", async () => {
-    await post(`/workspaces/${ws()}/members`, { email: "alex@plugboard.local", role: "member" });
+    await post(`/workspaces/${ws()}/members`, { email: USERS[1] ?? "alex@plugboard.local", role: "member" });
     const members = await get(`/workspaces/${ws()}/members`);
     check(members.length >= 2, `members ${members.length}`);
     await get(`/workspaces/${ws()}/access-tree`);
@@ -529,7 +529,8 @@ async function main() {
   const rpc = async (method, body = []) => raw("POST", `/__dev/rpc/${method}`, { body });
   const hasRpc = await step("dev RPC: usage", async () => {
     const r = await rpc("usage");
-    if (r.status === 404) throw new Skip("no dev RPC on this server");
+    // The hosted service has no such route: its static file handler answers 405 to the POST.
+    if (r.status === 404 || r.status === 405) throw new Skip("no dev RPC on this server");
     check(r.status === 200, `usage ${r.status} ${r.text.slice(0, 200)}`);
     return true;
   });

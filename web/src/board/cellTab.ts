@@ -41,17 +41,19 @@ export function activateFirst(cells: HTMLElement[]): boolean {
   return cells.some((c) => activateCell(c));
 }
 
-/** The editable cells of a table row (`.grid-row.body`), in order. */
-export function rowCells(row: Element): HTMLElement[] {
-  return Array.from(row.querySelectorAll<HTMLElement>(":scope > .cell")).filter(editableCell);
+/** The editable cells of a table row (`.grid-row.body`), in order. `from`: the cell that Tab leaves. It stays in the
+ *  list: a text box that is open has replaced its cell's `data-cell-edit` element, and without the cell the place in
+ *  the row is not known (Tab then went to the row's first cell, Shift+Tab to the row above). */
+export function rowCells(row: Element, from?: Element): HTMLElement[] {
+  return Array.from(row.querySelectorAll<HTMLElement>(":scope > .cell")).filter((c) => c === from || editableCell(c));
 }
 
-/** The editable cells of a `.prop-list`, in order (not those of a list inside it). */
-export function listCells(list: Element): HTMLElement[] {
+/** The editable cells of a `.prop-list`, in order (not those of a list inside it). `from`: as for `rowCells`. */
+export function listCells(list: Element, from?: Element): HTMLElement[] {
   return Array.from(list.children)
     .filter((el) => el.classList.contains("prop-value"))
     .map((v) => v.querySelector<HTMLElement>(".cell"))
-    .filter((c): c is HTMLElement => !!c && editableCell(c));
+    .filter((c): c is HTMLElement => !!c && (c === from || editableCell(c)));
 }
 
 const modified = (e: React.KeyboardEvent) => e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented || e.nativeEvent.isComposing;
@@ -94,7 +96,7 @@ export function propListTab(e: React.KeyboardEvent) {
     const list = cell.closest(".prop-list");
     return list === e.currentTarget ? list : null;
   }, (cell, list, step) => {
-    const cells = listCells(list);
+    const cells = listCells(list, cell);
     const at = cells.indexOf(cell);
     return step > 0 ? cells.slice(at + 1) : cells.slice(0, Math.max(at, 0)).reverse();
   });
@@ -128,7 +130,7 @@ function addInput(row: HTMLElement): HTMLInputElement | null {
  *  Put it on the table's `onKeyDownCapture`, as `propListTab`. */
 export function gridTab(e: React.KeyboardEvent): boolean {
   return tabFrom(e, (cell) => cell.closest<HTMLElement>(".grid-row.body"), (cell, row, step) => {
-    const cells = rowCells(row);
+    const cells = rowCells(row, cell);
     const at = cells.indexOf(cell);
     const here = step > 0 ? cells.slice(at + 1) : cells.slice(0, Math.max(at, 0)).reverse();
     const rows = frameRows(row as HTMLElement);

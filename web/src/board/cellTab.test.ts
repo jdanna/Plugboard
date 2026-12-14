@@ -130,4 +130,19 @@ describe("a table's rows and Tab", () => {
     expect(tab("r2s")).toEqual({ handled: true, focused: "add1" });
     expect(tab("r2n", true)).toEqual({ handled: true, focused: "r1s" });
   });
+
+  it("keeps its place from a cell whose text box is open (the box has replaced the cell's edit mark)", () => {
+    gridDom();
+    // Three editable cells in the row r1: the name, a text cell in edit (only its input is left), and one more.
+    const row = document.getElementById("r1")!;
+    const text = document.createElement("div");
+    text.className = "cell";
+    text.innerHTML = '<input id="r1t">';
+    const last = document.createElement("div");
+    last.className = "cell";
+    last.innerHTML = '<div tabindex="0" data-cell-edit="focus" id="r1z"></div>';
+    row.querySelector('[data-field-id="s"]')!.after(text, last);
+    expect(tab("r1t")).toEqual({ handled: true, focused: "r1z" });
+    expect(tab("r1t", true)).toEqual({ handled: true, focused: "r1s" });
+  });
 });
