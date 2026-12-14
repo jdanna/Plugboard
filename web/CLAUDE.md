@@ -45,7 +45,9 @@ src/fields/            registry (FIELD_UI: editors, alignment, panel/card behavi
                        isGroupable…; isEmptyValue, numberFormatFor), groups (Group by per type), samples (example values), text,
                        dates (date values and ranges: split, format, calendar spans), categories (chart categories per type),
                        tokens (`subColumns`: what `{Column[Inner]}` automation tokens can read, for TokenInput's menu)
-src/views/             view-type registry, Kanban, CalendarView (`config.calendar`: date columns, period, and what widgets/calendarShow.tsx resolves, loads
+src/views/             view-type registry, Kanban (`config.kanban`; kanbanFields.ts `kanbanSettings`: its columns are a single select's options or,
+                       with `field_id` GROUPS_COLUMN or no such column, the board's groups: a drag then moves the card to the other group;
+                       the backend's `viewFields` reads the same rule), CalendarView (`config.calendar`: date columns, period, and what widgets/calendarShow.tsx resolves, loads
                        and edits for the view and each calendar widget source alike: `subitem_fields`, the subitems board's date columns that put the
                        shown items' subitems on it too (one row query on the subitems board, none on public links; subitems alone, with no item date
                        column, work); `details`, `subitem_details`, `subitem_item_details` (unset: `details`, inherited): columns entries show under

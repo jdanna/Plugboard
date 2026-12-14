@@ -101,7 +101,7 @@ export const VIEW_TYPES: ViewType[] = [
   {
     key: "kanban",
     label: "Kanban",
-    description: "Cards in columns by a status-style column; drag to change it",
+    description: "Cards in columns by a status-style column or the board's groups; drag to move them",
     icon: <ViewVerticalIcon />,
     columns: kanbanColumns,
     render: ({ board, rows, config, setConfig, search }) => (

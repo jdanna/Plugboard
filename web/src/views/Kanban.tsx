@@ -6,6 +6,7 @@ import { BOARD_FULL_HINT, useBoardCtx } from "../board/context";
 import { CellEditProvider, CellEditor } from "../board/CellEditor";
 import { useStableFn } from "../board/gridShared";
 import { isSearching, noMatchText } from "../board/searchGroups";
+import { visibleGroups } from "../board/Toolbar";
 import { HoverScroll, PopoverBox } from "../components/ui/HoverScroll";
 import { ActionMenu, WithContextMenu, type MenuEntry } from "../components/ui/menu";
 import { Checkbox, Select, SwitchRow } from "../components/ui/primitives";
@@ -15,10 +16,10 @@ import { fieldUI } from "../fields/registry";
 import { isClickable, isEmptyValue, isMultiValued } from "../fields/types";
 import { viewFor } from "../fields/views";
 import { useUpdateRow } from "../lib/hooks";
-import { NONE_COLUMN, type Board, type Field, type KanbanConfig, type Row, type ViewConfig } from "../lib/types";
+import { GROUPS_COLUMN, NONE_COLUMN, type Board, type Field, type KanbanConfig, type Row, type ViewConfig } from "../lib/types";
 import { colorStyle, cx } from "../lib/util";
 import { NewItemDialog } from "../widgets/draft";
-import { groupableFields, kanbanColumns, kanbanSettings } from "./kanbanFields";
+import { afterLast, groupableFields, groupCards, kanbanColumns, kanbanSettings } from "./kanbanFields";
 
 /** Move `id` next to `target` in an ordered list. */
 function moveBeside(list: string[], id: string, target: string, after: boolean): string[] {
@@ -38,17 +39,24 @@ export function stepColumn(columns: string[], col: string, dir: -1 | 1): string[
   return moveBeside(columns, col, columns[j], dir > 0);
 }
 
-/** `search`: the search text that `rows` already match. The columns stay during a search (they are the values a card can
- *  move to, not the board's groups); only a search without a match shows a note in their place. */
+/** `search`: the search text that `rows` already match. The columns stay during a search (they are where a card can
+ *  move to, also when they are the board's groups); only a search without a match shows a note in their place.
+ *  With the board's groups as columns (`byGroups`), a drag moves the card to the end of the other group, a column's
+ *  New item goes into its group, and a filter on the group leaves only its groups' columns. */
 export function KanbanView({ board, rows, config, setConfig, search }: { board: Board; rows: Row[]; config: ViewConfig; setConfig: (c: ViewConfig) => void; search?: string }) {
   const ctx = useBoardCtx();
   const update = useUpdateRow();
   // A column's New item starts with that column's value, filled in first and created on confirm.
   const [creating, setCreating] = useState<string | null>(null);
-  const { k, field, options, columns, cardFields, showLabels } = useMemo(() => kanbanSettings(board, config), [board, config]);
+  const { k, field, byGroups, options, columns, cardFields, showLabels } = useMemo(() => kanbanSettings(board, config), [board, config]);
+  // The columns on screen: a filter on the group leaves out the other groups' columns, as it does their sections in a table.
+  const shown = useMemo(() => {
+    const visible = byGroups ? visibleGroups(board, config.filters) : null;
+    return visible ? columns.filter((c) => visible.includes(c)) : columns;
+  }, [board, config.filters, byGroups, columns]);
   const [dragId, setDragId] = useState<string | null>(null);
   const [overCol, setOverCol] = useState<string | null>(null);
-  // Column reordering only changes this view's layout (kanban.columns), never item data.
+  // Column reordering only changes this view's layout (kanban.columns), never item data or the order of the board's groups.
   const [colDrag, setColDrag] = useState<string | null>(null);
   const [colOver, setColOver] = useState<{ col: string; after: boolean } | null>(null);
   const endColDrag = () => { setColDrag(null); setColOver(null); };
@@ -62,18 +70,23 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
   /** The column menu's Move left and Move right: the keyboard's way to do what the drag of a column head does. */
   const columnMenu = (col: string): MenuEntry[] => {
     const to = (dir: -1 | 1) => {
-      const next = stepColumn(columns, col, dir);
-      if (next) setConfig({ ...config, kanban: { ...k, columns: next } });
+      // Past its neighbor on screen: a column that a filter leaves out is not a step.
+      if (stepColumn(shown, col, dir)) setConfig({ ...config, kanban: { ...k, columns: moveBeside(columns, col, shown[shown.indexOf(col) + dir], dir > 0) } });
     };
-    const i = columns.indexOf(col);
+    const i = shown.indexOf(col);
     return [
       { label: "Move left", icon: <ArrowLeftIcon />, disabled: i <= 0, onSelect: () => to(-1) },
-      { label: "Move right", icon: <ArrowRightIcon />, disabled: i < 0 || i >= columns.length - 1, onSelect: () => to(1) },
+      { label: "Move right", icon: <ArrowRightIcon />, disabled: i < 0 || i >= shown.length - 1, onSelect: () => to(1) },
     ];
   };
 
   const buckets = useMemo(() => {
     const m = new Map<string, Row[]>(columns.map((c) => [c, []]));
+    if (byGroups) {
+      for (const r of rows) if (r.group_id) m.get(r.group_id)?.push(r);
+      for (const [c, list] of m) m.set(c, groupCards(list, !!config.sort?.length));
+      return m;
+    }
     if (!field) return m;
     const ids = new Set(options.map((o) => o.id));
     for (const r of rows) {
@@ -82,16 +95,16 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
       m.get(key)?.push(r);
     }
     return m;
-  }, [rows, field, options, columns]);
+  }, [rows, field, byGroups, options, columns, config.sort]);
   const startCardDrag = useStableFn((id: string) => setDragId(id));
   const endCardDrag = useStableFn(() => { setDragId(null); setOverCol(null); });
   const openCard = useStableFn((id: string) => ctx.openRow(id));
 
-  if (!field) {
+  if (!field && !options.length) {
     return (
       <div className="empty" style={{ margin: 24 }}>
-        Kanban groups items by a single-select column (like Status).{" "}
-        {ctx.canEdit ? "Add one to this board, then pick it under Customize." : "This board doesn't have one yet."}
+        Kanban groups items by a single-select column (like Status) or by the board's groups.{" "}
+        {ctx.canEdit ? "Add such a column to this board, then pick it under Customize." : "This board doesn't have either yet."}
       </div>
     );
   }
@@ -104,8 +117,14 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
     setOverCol(null);
     if (!id) return;
     const row = rows.find((r) => r.id === id);
+    if (!row) return;
+    if (!field) {
+      // Last in the other group, as an item that a table's Move to group sends there.
+      if (row.group_id !== col) update.mutate({ rowId: id, group_id: col, position: afterLast(buckets.get(col) ?? []) });
+      return;
+    }
     const value = col === NONE_COLUMN ? null : col;
-    if (!row || (row.values[field.id] ?? null) === value) return;
+    if ((row.values[field.id] ?? null) === value) return;
     update.mutate({ rowId: id, values: { [field.id]: value } });
   };
 
@@ -117,7 +136,7 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
 
   return (
     <CellEditProvider><div className="kanban" style={{ "--kanban-label-w": `${labelWidth}px` } as React.CSSProperties}>
-      {columns.map((col) => {
+      {shown.map((col) => {
         const opt = options.find((o) => o.id === col);
         const list = buckets.get(col) ?? [];
         return (
@@ -161,8 +180,8 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
       })}
     </div>
     {creating !== null && (
-      <NewItemDialog ctx={ctx} groupId={board.groups[0]?.id ?? null} onClose={() => setCreating(null)}
-        initial={creating === NONE_COLUMN ? {} : { [field.id]: { raw: creating, shown: creating } }}
+      <NewItemDialog ctx={ctx} groupId={field ? board.groups[0]?.id ?? null : creating} onClose={() => setCreating(null)}
+        initial={!field || creating === NONE_COLUMN ? {} : { [field.id]: { raw: creating, shown: creating } }}
         first={kanbanColumns(board, config)} />
     )}
     </CellEditProvider>
@@ -291,15 +310,17 @@ export function CardField({ field, row, showLabel }: { field: Field; row: Row; s
 
 /** Toolbar control: group-by column, which columns show, and which fields appear on cards. */
 export function KanbanCustomize({ board, config, setConfig }: { board: Board; config: ViewConfig; setConfig: (c: ViewConfig) => void }) {
-  const { k, field, options, allColumns, columns, cardable, cardFields, showLabels } = kanbanSettings(board, config);
+  const { k, field, byGroups, options, allColumns, columns, cardable, cardFields, showLabels } = kanbanSettings(board, config);
   const set = (patch: Partial<KanbanConfig>) => setConfig({ ...config, kanban: { ...k, ...patch } });
   const toggle = (list: string[], id: string, on: boolean, order: string[]) =>
     order.filter((x) => (x === id ? on : list.includes(x)));
   /** Show or hide a column, keeping the dragged order: a re-shown column returns beside its natural neighbor. */
-  const toggleColumn = (id: string, on: boolean) => {
-    if (!on) return columns.filter((c) => c !== id);
+  const toggleColumn = (id: string, on: boolean): Partial<KanbanConfig> => {
+    // Groups show unless hidden (kanbanSettings), so their hidden ones are kept too.
+    const hidden = byGroups ? { hidden_columns: [...(k.hidden_columns ?? []).filter((c) => c !== id && allColumns.includes(c)), ...(on ? [] : [id])] } : {};
+    if (!on) return { columns: columns.filter((c) => c !== id), ...hidden };
     const next = allColumns.slice(allColumns.indexOf(id) + 1).find((c) => columns.includes(c));
-    return next ? moveBeside([...columns, id], id, next, false) : [...columns, id];
+    return { columns: next ? moveBeside([...columns, id], id, next, false) : [...columns, id], ...hidden };
   };
   const groupable = groupableFields(board);
   return (
@@ -312,12 +333,11 @@ export function KanbanCustomize({ board, config, setConfig }: { board: Board; co
           <div className="stack" style={{ gap: 12 }}>
             <div>
               <div className="tag" style={{ marginBottom: 6 }}>Group by</div>
-              {groupable.length ? (
-                <Select value={field?.id} onChange={(id) => set({ field_id: id, columns: undefined })}
-                  options={groupable.map((f) => ({ value: f.id, label: f.name }))} style={{ width: "100%" }} />
-              ) : <p className="hint">Add a single-select column (like Status) to group by.</p>}
+              <Select value={byGroups ? GROUPS_COLUMN : field?.id} onChange={(id) => set({ field_id: id, columns: undefined, hidden_columns: undefined })}
+                options={[...groupable.map((f) => ({ value: f.id, label: f.name })), { value: GROUPS_COLUMN, label: "Board groups" }]} style={{ width: "100%" }} />
+              {!groupable.length && <p className="hint">Add a single-select column (like Status) to group by it instead.</p>}
             </div>
-            {field && (
+            {(field || byGroups) && (
               <div>
                 <div className="tag" style={{ marginBottom: 6 }}>Columns</div>
                 <HoverScroll className="option-list" style={{ marginTop: 0 }}>
@@ -325,7 +345,7 @@ export function KanbanCustomize({ board, config, setConfig }: { board: Board; co
                     const opt = options.find((o) => o.id === c);
                     return (
                       <label key={c} className="option-btn" style={{ cursor: "pointer" }}>
-                        <Checkbox checked={columns.includes(c)} onChange={(on) => set({ columns: toggleColumn(c, on) })} />
+                        <Checkbox checked={columns.includes(c)} onChange={(on) => set(toggleColumn(c, on))} />
                         <span className="kanban-col-dot" style={colorStyle(opt?.color ?? "slate")} /> {opt?.label ?? "No value"}
                       </label>
                     );

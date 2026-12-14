@@ -68,8 +68,11 @@ export interface ViewConfig {
 export interface TableConfig { group_by?: string; flat?: boolean; fill?: boolean; striped?: boolean }
 /** NONE_COLUMN is the column for items with no value. Unset lists mean "all". */
 /** `show_labels` (default true) shows each card field's name beside its value. */
-export interface KanbanConfig { field_id?: string; columns?: string[]; card_fields?: string[]; show_labels?: boolean }
+/** `field_id` GROUPS_COLUMN: the columns are the board's groups instead of a column's options. A group then shows unless
+ *  `hidden_columns` names it (so a new group shows), and `columns` holds only the order. */
+export interface KanbanConfig { field_id?: string; columns?: string[]; hidden_columns?: string[]; card_fields?: string[]; show_labels?: boolean }
 export const NONE_COLUMN = "__none";
+export const GROUPS_COLUMN = "$groups";
 /** A calendar view: `fields` are the date columns it shows items on (unset: the board's first), `period` how much at once. */
 /** `subitem_fields`: date columns of the subitems board that show the items' subitems too (unset: no subitems). Details shown
  *  after an entry's name: `details` the item's columns on items, `subitem_details` the subitem's on subitems, and
