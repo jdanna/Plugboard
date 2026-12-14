@@ -41,7 +41,8 @@ function Waiting({ label }: { label: string | null }) {
   usePoll(poll, 3000);
   return (
     <Screen title={label ? "Plugboard is back in a moment" : "Plugboard is being restored"}>
-      <p className="muted">{label || "A superadmin is restoring this server from a backup."} This page reloads when it's done.</p>
+      {/* A text that says the page reloads (the move between servers) stands alone. */}
+      <p className="muted">{label || "A superadmin is restoring this server from a backup."}{label && /reload/i.test(label) ? "" : " This page reloads when it's done."}</p>
       <Spinner />
     </Screen>
   );
