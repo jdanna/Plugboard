@@ -103,7 +103,7 @@ describe("chartData", () => {
     const projects = { ...board("projects", [owed, states]), linked_boards: [jobs] } as unknown as Board;
     const rows = [row("1", { owed: [500, 0], states: ["Open", "Paid", "Open"] }), row("2", { owed: [120], states: ["Open"] }), row("3", {})];
     const data = chartData([{ source: { board_id: "projects", x: GROUP, y: "owed", agg: "sum", by: "states" }, board: projects, rows }], []);
-    expect(data.series.map((s) => [s.label, s.color, s.values])).toEqual([["Open", "blue", [620]], ["Paid", "green", [500]], ["No value", null, [0]]]);
+    expect(data.series.map((s) => [s.label, s.color, s.values])).toEqual([["Open", "blue", [620]], ["Paid", "green", [500]], ["No value", "slate", [0]]]);
     expect(data.totals).toEqual([620]);
     const max = chartData([{ source: { board_id: "projects", x: "states", y: "owed", agg: "max" }, board: projects, rows }], []);
     expect(max.categories.map((c) => c.label)).toEqual(["Open", "Paid", "No value"]);

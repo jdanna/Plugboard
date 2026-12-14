@@ -13,7 +13,8 @@ export type Bucket = "day" | "week" | "month" | "quarter" | "year";
  *  a crowded axis (periods without "Week of" and the year). */
 export interface Category { key: string; label: string; short?: string; color?: string | null; sort: number | string; none?: boolean }
 
-export const NO_VALUE: Category = { key: "none", label: "No value", sort: Infinity, none: true };
+/** Neutral gray in a chart, so that rows without a value never look like one of the options. */
+export const NO_VALUE: Category = { key: "none", label: "No value", color: "slate", sort: Infinity, none: true };
 
 /** Columns a chart can take categories from. */
 export const isCategoryColumn = (f: Field) => hasValue(f.type) && !["long_text", "file", "button"].includes(f.type);
