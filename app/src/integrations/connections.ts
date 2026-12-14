@@ -558,7 +558,7 @@ async function claimInstallation(ctx: Ctx, conn: IntegrationConnection, provider
 /** The texts of the error codes that the server's callback of an app installation sends back (`appTokens`). */
 const INSTALL_ERRORS: Record<string, (label: string) => string> = {
   // After the approval, the member still cannot connect: the callback accepts only an admin of the organization.
-  installation_requested: (l) => `${l} sent your request to an owner of the organization. After they approve it, an owner of the organization must connect it here`,
+  installation_requested: (l) => `${l} sent your request to an owner of the ${l} organization. After they approve it, an owner of the ${l} organization must connect it here`,
   access_denied: (l) => `The ${l} sign-in was canceled`,
   invalid_request: (l) => `The ${l} connect link was not complete: connect again`,
   app_unavailable: (l) => `Plugboard's ${l} app is not available for this workspace now`,
