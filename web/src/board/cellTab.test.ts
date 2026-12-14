@@ -87,6 +87,104 @@ describe("Tab between fields", () => {
   });
 });
 
+describe("Tab out of a single select's list", () => {
+  /** The status list, open, with "Doing" chosen and highlighted. */
+  async function openStatus(onStatus: (v: unknown) => void) {
+    const list = mountList(onStatus);
+    act(() => { activateFirst(listCells(list).slice(1)); });
+    await settle();
+    return { list, search: document.querySelector<HTMLInputElement>(".pop-frame input")! };
+  }
+  const type = (input: HTMLInputElement, text: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+
+  it("picks the choice that the arrow keys went to, and closes the list", async () => {
+    const onStatus = vi.fn();
+    const { search } = await openStatus(onStatus);
+    key(search, "ArrowDown");
+    expect(highlighted()).toBe("Done");
+    key(search, "Tab");
+    await settle();
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenCalledWith("c");
+    expect(document.querySelector(".pop-frame")).toBeNull();
+  });
+
+  it("picks it on Shift+Tab too, and goes to the field before", async () => {
+    const onStatus = vi.fn();
+    const { list, search } = await openStatus(onStatus);
+    key(search, "ArrowUp");
+    expect(highlighted()).toBe("Todo");
+    key(search, "Tab", true);
+    await settle();
+    expect(onStatus).toHaveBeenCalledWith("a");
+    expect(document.activeElement).toBe(list.querySelector("input.cell-input"));
+  });
+
+  it("changes nothing when no key chose a choice", async () => {
+    const onStatus = vi.fn();
+    const { search } = await openStatus(onStatus);
+    key(search, "Tab");
+    await settle();
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+
+  it("keeps the value when the arrow keys came back to the current choice", async () => {
+    const onStatus = vi.fn();
+    const { search } = await openStatus(onStatus);
+    key(search, "ArrowDown");
+    key(search, "ArrowUp");
+    expect(highlighted()).toBe("Doing");
+    key(search, "Tab");
+    await settle();
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+
+  it("picks the one option that the typed text leaves", async () => {
+    const onStatus = vi.fn();
+    const { search } = await openStatus(onStatus);
+    type(search, "tod");
+    key(search, "Tab");
+    await settle();
+    expect(onStatus).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenCalledWith("a");
+  });
+
+  it("picks nothing when the typed text leaves several options", async () => {
+    const onStatus = vi.fn();
+    const { search } = await openStatus(onStatus);
+    type(search, "do");
+    expect(document.querySelectorAll(".pop-frame .option-main").length).toBe(3);
+    key(search, "Tab");
+    await settle();
+    expect(onStatus).not.toHaveBeenCalled();
+
+  });
+
+  it("creates no option from typed text that names none", async () => {
+    const onStatus = vi.fn();
+    const { search } = await openStatus(onStatus);
+    type(search, "Blocked");
+    expect(document.querySelector(".pop-frame")!.textContent).toContain("Create");
+    key(search, "Tab");
+    await settle();
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+
+  it("does not pick a choice that the arrow keys went to before the text changed", async () => {
+    const onStatus = vi.fn();
+    const { search } = await openStatus(onStatus);
+    key(search, "ArrowDown");
+    type(search, "o");
+    key(search, "Tab");
+    await settle();
+    expect(onStatus).not.toHaveBeenCalled();
+  });
+
+});
+
 /** Two groups of a top-level table, the second with a subitem table under its row, and an add row under each group. */
 function gridDom() {
   host = document.createElement("div");

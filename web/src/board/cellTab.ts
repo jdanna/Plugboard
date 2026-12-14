@@ -8,6 +8,10 @@
  *  A cell without the mark (read-only, computed) is skipped. */
 
 const EDIT = "[data-cell-edit]";
+/** The event that Tab sends into a cell's open popover before the focus leaves it. A picker's list hears it and
+ *  commits what the keys chose in it (fields/editors.tsx `SearchList`), as a text box commits on blur. The table's
+ *  and the list's Tab handlers run in the capture phase and stop the key, so the popover never sees the keydown. */
+export const TAB_COMMIT = "cell-tab-commit";
 const FOCUSABLE_IN = 'input:not([type="hidden"]), textarea, button, [tabindex="0"], [role="checkbox"]';
 
 /** The cell (`.cell`) of an event's target. A cell's popover is in a portal: its trigger names it (`aria-controls`). */
@@ -71,12 +75,17 @@ function tabFrom(e: React.KeyboardEvent, scopeOf: (cell: HTMLElement) => Element
   const scope = cell && scopeOf(cell);
   if (!cell || !scope) return false;
   const step = e.shiftKey ? -1 : 1;
+  // The commit comes after the focus moved on. The popover is still in the page then, and it closes as it does on
+  // any Tab: because the focus left it. A commit first closed it another way, and in Safari the next cell's popover
+  // then opened without the focus.
+  const commit = () => { if (!cell.contains(target)) target.dispatchEvent(new CustomEvent(TAB_COMMIT, { bubbles: true })); };
   for (const to of next(cell, scope, step)) {
     if (!to) continue;
     const done = to.classList.contains("cell") ? activateCell(to) : (to.focus(), document.activeElement === to);
     if (done) {
       e.preventDefault();
       e.stopPropagation();
+      commit();
       return true;
     }
   }
@@ -85,6 +94,7 @@ function tabFrom(e: React.KeyboardEvent, scopeOf: (cell: HTMLElement) => Element
     const trigger = cell.querySelector<HTMLElement>(EDIT);
     trigger?.focus();
     e.stopPropagation();
+    commit();
   }
   return false;
 }

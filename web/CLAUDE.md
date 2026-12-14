@@ -206,6 +206,11 @@ logic that has to agree with the backend or that a screenshot can't show.
   `button.option-main`) and Enter picks it. They start from the current value: a single select's list opens with it
   highlighted (`showChosen`; Enter on it keeps it), other lists go to the first chosen choice on the first arrow key.
   A text field's edit commits on blur, never on Tab's keydown.
+  Tab and Shift+Tab out of a single select's list commit too (`SearchList` `onTab`): the choice that ↑ or ↓ went to
+  is picked, else the one option that the typed text leaves. Tab never creates an option, and it changes nothing when
+  no key chose a choice. `board/cellTab.ts` sends `TAB_COMMIT` into the popover after the focus moved on, because its
+  capture handler stops the keydown before the list sees it. Lists of several values (multi-select, people,
+  connections) do not commit on Tab: Enter toggles there.
 - Tab and Shift+Tab between cells (`board/cellTab.ts`): in a table row, the item panel, a subitem tree and the New item
   dialog, the cell that Tab reaches opens its editor at once (text selected, a picker's list, a date's popover, long
   text's quick editor), so typing and the arrow keys work without Enter. An editor marks its trigger `data-cell-edit`

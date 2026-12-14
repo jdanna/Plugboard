@@ -7,6 +7,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { DropdownMenu, Popover } from "radix-ui";
 import { cloneElement, Suspense, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { flushSync } from "react-dom";
+import { TAB_COMMIT } from "../board/cellTab";
 import { BoardContext, findField, useBoardCtx } from "../board/context";
 import { RefTextarea } from "../board/RefTextarea";
 import { FitItems } from "../components/ui/FitItems";
@@ -84,8 +85,12 @@ function onClearKey(e: KeyboardEvent, value: unknown, onChange: EditorProps["onC
 }
 
 /** A search box over a list of choices: the body of the option, people and connection pickers. */
-export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loading, stale = false, onClear, clearLabel = "Clear", showChosen = false, children }: {
+export function SearchList({ q, setQ, placeholder, onEnter, onTab, chosen, empty, loading, stale = false, onClear, clearLabel = "Clear", showChosen = false, children }: {
   q: string; setQ: (q: string) => void; placeholder: string; onEnter?: () => void;
+  /** Tab out of the list commits the edit, as a text box does on blur (a single select's list). The choice that ↑ or
+   *  ↓ went to is picked. Without one, `onTab` runs: it picks what the typed text names. Without `onTab`, Tab only
+   *  leaves the list. */
+  onTab?: () => void;
   /** The highlight starts on the chosen choice (a single select's). Without it, the first ↑ or ↓ goes to the first
    *  chosen choice. Either way the arrow keys start from the current value, not from the top of the list. */
   showChosen?: boolean;
@@ -108,6 +113,8 @@ export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loadi
   const byKey = useRef(false);
   // Where the first arrow key goes when nothing is highlighted: the chosen choice (-1: none).
   const start = useRef(-1);
+  // ↑ or ↓ changed the highlight since the list opened or the text changed: Tab then picks it.
+  const moved = useRef(false);
   const choices = () => [...(box.current?.querySelectorAll<HTMLElement>(".option-list button.option-main, .option-list button.option-btn") ?? [])];
   useLayoutEffect(() => {
     if (searchSeed) {
@@ -143,6 +150,7 @@ export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loadi
       byKey.current = true;
       const from = start.current;
       start.current = -1;
+      moved.current = true;
       setActive((a) => (a < 0 && from >= 0 && from < n ? from : e.key === "ArrowDown" ? Math.min(a + 1, n - 1) : a < 0 ? n - 1 : Math.max(a - 1, 0)));
     } else if (isEnter(e)) {
       const el = active >= 0 ? choices()[active] : undefined;
@@ -152,10 +160,24 @@ export function SearchList({ q, setQ, placeholder, onEnter, chosen, empty, loadi
       } else onEnter?.();
     }
   };
+  // Tab from the list (board/cellTab.ts sends TAB_COMMIT before the focus moves on).
+  const tabCommit = useRef(() => {});
+  tabCommit.current = () => {
+    if (!onTab || stale) return;
+    const el = moved.current && active >= 0 ? choices()[active] : undefined;
+    if (el) el.click();
+    else onTab();
+  };
+  useEffect(() => {
+    const el = box.current;
+    const heard = () => tabCommit.current();
+    el?.addEventListener(TAB_COMMIT, heard);
+    return () => el?.removeEventListener(TAB_COMMIT, heard);
+  }, []);
   return (
     <div ref={box}>
       {chosen}
-      <input className="input" placeholder={placeholder} autoFocus value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); start.current = -1; }} {...nativeContextMenu}
+      <input className="input" placeholder={placeholder} autoFocus value={q} onChange={(e) => { setQ(e.target.value); setActive(-1); start.current = -1; moved.current = false; }} {...nativeContextMenu}
         onKeyDown={keys} />
       <HoverScroll className="option-list">
         {loading && <div style={{ padding: 8 }}><Spinner /></div>}
@@ -723,6 +745,8 @@ function OptionPicker({
   const canCreate = !!q.trim() && !exact && field.config.auto_create !== false;
   return (
     <SearchList q={q} setQ={setQ} placeholder={field.config.auto_create === false ? "Search…" : "Search or create…"} showChosen={!multiple}
+      // Tab with typed text that leaves one option picks it. It never creates an option: only Enter and a click do.
+      onTab={multiple ? undefined : () => { if (q.trim() && shown.length === 1) onToggle(shown[0].id, true); }}
       onEnter={() => {
         if (shown.length === 1) onToggle(shown[0].id);
         else if (canCreate) onCreate(q.trim());
