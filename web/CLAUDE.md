@@ -35,10 +35,13 @@ src/board/             table view: Grid.tsx (BoardGrid, SubitemsSection) → Gro
                        items go, for Move and Import); MergeDialog (a board's ⋯ "Merge to board": copy its filtered items and
                        subitems into another board, the server's plan from `/boards/{id}/merge` `preview`, whose `choices` are all
                        "Map columns" offers; opened from any board
-                       menu through the light mergeRequest.ts store, mounted lazily by AppShell); ExcelDialog (a board's ⋯
-                       "Export Excel…": visible or all columns, visible or all items, an .xlsx from `/boards/{id}/export`;
-                       "visible" is the board page's open view with its unsaved config and search, else the default view;
-                       opened the same way through excelRequest.ts). Also RowPanel,
+                       menu through the light mergeRequest.ts store, mounted lazily by AppShell); ExportDialog (a board's ⋯
+                       "Export board" → CSV, Excel, PDF or HTML, each with the same two choices: visible or all columns,
+                       visible or all items; "visible" is the board page's open view with its unsaved config and search,
+                       else the default view; opened the same way through exportRequest.ts. CSV and .xlsx come from
+                       `/boards/{id}/export`; the PDF goes to pdf/request.ts; htmlExport.ts makes the HTML file from the
+                       route's `table` texts: boardHtml.ts, pure and tested, writes one file without a script, a picture
+                       or an outside address, in the reader's scheme, `theme/engine.ts` `currentVars`). Also RowPanel,
                        Toolbar (filters/sort), FieldDialog, summary row
 src/fields/            registry (FIELD_UI: editors, alignment, panel/card behavior), views (read-only renderers), measure (fit
                        width), icons, types (type facts from /meta: isMultiValued, hasValue, isClickable, filterInput,
@@ -129,13 +132,13 @@ src/settings/          one settings area under /settings/*: sections.tsx (regist
                        helpers in databaseSize.ts; its Trash card and the Trash dialog empty a workspace's trash through
                        layout/emptyTrash.ts; DeleteWorkspace.tsx: the workspace delete, after the typed name);
                        Members.tsx exports MemberRow (also used by Server → Workspaces)
-src/theme/             color.ts (hex/mix/contrast/OKLCH), schemes.ts (presets, Appearance types), engine.ts (schemeVars, applyAppearance)
+src/theme/             color.ts (hex/mix/contrast/OKLCH), schemes.ts (presets, Appearance types), engine.ts (schemeVars, applyAppearance, currentVars)
 src/pages/             route pages; PasswordReset (`/forgot-password`, `/reset-password#<token>`: the token is read from the
                        hash, taken out of the address bar and sent in bodies; signs in after); ImportPage (importMapping.ts: default column mapping; MondayImport.tsx: the monday.com tab;
                        IntegrationImport.tsx: a tab per usable connection whose provider has `imports`, `?from=integration:<id>`;
                        importRun.tsx: what the streamed imports share), ExportPage (exportOptions.ts: a board
                        export's selection; each page kind lists its formats in pageTypes `exports`)
-src/pdf/               PDF exports, made in the browser: request.ts (`exportPdf`, from the Export page and pages' ⋯ menus; the
+src/pdf/               PDF exports, made in the browser: request.ts (`exportPdf`, from the Export page, the board export dialog and pages' ⋯ menus; the
                        shell imports only this), PdfMaker (PdfHost, mounted by AppShell: draws the page off-screen in
                        PRINT_SCHEME, captures each page with html-to-image, downloads), paginate.ts, writer.ts (image-per-page PDF)
 src/automations/       AutomationsPanel (list, runs); AutomationEditor: the flow top to bottom on FlowCanvas (nodes, + on edges to

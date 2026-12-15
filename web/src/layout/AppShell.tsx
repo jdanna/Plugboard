@@ -34,7 +34,7 @@ import { PageGlyph, pageHref, pageListKeys, pageType, usePageMenu, usePages, use
 import { usePublicLinksRequest } from "./publicLinks";
 import { useRestoreRequest } from "../backups/restoreRequest";
 import { useMergeRequest } from "../board/mergeRequest";
-import { useExcelRequest } from "../board/excelRequest";
+import { useExportRequest } from "../board/exportRequest";
 import { usePdfQueue } from "../pdf/request";
 import { SearchPalette } from "./SearchPalette";
 import { isStartPage, startPageHref } from "./startPage";
@@ -44,7 +44,7 @@ import { clearUnsaved } from "../lib/notebookStash";
 const TrashDialog = lazyNamed(() => import("./TrashDialog"), "TrashDialog");
 const PublicLinksHost = lazyNamed(() => import("../components/PublicLinksDialog"), "PublicLinksHost");
 const MergeDialog = lazyNamed(() => import("../board/MergeDialog"), "MergeDialog");
-const ExcelDialog = lazyNamed(() => import("../board/ExcelDialog"), "ExcelDialog");
+const ExportDialog = lazyNamed(() => import("../board/ExportDialog"), "ExportDialog");
 const RestoreBoardDialog = lazyNamed(() => import("../backups/RestoreBoardDialog"), "RestoreBoardDialog");
 const FileViewerHost = lazyNamed(() => import("../components/FileViewer"), "FileViewerHost");
 const PdfHost = lazyNamed(() => import("../pdf/PdfMaker"), "PdfHost");
@@ -57,7 +57,7 @@ export function AppShell() {
   const meta = useMeta();
   const publicLinksUsed = useOpenedOnce(!!usePublicLinksRequest());
   const mergeUsed = useOpenedOnce(!!useMergeRequest());
-  const excelUsed = useOpenedOnce(!!useExcelRequest());
+  const exportUsed = useOpenedOnce(!!useExportRequest());
   const restoreUsed = useOpenedOnce(!!useRestoreRequest());
   const viewerUsed = useOpenedOnce(!!useFileViewing());
   const pdfUsed = useOpenedOnce(usePdfQueue().length > 0);
@@ -146,7 +146,7 @@ export function AppShell() {
       <SearchPalette open={searchOpen} onOpenChange={setSearchOpen} />
       {publicLinksUsed && <Suspense fallback={null}><PublicLinksHost /></Suspense>}
       {mergeUsed && <Suspense fallback={null}><MergeDialog /></Suspense>}
-      {excelUsed && <Suspense fallback={null}><ExcelDialog /></Suspense>}
+      {exportUsed && <Suspense fallback={null}><ExportDialog /></Suspense>}
       {restoreUsed && <Suspense fallback={null}><RestoreBoardDialog /></Suspense>}
       {viewerUsed && <Suspense fallback={null}><FileViewerHost /></Suspense>}
       {pdfUsed && <Suspense fallback={null}><PdfHost /></Suspense>}

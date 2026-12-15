@@ -4,7 +4,7 @@
 import { COLORS } from "../lib/util";
 import { readLocal, writeLocalJSON } from "../lib/storage";
 import { bestInk, mix, readable, rgba, triplet } from "./color";
-import { schemeFor, type Appearance, type Mode, type Scheme, type Token } from "./schemes";
+import { DEFAULT_SCHEME, schemeFor, type Appearance, type Mode, type Scheme, type Token } from "./schemes";
 
 export type Vars = Record<Token, string>;
 
@@ -63,6 +63,14 @@ function paint(s: Scheme) {
   applied = Object.keys(vars);
   root.dataset.theme = s.mode;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", s.colors.bg);
+}
+
+/** The tokens on the page now (the saved scheme, or one that the scheme editor shows), for a file that keeps the
+ *  reader's colors (board/htmlExport.ts). Before the first paint: Plugboard's own scheme of the page's mode. */
+export function currentVars(): Vars {
+  const style = document.documentElement.style;
+  if (applied.length) return Object.fromEntries(applied.map((k) => [k, style.getPropertyValue(k)])) as Vars;
+  return schemeVars(schemeFor({ mode: "system", light: DEFAULT_SCHEME.light, dark: DEFAULT_SCHEME.dark, custom: [], snap: false }, currentMode()));
 }
 
 let current: Appearance | null = null;

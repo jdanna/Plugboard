@@ -34,18 +34,19 @@ export interface PageTypeDef<K extends PageKind = PageKind> {
   /** The page's menu (sidebar, tiles), as a hook so it can use the kind's own actions. */
   useMenu: (workspaceId: string | undefined) => (item: ItemOf<K>, canEdit: boolean) => MenuEntry[];
   Create: ComponentType<NewPageProps>;
-  /** What the Export page offers for it (pages/ExportPage.tsx); PDFs are made by pdf/PdfMaker.tsx. */
+  /** What the Export page offers for it (pages/ExportPage.tsx); PDFs are made by pdf/PdfMaker.tsx, HTML files by
+   *  board/htmlExport.ts. */
   exports: ExportFormat[];
 }
 
-export type ExportFormat = "csv" | "xlsx" | "pdf";
+export type ExportFormat = "csv" | "xlsx" | "pdf" | "html";
 
 const def = <K extends PageKind>(d: PageTypeDef<K>) => d as unknown as PageTypeDef;
 
 export const PAGE_TYPES: PageTypeDef[] = [
   def({
     kind: "board", label: "Board", description: "Items in typed columns, shown as a table, Kanban, calendar or Gantt chart.", glyph: "table", path: "boards",
-    useList: useBoards, useMenu: (ws) => useBoardActions(ws).menu, Create: NewBoardDialog, exports: ["csv", "xlsx", "pdf"],
+    useList: useBoards, useMenu: (ws) => useBoardActions(ws).menu, Create: NewBoardDialog, exports: ["csv", "xlsx", "pdf", "html"],
   }),
   def({
     kind: "notebook", label: "Notebook", description: "A shared document that can mention items and boards.", glyph: "notebook-outline", path: "notebooks",

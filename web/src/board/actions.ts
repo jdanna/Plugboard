@@ -14,11 +14,10 @@ import { foldersQuery, insertRow, refetchOrderedLists, refreshRow, removeRow, su
 import type { Board, BoardSummary, Folder, Preset, Row, ViewConfig } from "../lib/types";
 import { copy } from "../lib/util";
 import { openPublicLinks } from "../layout/publicLinks";
-import { exportPdf } from "../pdf/request";
 import { BOARD_FULL_HINT } from "./context";
 import { openRestoreBoard } from "../backups/restoreRequest";
 import { openMergeToBoard } from "./mergeRequest";
-import { openExcelExport } from "./excelRequest";
+import { openBoardExport, type DialogFormat } from "./exportRequest";
 
 const icon = (I: React.ComponentType) => createElement(I);
 
@@ -146,17 +145,23 @@ export function useBoardActions(workspaceId: string | undefined) {
       }, { failed: "Couldn't delete board", invalidate: [["boards", workspaceId]] });
     },
   };
-  /** `open`: the board page's open view, which "Export PDF" exports (else the board's default view), with its config and
-   *  search text, which are what "Export Excel…" calls visible; `extra`: that page's own entries for the open view, after
-   *  the exports. */
-  const menu = (b: BoardSummary, canEdit: boolean, open?: { viewId?: string; config?: ViewConfig; search?: string }, extra: MenuEntry[] = []): MenuEntry[] => [
+  /** `open`: the board page's open view (else the board's default view) with its config and search text, which are
+   *  what the exports call visible; `extra`: that page's own entries for the open view, after the exports. */
+  const menu = (b: BoardSummary, canEdit: boolean, open?: { viewId?: string; config?: ViewConfig; search?: string }, extra: MenuEntry[] = []): MenuEntry[] => {
+    const view = open?.viewId ?? b.default_view_id ?? undefined;
+    const ask = (format: DialogFormat) => openBoardExport({ format, boardId: b.id, name: b.name, viewId: view, config: open?.config, search: open?.search });
+    return [
     { label: "Open", icon: icon(EnterFullScreenIcon), onSelect: () => navigate(`/boards/${b.id}`) },
     { label: "Copy link", icon: icon(Link2Icon), onSelect: () => copy(`${location.origin}/boards/${b.id}`).then(() => toast.info("Link copied"), (e) => toast.error("Couldn't copy", e)) },
-    { label: "Export PDF", icon: icon(DownloadIcon), onSelect: () => {
-      const view = open?.viewId ?? b.default_view_id;
-      exportPdf({ kind: "board", id: b.id, name: b.name, selection: view ? { view_id: view } : {} });
-    } },
-    { label: "Export Excel…", icon: icon(DownloadIcon), onSelect: () => openExcelExport({ boardId: b.id, name: b.name, viewId: open?.viewId ?? b.default_view_id ?? undefined, config: open?.config, search: open?.search }) },
+    {
+      kind: "sub", label: "Export board", icon: icon(DownloadIcon),
+      items: [
+        { label: "CSV…", onSelect: () => ask("csv") },
+        { label: "Excel (XLSX)…", onSelect: () => ask("xlsx") },
+        { label: "PDF…", onSelect: () => ask("pdf") },
+        { label: "HTML…", onSelect: () => ask("html") },
+      ],
+    },
     ...extra,
     canEdit && { kind: "separator" },
     canEdit && { label: "Rename", icon: icon(Pencil1Icon), onSelect: () => actions.rename(b) },
@@ -177,7 +182,8 @@ export function useBoardActions(workspaceId: string | undefined) {
     canEdit && (!b.created_by || b.created_by === me.data?.user.id) && visibilityEntry(b, folders.data, (v) => actions.setVisibility(b, v)),
     canEdit && { kind: "separator" },
     canEdit && { label: "Delete board", icon: icon(TrashIcon), danger: true, onSelect: () => actions.remove(b) },
-  ];
+    ];
+  };
   return { ...actions, menu };
 }
 

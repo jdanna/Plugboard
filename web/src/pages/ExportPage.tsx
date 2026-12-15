@@ -1,6 +1,6 @@
-/** Export (from the user menu): a board as CSV, Excel or PDF, or a notebook as PDF, each downloaded as a file.
+/** Export (from the user menu): a board as CSV, Excel, PDF or HTML, or a notebook as PDF, each downloaded as a file.
  *  CSV and Excel come from the server (`POST /boards/{id}/export`); PDFs are made in the browser (pdf/request.ts, as from
- *  the pages' ⋯ menus). What each kind offers is its `exports` in layout/pageTypes.tsx; kinds offering none aren't listed. */
+ *  the pages' ⋯ menus), and so are HTML files (board/htmlExport.ts). What each kind offers is its `exports` in layout/pageTypes.tsx; kinds offering none aren't listed. */
 import { DownloadIcon } from "@radix-ui/react-icons";
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
@@ -13,6 +13,7 @@ import { useWorkspace } from "../layout/workspace";
 import { download } from "../lib/api";
 import { useApiAction, useBoard, useRows } from "../lib/hooks";
 import { exportPdf, usePdfQueue } from "../pdf/request";
+import { downloadBoardHtml } from "../board/htmlExport";
 import type { Board } from "../lib/types";
 import { SettingsCard } from "../settings/Section";
 import { GROUP_COLUMN, selectionBody, type BoardSelection } from "./exportOptions";
@@ -21,6 +22,7 @@ const FORMATS: Record<ExportFormat, { label: string; hint: string }> = {
   csv: { label: "CSV", hint: "Plain text, as each column shows it. Opens in any spreadsheet app." },
   xlsx: { label: "Excel", hint: "An .xlsx workbook: numbers, dates and checkboxes stay numbers, dates and true/false." },
   pdf: { label: "PDF", hint: "Laid out on pages in plain black on white, whatever your color scheme." },
+  html: { label: "HTML", hint: "One .html file that shows the board with its groups and labels in your color scheme. It opens in any browser, also offline." },
 };
 const MAIN = "__main";
 const CUSTOM = "__custom";
@@ -41,6 +43,8 @@ export function ExportPage() {
   const [busy, setBusy] = useState(false);
   const run = useApiAction();
   const making = usePdfQueue().length > 0;
+  // The HTML file takes its label colors from the board's columns.
+  const board = useBoard(page?.kind === "board" && fmt === "html" ? page.item.id : undefined);
 
   const go = async () => {
     if (!page || !fmt) return;
@@ -49,8 +53,10 @@ export function ExportPage() {
       return;
     }
     setBusy(true);
-    await run(() => download(`/boards/${page.item.id}/export`, { format: fmt, ...selectionBody(selection) }, `${page.item.name}.${fmt}`),
-      { failed: "Couldn't export" });
+    await run(() => (fmt === "html"
+      ? downloadBoardHtml(page.item.id, selectionBody(selection), board.data?.fields ?? [])
+      : download(`/boards/${page.item.id}/export`, { format: fmt, ...selectionBody(selection) }, `${page.item.name}.${fmt}`)),
+    { failed: "Couldn't export" });
     setBusy(false);
   };
   const noColumns = page?.kind === "board" && selection.columns?.length === 0;
@@ -59,7 +65,7 @@ export function ExportPage() {
     <div className="page">
       <div className="page-inner transfer-page">
         <div className="page-header"><h1>Export</h1></div>
-        <p className="muted transfer-lead">Download a board as a spreadsheet, or save a board or notebook as a PDF.</p>
+        <p className="muted transfer-lead">Download a board as a spreadsheet or as an HTML file, or save a board or notebook as a PDF.</p>
         <div className="stack" style={{ gap: 16 }}>
           <SettingsCard title="What to export">
             {!ready ? <Skeleton rows={1} /> : (
@@ -79,8 +85,8 @@ export function ExportPage() {
           {page?.kind === "board" && <BoardChoice boardId={page.item.id} selection={selection} onChange={setSelection} />}
           {page && (
             <div className="row transfer-actions">
-              <button className="btn primary" onClick={go} disabled={busy || (fmt === "pdf" && making) || noColumns}>
-                {busy || (fmt === "pdf" && making) ? <Spinner /> : <DownloadIcon />} Download {fmt === "xlsx" ? "Excel" : fmt === "pdf" ? "PDF" : "CSV"}
+              <button className="btn primary" onClick={go} disabled={busy || (fmt === "pdf" && making) || (fmt === "html" && !board.data) || noColumns}>
+                {busy || (fmt === "pdf" && making) ? <Spinner /> : <DownloadIcon />} Download {fmt ? FORMATS[fmt].label : ""}
               </button>
               {noColumns && <span className="hint">Choose at least one column.</span>}
             </div>
