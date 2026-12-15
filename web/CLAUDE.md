@@ -40,8 +40,11 @@ src/board/             table view: Grid.tsx (BoardGrid, SubitemsSection) → Gro
                        visible or all items; "visible" is the board page's open view with its unsaved config and search,
                        else the default view; opened the same way through exportRequest.ts. CSV and .xlsx come from
                        `/boards/{id}/export`; the PDF goes to pdf/request.ts; htmlExport.ts makes the HTML file from the
-                       route's `table` texts: boardHtml.ts, pure and tested, writes one file without a script, a picture
-                       or an outside address, in the reader's scheme, `theme/engine.ts` `currentVars`). Also RowPanel,
+                       route's `table` texts: boardHtml.ts, pure and tested, writes one file without a picture or an
+                       outside address, in the reader's scheme, `theme/engine.ts` `currentVars`; the file's one script
+                       gives it a search box, groups that close, sorting by a column's name and columns that resize, and
+                       reads only its own page. The summary row of each group comes from summaryData.ts, the pure
+                       calculations that summary.tsx draws on the board: change a calculation there only). Also RowPanel,
                        Toolbar (filters/sort), FieldDialog, summary row
 src/fields/            registry (FIELD_UI: editors, alignment, panel/card behavior), views (read-only renderers), measure (fit
                        width), icons, types (type facts from /meta: isMultiValued, hasValue, isClickable, filterInput,

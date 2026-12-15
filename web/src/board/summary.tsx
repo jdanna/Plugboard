@@ -2,39 +2,20 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef, type ReactNode } from "react";
 import { WithContextMenu, type MenuEntry } from "../components/ui/menu";
-import { splitRange } from "../fields/dates";
-import { isEmptyValue, numberFormatFor, referenceElement } from "../fields/types";
 import { api } from "../lib/api";
 import { useApiAction } from "../lib/hooks";
 import type { Board, BoardSummary, Field, Row } from "../lib/types";
-import { colorStyle, cx, formatDate, formatNumber } from "../lib/util";
+import { colorStyle, cx } from "../lib/util";
 import { findField, useBoardCtx, type BoardCtx } from "./context";
-import { holdsNumbers, numericSummary, type NumericOp } from "./summaryMath";
+import { opsFor, summaryData, type SummaryOp } from "./summaryData";
 
-export type SummaryOp =
-  | "none" | "sum" | "avg" | "median" | "min" | "max" | "count" | "empty" | "percent" | "unique"
-  | "distribution" | "checked" | "earliest" | "latest";
+export { opsFor, type SummaryOp };
 
 export const SUMMARY_LABELS: Record<SummaryOp, string> = {
   none: "None", sum: "Sum", avg: "Average", median: "Median", min: "Minimum", max: "Maximum", count: "Count filled",
   empty: "Count empty", percent: "% filled", unique: "Unique values", distribution: "Distribution bar", checked: "Checked count",
   earliest: "Earliest", latest: "Latest",
 };
-/** Short tag shown before the value so it's clear which calculation a cell shows. */
-const TAGS: Partial<Record<SummaryOp, string>> = {
-  sum: "Σ", avg: "avg", median: "med", min: "min", max: "max", count: "filled", empty: "empty", unique: "unique",
-  earliest: "from", latest: "to",
-};
-
-/** Formula errors count as empty. */
-const isBlank = (v: any) => isEmptyValue(v) || (typeof v === "object" && !Array.isArray(v) && "error" in v);
-
-/** Operations a column offers and the one it shows when nobody has picked (the server's `FieldType.summary()`). */
-export function opsFor(f: Field, rows: Row[]): { ops: SummaryOp[]; fallback: SummaryOp } {
-  const s = f.summary.numeric && holdsNumbers(rows.map((r) => r.values[f.id])) ? f.summary.numeric : f.summary;
-  return { ops: s.ops as SummaryOp[], fallback: s.default as SummaryOp };
-}
-
 /** The calculation chosen for a column if it offers it, else its default; never "none" (widgets always show something). */
 export function summaryOp(f: Field, rows: Row[], chosen: string | undefined): SummaryOp {
   const { ops, fallback } = opsFor(f, rows);
@@ -45,59 +26,17 @@ export function summaryOp(f: Field, rows: Row[], chosen: string | undefined): Su
 /** Every calculation a column offers (numeric ones too, for columns that may hold numbers). */
 export const allOps = (f: Field): SummaryOp[] => [...new Set([...(f.summary.numeric?.ops ?? []), ...f.summary.ops])].filter((o) => o !== "none") as SummaryOp[];
 
-const uniqueKey = (v: any) => (v && typeof v === "object" && "id" in v ? String(v.id) : JSON.stringify(v));
-
 /** One calculation over these rows, as the summary row shows it (tag and formatted value). */
 export function summaryValue(op: SummaryOp, f: Field, rows: Row[], ctx: BoardCtx): ReactNode {
-  const values = rows.map((r) => r.values[f.id]);
-  const filled = values.filter((v) => v !== false && !isBlank(v));
-  const tag = (t: ReactNode) => <><span className="sum-tag">{TAGS[op]}</span>{t}</>;
-  switch (op) {
-    case "none":
-      return null;
-    case "checked":
-      return <span className="num">{filled.length}/{rows.length}</span>;
-    case "count":
-    case "empty":
-      return tag(<span className="num">{op === "count" ? filled.length : rows.length - filled.length}</span>);
-    case "percent":
-      return rows.length ? <span className="num">{Math.round((filled.length / rows.length) * 100)}%</span> : null;
-    case "unique":
-      return tag(<span className="num">{new Set(filled.flat().map(uniqueKey)).size}</span>);
-    case "distribution": {
-      const opts: { id: string; color: string }[] = f.config.options ?? [];
-      const counts = new Map<unknown, number>();
-      for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
-      return (
-        <div className="dist-bar">
-          {opts.map((o) => {
-            const n = counts.get(o.id) ?? 0;
-            return n ? <span key={o.id} className="dist-seg" title={`${n}`} style={{ width: `${(n / rows.length) * 100}%`, ...colorStyle(o.color) }} /> : null;
-          })}
-        </div>
-      );
-    }
-    case "earliest":
-    case "latest": {
-      // A range's start counts towards the earliest, its end towards the latest.
-      // One pass: the first of the earliest, the last of the latest (what a stable sort put at either end).
-      let d: string | undefined, at = 0;
-      for (const v of filled) for (const s of (splitRange(v) ?? []).filter(Boolean) as string[]) {
-        const t = new Date(s).getTime();
-        if (isNaN(t)) continue;
-        if (d === undefined || (op === "earliest" ? t < at : t >= at)) { d = s; at = t; }
-      }
-      return d ? tag(<span className="num">{formatDate(d, d.length > 10)}</span>) : null;
-    }
-    default: {
-      const value = numericSummary(op as NumericOp, values);
-      if (value === null) return null;
-      const fmt = numberFormatFor(f, referenceElement(f, (id) => findField(ctx, id)));
-      // Averages and medians get at most two decimals unless the column sets its own.
-      const shown = fmt.decimals == null && (op === "avg" || op === "median") ? Math.round(value * 100) / 100 : value;
-      return tag(<span className="num">{formatNumber(shown, fmt)}</span>);
-    }
-  }
+  const d = summaryData(op, f, rows, (id) => findField(ctx, id));
+  if (!d) return null;
+  if (d.kind === "dist") return (
+    <div className="dist-bar">
+      {d.segments.map((s) => <span key={s.id} className="dist-seg" title={`${s.n}`} style={{ width: `${(s.n / d.total) * 100}%`, ...colorStyle(s.color) }} />)}
+    </div>
+  );
+  const value = <span className="num">{d.text}</span>;
+  return d.tag ? <><span className="sum-tag">{d.tag}</span>{value}</> : value;
 }
 
 /** Save summary settings on the board (shared by everyone, and by every subitem table of a board). */

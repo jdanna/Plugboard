@@ -53,8 +53,8 @@ export function ExportPage() {
       return;
     }
     setBusy(true);
-    await run(() => (fmt === "html"
-      ? downloadBoardHtml(page.item.id, selectionBody(selection), board.data?.fields ?? [])
+    await run(async () => (fmt === "html"
+      ? board.data && downloadBoardHtml(board.data, selectionBody(selection))
       : download(`/boards/${page.item.id}/export`, { format: fmt, ...selectionBody(selection) }, `${page.item.name}.${fmt}`)),
     { failed: "Couldn't export" });
     setBusy(false);

@@ -78,7 +78,7 @@ function ExportDialogInner({ request }: { request: ExportRequest }) {
       return;
     }
     const done = await run(async () => {
-      if (request.format === "html") await downloadBoardHtml(b.id, selection, b.fields);
+      if (request.format === "html") await downloadBoardHtml(b, selection);
       else await download(`/boards/${b.id}/export`, { format: request.format, ...selection }, `${b.name}.${request.format}`);
       return true;
     }, { failed: "Couldn't export" });
