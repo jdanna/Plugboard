@@ -1,7 +1,8 @@
 /** Read-only renderers for every column type. Used in cells, the row panel and Reference columns. */
 import { fileHref, openFile } from "../lib/files";
 import { ExternalLinkIcon } from "@radix-ui/react-icons";
-import { createContext, useContext, useMemo, type CSSProperties, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Avatar, Pill, Tip } from "../components/ui/primitives";
 import { BoardContext, findField, useBoardCtx } from "../board/context";
 import { useMeta } from "../lib/hooks";
@@ -18,16 +19,78 @@ import { markdownPreview, memberNames } from "./markdownText";
 /** `rowId`: the row holding the value, where the caller knows it (files open quicker with it, and on public links only so). */
 export interface ViewProps { field: Field; value: any; rowId?: string }
 
-export function TextView({ value }: ViewProps) {
-  return isEmpty(value) ? null : <>{String(value)}</>;
+/** The most characters and lines of a value that its tooltip shows. */
+const TIP_CHARS = 1000;
+const TIP_DELAY_MS = 350;
+/** The window's width (ui.css `.text-tip-pop`) and the room it needs under the text. */
+const TIP_WIDTH = 360;
+const TIP_ROOM = 200;
+export const TIP_LINES = 5;
+
+/** Whether the element, or a box near it that cuts text off, shows less than it holds. */
+function cutOff(el: HTMLElement): boolean {
+  for (let x: HTMLElement | null = el, n = 0; x && n < 3; x = x.parentElement, n++) {
+    if (x.scrollWidth > x.clientWidth + 1 || x.scrollHeight > x.clientHeight + 1) return true;
+  }
+  return false;
 }
 
-/** Long text (Markdown, or HTML when the column says so) as plain text on one line: the first, then " …" when there's more. */
+/** The first lines of a long text for its tooltip, and whether the tooltip says more than the one line of a cell. */
+export function tipLines(lines: string[]): { text: string; more: boolean } {
+  const shown = lines.slice(0, TIP_LINES).join("\n");
+  return { text: lines.length > TIP_LINES ? `${shown}\n…` : shown, more: lines.length > 1 };
+}
+
+/** Text with a tooltip that shows its content in a small window, when the place cuts the text off (`always`: also when
+ *  it does not, for a long text that has more lines). Hundreds of cells render at once, so each stays one plain element:
+ *  the check of the size runs on hover, and the window is a portal beside the element, not a Radix root around it (a
+ *  new parent would make the element again under the pointer, and WebKit then sends it no leave event). */
+export function TextTip({ text, always, className, children }: { text: string; always?: boolean; className?: string; children: ReactNode }) {
+  const [at, setAt] = useState<CSSProperties | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hide = () => { clearTimeout(timer.current); timer.current = undefined; setAt(null); };
+  useEffect(() => () => clearTimeout(timer.current), []);
+  // A scroll or a press anywhere closes it: the element can move away or leave the page without a leave event.
+  useEffect(() => {
+    if (!at) return;
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("pointerdown", hide, true);
+    return () => { window.removeEventListener("scroll", hide, true); window.removeEventListener("pointerdown", hide, true); };
+  }, [at]);
+  // A move starts the wait too: a cell that mounts its popover on the pointer's entry (LazyPopover) makes this element
+  // again, and the new one gets no entry event.
+  const wait = (e: React.PointerEvent<HTMLElement>) => {
+    const el = e.currentTarget;
+    if (at || timer.current !== undefined || e.pointerType === "touch" || e.buttons || !(always || cutOff(el))) return;
+    timer.current = setTimeout(() => {
+      if (!el.isConnected) return hide();
+      // Under the text, or above it near the window's bottom; kept inside the window.
+      const r = el.getBoundingClientRect();
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - TIP_WIDTH - 8));
+      setAt(window.innerHeight - r.bottom < TIP_ROOM ? { left, bottom: window.innerHeight - r.top + 6 } : { left, top: r.bottom + 6 });
+    }, TIP_DELAY_MS);
+  };
+  const body = text.length > TIP_CHARS ? `${text.slice(0, TIP_CHARS)}…` : text;
+  return (
+    <>
+      <span className={cx("text-tip", className)} onPointerLeave={hide} onPointerEnter={wait} onPointerMove={wait}>{children}</span>
+      {at && createPortal(<div className="tooltip text-tip-pop" role="tooltip" style={at}><span className="text-tip-body">{body}</span></div>, document.body)}
+    </>
+  );
+}
+
+export function TextView({ value }: ViewProps) {
+  return isEmpty(value) ? null : <TextTip text={String(value)}>{String(value)}</TextTip>;
+}
+
+/** Long text (Markdown, or HTML when the column says so) as plain text on one line: the first, then " …" when there's more.
+ *  Its tooltip shows the first lines. */
 export function LongTextView({ field, value }: ViewProps) {
   const names = memberNames(useContext(BoardContext)?.members);
   if (isEmpty(value)) return null;
   const lines = (isHtmlColumn(field) ? htmlPreview(String(value)) : markdownPreview(String(value), names)).split("\n");
-  return <>{lines[0] + (lines.length > 1 ? " …" : "")}</>;
+  const tip = tipLines(lines);
+  return <TextTip text={tip.text} always={tip.more}>{lines[0] + (lines.length > 1 ? " …" : "")}</TextTip>;
 }
 
 /** Schemes that run code or embed content; mirrors UNSAFE_SCHEMES in app/src/fields/basic.ts. */

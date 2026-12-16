@@ -389,6 +389,9 @@ logic that has to agree with the backend or that a screenshot can't show.
   press or touch that follows finds it), or when opened. Hundreds of cells render at once and a popover root each was
   most of a row's cost. A new popover-style editor should go through it; its trigger must be one element without a ref,
   `onPointerEnter` or `onFocus` of its own.
+- **Text and long text values show their content in a tooltip** (`fields/views.tsx` `TextTip`): a text only where its
+  place cuts it off, a long text its first 5 lines (`tipLines`). The window is a plain portal that opens after a wait on
+  hover, never a Radix root for each cell, and the size check runs on hover only.
 - **Boards and rows don't refetch on tab focus** (`boardQuery`, `rowsQuery`); everything else does (`main.tsx`'s
   defaults). Live updates keep them current, and `realtime.ts` refetches every active query when the WebSocket comes
   back after a drop. Don't rely on focus refetching to heal board data.

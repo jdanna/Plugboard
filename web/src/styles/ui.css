@@ -192,6 +192,10 @@ label.field > span:first-child, div.field > span:first-child { font-size: 13.5px
   background: var(--surface-3); color: var(--text); padding: 6px 10px; border-radius: 8px; font-size: 13px;
   box-shadow: var(--shadow-pop); z-index: 90; max-width: 320px; animation: fade-in 0.1s;
 }
+/* A text value with a tooltip of its content (fields/views.tsx TextTip). It can shrink in a cell, so the cell cuts it off. */
+.text-tip { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.text-tip-pop { position: fixed; max-width: 360px; pointer-events: none; }
+.text-tip-body { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 
 /* ─── Tabs ─────────────────────────────────────────────────────────── */
 /* The rule is an inset shadow, not a border, so the active underline covers it without overflowing (which scrolls the list). */

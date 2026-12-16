@@ -30,7 +30,7 @@ import { formatClock, formatDuration, parseDuration, timerOf, totalSeconds, useN
 import { isEmptyValue, isMultiValued, referenceElement, remoteFiles } from "./types";
 import { useRemoteUploadFields, useUpload } from "./upload";
 import { pickRecords, useFilePicker, usePickerFields } from "../integrations/GooglePicker";
-import { optionOf, viewFor } from "./views";
+import { optionOf, TextTip, tipLines, viewFor } from "./views";
 import { htmlPreview, isHtmlColumn } from "./htmlText";
 import { markdownPreview, memberNames } from "./markdownText";
 import { MdiIcon } from "./icons";
@@ -499,7 +499,7 @@ export function LongTextEditor({ field, value, row, onChange, mode }: EditorProp
           </button>
         }
         content={quickEditor}>
-        {text ? <span className="truncate">{lines[0] + (lines.length > 1 ? " …" : "")}</span> : <Placeholder>{""}</Placeholder>}
+        {text ? <TextTip className="truncate" text={tipLines(lines).text} always={lines.length > 1}>{lines[0] + (lines.length > 1 ? " …" : "")}</TextTip> : <Placeholder>{""}</Placeholder>}
       </PopoverCell>
       {dialog}
     </>
