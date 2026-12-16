@@ -12,7 +12,7 @@ import { NONE_COLUMN, type Board, type Field, type Row, type View, type ViewConf
 import { calendarFields } from "./calendarFields";
 import { filesColumns, initialFiles } from "./filesFields";
 import { GanttIcon, ganttViewColumns, guessGantt } from "./ganttFields";
-import { groupableFields, kanbanColumns, kanbanSettings } from "./kanbanFields";
+import { kanbanColumns, kanbanGroupFields, kanbanSettings } from "./kanbanFields";
 import { TableCustomize } from "./TableCustomize";
 
 const KanbanView = lazyNamed(() => import("./Kanban"), "KanbanView");
@@ -108,7 +108,7 @@ export const VIEW_TYPES: ViewType[] = [
       <Suspense fallback={<Skeleton rows={10} />}><KanbanView board={board} rows={rows} config={config} setConfig={setConfig} search={search} /></Suspense>
     ),
     toolbar: (p) => <Suspense fallback={null}><KanbanCustomize {...p} /></Suspense>,
-    initialConfig: (board) => ({ kanban: { field_id: groupableFields(board)[0]?.id } }),
+    initialConfig: (board) => ({ kanban: { field_id: kanbanGroupFields(board)[0]?.id } }),
     groupsHidden: (board, config) => {
       const { field } = kanbanSettings(board, config);
       return field ? `Cards are in columns by ${field.name}` : null;

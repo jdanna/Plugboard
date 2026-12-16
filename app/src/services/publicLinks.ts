@@ -218,7 +218,9 @@ function viewFields(fields: Field[], view: View): Set<string> {
     const k = cfg.kanban ?? {};
     const groupable = fields.filter((f) => (types.get(f.type)?.groupable ?? []).includes("kanban"));
     // "$groups": the columns are the board's groups, so no column is the grouping column (the web client's kanbanSettings).
-    const group = k.field_id === "$groups" ? undefined : groupable.find((f) => f.id === k.field_id) ?? groupable[0];
+    // An integration status field is the grouping column only when the view names it.
+    const named = [...groupable, ...fields.filter((f) => f.type === "record_field" && (f.config ?? {}).value_type === "status")];
+    const group = k.field_id === "$groups" ? undefined : named.find((f) => f.id === k.field_id) ?? groupable[0];
     const cardable = fields.filter((f) => f !== primary && f !== group);
     const cards = k.card_fields as string[] | null | undefined;
     if (group) out.add(group.id);

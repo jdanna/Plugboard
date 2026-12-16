@@ -19,7 +19,7 @@ import { useUpdateRow } from "../lib/hooks";
 import { GROUPS_COLUMN, NONE_COLUMN, type Board, type Field, type KanbanConfig, type Row, type ViewConfig } from "../lib/types";
 import { colorStyle, cx } from "../lib/util";
 import { NewItemDialog } from "../widgets/draft";
-import { afterLast, groupableFields, groupCards, kanbanColumns, kanbanSettings } from "./kanbanFields";
+import { afterLast, groupCards, kanbanColumns, kanbanGroupFields, kanbanSettings } from "./kanbanFields";
 
 /** Move `id` next to `target` in an ordered list. */
 function moveBeside(list: string[], id: string, target: string, after: boolean): string[] {
@@ -42,13 +42,15 @@ export function stepColumn(columns: string[], col: string, dir: -1 | 1): string[
 /** `search`: the search text that `rows` already match. The columns stay during a search (they are where a card can
  *  move to, also when they are the board's groups); only a search without a match shows a note in their place.
  *  With the board's groups as columns (`byGroups`), a drag moves the card to the end of the other group, a column's
- *  New item goes into its group, and a filter on the group leaves only its groups' columns. */
+ *  New item goes into its group, and a filter on the group leaves only its groups' columns.
+ *  With an integration status field as the column (`readOnly`), the service owns the value: no card moves between the
+ *  columns, and only "No value" has a New item (a new item has no linked record yet). */
 export function KanbanView({ board, rows, config, setConfig, search }: { board: Board; rows: Row[]; config: ViewConfig; setConfig: (c: ViewConfig) => void; search?: string }) {
   const ctx = useBoardCtx();
   const update = useUpdateRow();
   // A column's New item starts with that column's value, filled in first and created on confirm.
   const [creating, setCreating] = useState<string | null>(null);
-  const { k, field, byGroups, options, columns, cardFields, showLabels } = useMemo(() => kanbanSettings(board, config), [board, config]);
+  const { k, field, byGroups, readOnly, options, columns, cardFields, showLabels } = useMemo(() => kanbanSettings(board, config), [board, config]);
   // The columns on screen: a filter on the group leaves out the other groups' columns, as it does their sections in a table.
   const shown = useMemo(() => {
     const visible = byGroups ? visibleGroups(board, config.filters) : null;
@@ -90,6 +92,7 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
     if (!field) return m;
     const ids = new Set(options.map((o) => o.id));
     for (const r of rows) {
+      // A status the service's list does not hold goes to "No value", as an option that the column lost does.
       const v = r.values[field.id];
       const key = typeof v === "string" && ids.has(v) ? v : NONE_COLUMN;
       m.get(key)?.push(r);
@@ -117,7 +120,7 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
     setOverCol(null);
     if (!id) return;
     const row = rows.find((r) => r.id === id);
-    if (!row) return;
+    if (!row || readOnly) return;
     if (!field) {
       // Last in the other group, as an item that a table's Move to group sends there.
       if (row.group_id !== col) update.mutate({ rowId: id, group_id: col, position: afterLast(buckets.get(col) ?? []) });
@@ -130,7 +133,7 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
 
   // Cards are memoized: a drag over a column, a new search or a column's count changing re-renders only cards that changed.
   const renderCard = (r: Row) => (
-    <KanbanCard key={r.id} row={r} dragging={dragId === r.id} draggable={ctx.canEdit} hasSubitems={board.kind === "board"}
+    <KanbanCard key={r.id} row={r} dragging={dragId === r.id} draggable={ctx.canEdit && !readOnly} hasSubitems={board.kind === "board"}
       cardFields={cardFields} showLabels={showLabels} onDragStart={startCardDrag} onDragEnd={endCardDrag} onOpen={openCard} />
   );
 
@@ -171,7 +174,7 @@ export function KanbanView({ board, rows, config, setConfig, search }: { board: 
               </header>
             </WithContextMenu>
             <KanbanCards list={list} renderCard={renderCard} dragId={dragId} estimate={44 + cardFields.length * 30}>
-              {ctx.canEdit && (
+              {ctx.canEdit && (!readOnly || col === NONE_COLUMN) && (
                 <button className="btn ghost sm kanban-add" disabled={ctx.full} title={ctx.full ? BOARD_FULL_HINT : undefined} onClick={() => setCreating(col)}><PlusIcon /> New item</button>
               )}
             </KanbanCards>
@@ -310,7 +313,7 @@ export function CardField({ field, row, showLabel }: { field: Field; row: Row; s
 
 /** Toolbar control: group-by column, which columns show, and which fields appear on cards. */
 export function KanbanCustomize({ board, config, setConfig }: { board: Board; config: ViewConfig; setConfig: (c: ViewConfig) => void }) {
-  const { k, field, byGroups, options, allColumns, columns, cardable, cardFields, showLabels } = kanbanSettings(board, config);
+  const { k, field, byGroups, readOnly, options, allColumns, columns, cardable, cardFields, showLabels } = kanbanSettings(board, config);
   const set = (patch: Partial<KanbanConfig>) => setConfig({ ...config, kanban: { ...k, ...patch } });
   const toggle = (list: string[], id: string, on: boolean, order: string[]) =>
     order.filter((x) => (x === id ? on : list.includes(x)));
@@ -322,7 +325,7 @@ export function KanbanCustomize({ board, config, setConfig }: { board: Board; co
     const next = allColumns.slice(allColumns.indexOf(id) + 1).find((c) => columns.includes(c));
     return { columns: next ? moveBeside([...columns, id], id, next, false) : [...columns, id], ...hidden };
   };
-  const groupable = groupableFields(board);
+  const groupable = kanbanGroupFields(board);
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
@@ -336,6 +339,7 @@ export function KanbanCustomize({ board, config, setConfig }: { board: Board; co
               <Select value={byGroups ? GROUPS_COLUMN : field?.id} onChange={(id) => set({ field_id: id, columns: undefined, hidden_columns: undefined })}
                 options={[...groupable.map((f) => ({ value: f.id, label: f.name })), { value: GROUPS_COLUMN, label: "Board groups" }]} style={{ width: "100%" }} />
               {!groupable.length && <p className="hint">Add a single-select column (like Status) to group by it instead.</p>}
+              {readOnly && <p className="hint">The connected service sets this status. A card does not move between the columns.</p>}
             </div>
             {(field || byGroups) && (
               <div>

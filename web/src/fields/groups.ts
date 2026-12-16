@@ -8,7 +8,8 @@ export interface ValueGroup extends Group { value: unknown }
 
 type Lookup = (id: string) => Field | undefined;
 
-const isStatusLookup = (f: Field) => f.type === "record_field" && f.config.value_type === "status";
+/** An integration field that shows the status of the linked record: one of the service's statuses per item. */
+export const isStatusLookup = (f: Field) => f.type === "record_field" && f.config.value_type === "status";
 
 /** For a column whose values come from elsewhere and read as one choice each: the column whose choices it shows. An
  *  integration status lookup is its own; a Reference listing a single select's or a status lookup's values (list, unique,

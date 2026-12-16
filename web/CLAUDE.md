@@ -53,6 +53,7 @@ src/fields/            registry (FIELD_UI: editors, alignment, panel/card behavi
                        tokens (`subColumns`: what `{Column[Inner]}` automation tokens can read, for TokenInput's menu)
 src/views/             view-type registry, Kanban (`config.kanban`; kanbanFields.ts `kanbanSettings`: its columns are a single select's options or,
                        with `field_id` GROUPS_COLUMN or no such column, the board's groups: a drag then moves the card to the other group;
+                       an integration status field (`record_field`, `value_type` status) that the view names gives read-only columns: no drag;
                        the backend's `viewFields` reads the same rule), CalendarView (`config.calendar`: date columns, period, and what widgets/calendarShow.tsx resolves, loads
                        and edits for the view and each calendar widget source alike: `subitem_fields`, the subitems board's date columns that put the
                        shown items' subitems on it too (one row query on the subitems board, none on public links; subitems alone, with no item date
