@@ -394,6 +394,28 @@ describe("hints and the poll", () => {
     expect((reload(c).settings.repos as { name: string }[]).map((r) => r.name)).toEqual([web, api, extra]);
   });
 
+  it("a repository that joins the installation is a new record, and an add-new automation adds its item", async () => {
+    const c = await ready();
+    const B = board("Repositories");
+    const col = recordColumn(B, c, "Repository", "Repository").id;
+    automation(B, "Add new", { type: "github.record_created", field_id: col }, [{ type: "github.record_item", field_id: col }]);
+    const old = gh.addRepo("acme/docs");
+    org.repos.push(old.full_name);
+    const items = () => db.raw<{ id: string }>("SELECT id FROM row WHERE board_id = ?", B.id).length;
+    // The daily read of the list finds it: no webhook.
+    db.run("UPDATE integration_connection SET cursor = json_remove(cursor, '$.repos_at', '$.polled_at') WHERE id = ?", c.id);
+    await sync.run(ctx(), c.id);
+    expect(reload(c).settings.repos_added).toEqual([old.node_id]);
+    expect((reload(c).cursor as Record<string, unknown>).repos_done).toEqual([old.node_id]);
+    expect(cached(c, old.node_id)).toBeTruthy();
+    expect(items()).toBe(1);
+    // The next good sync forgets it and adds nothing again.
+    sync.addHints(ctx(), reload(c), { nodes: [], events: ["installation_repositories.added"] });
+    await sync.run(ctx(), c.id);
+    expect(reload(c).settings.repos_added).toEqual([]);
+    expect(items()).toBe(1);
+  });
+
   it("polls at most 20 repositories in one sync, then says more", async () => {
     const names = Array.from({ length: 25 }, (_, n) => gh.addRepo(`acme/r${String(n).padStart(2, "0")}`).full_name);
     org.repos = names;

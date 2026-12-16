@@ -146,6 +146,13 @@ const time = (v: unknown) => {
   return Number.isNaN(t) ? null : t;
 };
 
+/** At most this many repositories wait as new to the connection (`settings.repos_added`). */
+const MAX_ADDED_REPOS = 200;
+
+/** The node ids of repositories that joined the connection's list and that no sync gave to the boards yet. */
+const addedRepos = (settings: Obj | null | undefined): string[] =>
+  (Array.isArray(settings?.repos_added) ? settings!.repos_added as unknown[] : []).map(text).filter(Boolean);
+
 /** The repositories a connection keeps (`settings.repos`). */
 export function reposOf(settings: Obj | null | undefined): RepoRef[] {
   return listRepos(settings);
@@ -510,11 +517,26 @@ export class GitHub extends Provider {
   async refreshRepos(api: Api): Promise<void> {
     const { repos, selection } = await this.installationRepos(api);
     FRESH_REPOS.add(api);
-    this.keepRenames(api, reposOf(api.settings), repos);
+    const before = reposOf(api.settings);
+    this.keepRenames(api, before, repos);
+    // A repository that the list did not hold is new to the connection, whatever its age: the next `changes` gives it
+    // to the boards as a new record. An empty list before says nothing (the first read).
+    const known = new Set(before.map((r) => r.node_id));
+    const added = before.length ? repos.map((r) => r.node_id).filter((id) => id && !known.has(id)) : [];
+    const waiting = [...new Set([...addedRepos(api.settings), ...added])].slice(-MAX_ADDED_REPOS);
     api.settings.repos = repos;
+    api.settings.repos_added = waiting;
     if (selection) api.settings.repository_selection = selection;
-    api.ctx.db.run(`UPDATE integration_connection SET settings = json_set(COALESCE(NULLIF(settings, ''), '{}'), '$.repos', json(?), '$.repository_selection', ?)
-      WHERE id = ?`, JSON.stringify(repos), api.settings.repository_selection ?? null, api.connId);
+    api.ctx.db.run(`UPDATE integration_connection SET settings = json_set(COALESCE(NULLIF(settings, ''), '{}'), '$.repos', json(?), '$.repository_selection', ?,
+      '$.repos_added', json(?)) WHERE id = ?`, JSON.stringify(repos), api.settings.repository_selection ?? null, JSON.stringify(waiting), api.connId);
+  }
+
+  /** Forget the new repositories that the last good sync gave to the boards (`cursor.repos_done`). */
+  private dropAddedRepos(api: Api, done: string[]): void {
+    const waiting = addedRepos(api.settings).filter((id) => !done.includes(id));
+    api.settings.repos_added = waiting;
+    api.ctx.db.run(`UPDATE integration_connection SET settings = json_set(COALESCE(NULLIF(settings, ''), '{}'), '$.repos_added', json(?)) WHERE id = ?`,
+      JSON.stringify(waiting), api.connId);
   }
 
   /** Keep the earlier names of repositories that `after` shows under a new name (`settings.former_names`): filters that
@@ -856,6 +878,10 @@ export class GitHub extends Provider {
     delete next.hints;
     if (!next.start) next.start = now.toISOString();
     const start = String(next.start);
+    // The last sync was good (its cursor is here): the new repositories it gave to the boards wait no more.
+    const done = (Array.isArray(next.repos_done) ? next.repos_done as unknown[] : []).map(text);
+    delete next.repos_done;
+    if (done.length) this.dropAddedRepos(api, done);
     const events = hints?.events ?? [];
     if (events.includes("installation.deleted") || events.includes("installation.suspend")) {
       await api.refused(events.includes("installation.deleted")
@@ -896,6 +922,16 @@ export class GitHub extends Provider {
     const s3 = await pollStage3(this.stage3, api, entities, next, linked, start, now, Boolean(hints?.overflow));
     for (const c of s3.changes) if (!out.has(`${c.entity}|${c.record.id}`)) out.set(`${c.entity}|${c.record.id}`, c);
     more ||= s3.more;
+    // A repository that joined the installation (a webhook or the daily read found it): a new record, also when the
+    // repository itself is old. An "add new" automation of repositories then adds its item. The ids leave
+    // `settings.repos_added` only after this sync is good (`repos_done`), so a failed sync does not lose them.
+    const added = addedRepos(api.settings);
+    if (added.length) {
+      if (entities.has("Repository")) {
+        for (const rec of await this.fetch(api, "Repository", added)) if (!rec.deleted) out.set(`Repository|${rec.id}`, { entity: "Repository", record: rec, op: "seen" });
+      }
+      next.repos_done = added;
+    }
     // A record that shows a known repository under a new name: the repository was renamed (repos.ts).
     this.noteRepoNames(api, [...out.values()].filter((c) => !c.record.deleted).map((c) => c.record));
     return { changes: [...out.values()], cursor: next, more };

@@ -401,7 +401,8 @@ function RecordConfig({ board, config, set, editing, suggestName }: {
       <FormField label="Links a">
         <Select value={config.entity} disabled={editing || !provider} style={{ width: 200 }} placeholder="Choose a kind of record"
           onChange={(v) => { set({ entity: v }); suggestName(`${provider?.entities.find((e) => e.key === v)?.label ?? v}`); }}
-          options={(provider?.entities ?? []).filter((e) => e.searchable).map((e) => ({ value: e.key, label: e.label }))} />
+          // A kind without a search (a workflow run) cannot start a new column, but an import can make such a column: it shows its kind.
+          options={(provider?.entities ?? []).filter((e) => e.searchable || e.key === config.entity).map((e) => ({ value: e.key, label: e.label }))} />
       </FormField>
     </div>
     {/* Under both dropdowns: a hint inside one field made that field taller and pushed the other out of line. */}
