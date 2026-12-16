@@ -14,6 +14,7 @@ import { formatClock, formatDuration, timerOf, totalSeconds, useNow } from "./du
 import { textWidth } from "./measure";
 import { isEmptyValue as isEmpty, isMultiValued, numberFormatFor, referenceElement } from "./types";
 import { htmlPreview, isHtmlColumn } from "./htmlText";
+import { cellText } from "./text";
 import { markdownPreview, memberNames } from "./markdownText";
 
 /** `rowId`: the row holding the value, where the caller knows it (files open quicker with it, and on public links only so). */
@@ -28,12 +29,15 @@ const TIP_ROOM = 200;
 export const TIP_LINES = 5;
 
 /** Whether the element, or a box near it that cuts text off, shows less than it holds. */
-function cutOff(el: HTMLElement): boolean {
-  for (let x: HTMLElement | null = el, n = 0; x && n < 3; x = x.parentElement, n++) {
-    if (x.scrollWidth > x.clientWidth + 1 || x.scrollHeight > x.clientHeight + 1) return true;
-  }
-  return false;
+function cutOff(el: HTMLElement, deep?: boolean): boolean {
+  const cut = (x: Element) => x.scrollWidth > x.clientWidth + 1 || x.scrollHeight > x.clientHeight + 1;
+  for (let x: HTMLElement | null = el, n = 0; x && n < 3; x = x.parentElement, n++) if (cut(x)) return true;
+  // A chip or a list of chips: one of its parts can be the box that cuts the text.
+  return !!deep && [...el.querySelectorAll("*")].some(cut);
 }
+
+/** Inside a `TextTip` of several values: the values' own tooltips are off, the outer one shows them all. */
+const InTip = createContext(false);
 
 /** The first lines of a long text for its tooltip, and whether the tooltip says more than the one line of a cell. */
 export function tipLines(lines: string[]): { text: string; more: boolean } {
@@ -45,7 +49,12 @@ export function tipLines(lines: string[]): { text: string; more: boolean } {
  *  it does not, for a long text that has more lines). Hundreds of cells render at once, so each stays one plain element:
  *  the check of the size runs on hover, and the window is a portal beside the element, not a Radix root around it (a
  *  new parent would make the element again under the pointer, and WebKit then sends it no leave event). */
-export function TextTip({ text, always, className, children }: { text: string; always?: boolean; className?: string; children: ReactNode }) {
+export function TextTip({ text, always, className, style, group, children }: {
+  text: string; always?: boolean; className?: string; style?: CSSProperties; children: ReactNode;
+  /** The element is a chip or a list of chips with a layout of its own (no `text-tip` class); its parts' tooltips are off. */
+  group?: boolean;
+}) {
+  const inner = useContext(InTip);
   const [at, setAt] = useState<CSSProperties | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hide = () => { clearTimeout(timer.current); timer.current = undefined; setAt(null); };
@@ -61,7 +70,7 @@ export function TextTip({ text, always, className, children }: { text: string; a
   // again, and the new one gets no entry event.
   const wait = (e: React.PointerEvent<HTMLElement>) => {
     const el = e.currentTarget;
-    if (at || timer.current !== undefined || e.pointerType === "touch" || e.buttons || !(always || cutOff(el))) return;
+    if (at || timer.current !== undefined || e.pointerType === "touch" || e.buttons || !(always || cutOff(el, group))) return;
     timer.current = setTimeout(() => {
       if (!el.isConnected) return hide();
       // Under the text, or above it near the window's bottom; kept inside the window.
@@ -70,10 +79,13 @@ export function TextTip({ text, always, className, children }: { text: string; a
       setAt(window.innerHeight - r.bottom < TIP_ROOM ? { left, bottom: window.innerHeight - r.top + 6 } : { left, top: r.bottom + 6 });
     }, TIP_DELAY_MS);
   };
+  if (inner) return <span className={cx("text-tip", className)} style={style}>{children}</span>;
   const body = text.length > TIP_CHARS ? `${text.slice(0, TIP_CHARS)}…` : text;
   return (
     <>
-      <span className={cx("text-tip", className)} onPointerLeave={hide} onPointerEnter={wait} onPointerMove={wait}>{children}</span>
+      <span className={cx(!group && "text-tip", className)} style={style} onPointerLeave={hide} onPointerEnter={wait} onPointerMove={wait}>
+        {group ? <InTip.Provider value>{children}</InTip.Provider> : children}
+      </span>
       {at && createPortal(<div className="tooltip text-tip-pop" role="tooltip" style={at}><span className="text-tip-body">{body}</span></div>, document.body)}
     </>
   );
@@ -249,7 +261,7 @@ export function ReferenceView({ field, value }: ViewProps) {
   if (["count", "sum", "avg", "min", "max"].includes(agg)) {
     return <span className="num">{formatNumber(Number(value), numberFormatFor(field, target))}</span>;
   }
-  if (agg === "join") return <>{String(value)}</>;
+  if (agg === "join") return <TextTip text={String(value)}>{String(value)}</TextTip>;
   if (!target) return <span className="subtle">—</span>;
   const items = agg === "first" ? [value] : (value as any[]);
   const V = viewFor(target.type);
@@ -257,12 +269,14 @@ export function ReferenceView({ field, value }: ViewProps) {
   if (target.type === "single_select" || isMultiValued(target.type)) {
     return <V field={target} value={items} />;
   }
+  // One tooltip for the list: each value's text on a line of its own, the first lines of them.
+  const texts = items.map((v) => cellText(target, v, ctx.members ?? [], (id) => findField(ctx, id)).split("\n")[0]).filter(Boolean);
   return (
-    <span className="row" style={{ gap: 6, minWidth: 0, flexWrap: "nowrap" }}>
+    <TextTip group className="row" style={{ gap: 6, minWidth: 0, flexWrap: "nowrap" }} text={tipLines(texts).text}>
       {items.map((v, i) => (
         <span key={i} className="chip"><V field={target} value={v} /></span>
       ))}
-    </span>
+    </TextTip>
   );
 }
 
@@ -301,16 +315,18 @@ export function RecordView({ field, value }: ViewProps) {
   // A record's address comes from the service: only a web page opens, never a script or embedded content.
   const href = webHref(rec.url);
   // The status is a colored stripe (and the tooltip): names matter more in a narrow cell, and lookups can show it in full.
+  // The tooltip always shows for a status or a missing record; a name alone only where the chip cuts it off.
   return (
-    <span className={cx("chip record", rec.status && "has-status", rec.missing && "missing")} style={rec.status ? colorStyle(statusColor(entity, rec.status)) : undefined}
-      title={rec.missing ? "No longer found in the service" : rec.status ? `${rec.name} · ${rec.status}` : rec.name}>
+    <TextTip group always={Boolean(rec.missing || rec.status)} className={cx("chip record", rec.status && "has-status", rec.missing && "missing")}
+      style={rec.status ? colorStyle(statusColor(entity, rec.status)) : undefined}
+      text={rec.missing ? `${rec.name}\nNo longer found in the service` : rec.status ? `${rec.name} · ${rec.status}` : rec.name}>
       <span className="truncate">{rec.name}</span>
       {href && (
         <a className="record-open" href={href} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} aria-label={`Open ${rec.name}`}>
           <ExternalLinkIcon />
         </a>
       )}
-    </span>
+    </TextTip>
   );
 }
 
@@ -340,7 +356,7 @@ export function RecordFieldView({ field, value }: ViewProps) {
       return <Pill color={color}>{String(value)}</Pill>;
     }
     default:
-      return <>{String(value)}</>;
+      return <TextTip text={String(value)}>{String(value)}</TextTip>;
   }
 }
 

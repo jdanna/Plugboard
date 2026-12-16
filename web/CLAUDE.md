@@ -390,7 +390,8 @@ logic that has to agree with the backend or that a screenshot can't show.
   most of a row's cost. A new popover-style editor should go through it; its trigger must be one element without a ref,
   `onPointerEnter` or `onFocus` of its own.
 - **Text and long text values show their content in a tooltip** (`fields/views.tsx` `TextTip`): a text only where its
-  place cuts it off, a long text its first 5 lines (`tipLines`). The window is a plain portal that opens after a wait on
+  place cuts it off, a long text its first 5 lines (`tipLines`). A Reference's list and an integration record's chip
+  have one tooltip for the whole value (`group`: the tooltips of the parts are off). The window is a plain portal that opens after a wait on
   hover, never a Radix root for each cell, and the size check runs on hover only.
 - **Boards and rows don't refetch on tab focus** (`boardQuery`, `rowsQuery`); everything else does (`main.tsx`'s
   defaults). Live updates keep them current, and `realtime.ts` refetches every active query when the WebSocket comes
