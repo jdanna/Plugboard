@@ -4,7 +4,7 @@ import { registerFieldTypes } from "../fields/types";
 import type { Board, Field, Meta, Row } from "../lib/types";
 import { subitemItems } from "./Calendar";
 import { lastDay, layoutWeek, monthWeeks, periodRows, shiftPeriod, type CalItem } from "./calendarLayout";
-import { chartData, heatPercent, MAX_CATEGORIES, niceTicks, pieNote, pieSlices, type SourceRows } from "./chartData";
+import { chartData, heatPercent, MAX_CATEGORIES, MAX_SERIES, niceTicks, pieNote, pieSlices, type SourceRows } from "./chartData";
 import { addTargets, combineColumns, combinedBoard, combinedRows, matchColumns, NAME, rekeyView, sortRows, sourceFilters, toManual, withSources, writeTarget, type Combined } from "./combine";
 import { correlate, correlateAll, createLinked, linkedColumns, linkField, linkOf, unmatched, type Link } from "./correlate";
 import { GROUP, type CombineWidget, type Source, type Widget } from "./types";
@@ -144,13 +144,25 @@ describe("chartData", () => {
     expect(data.series.reduce((s, x) => s + sum(x.values), 0)).toBe(rows.length);
   });
 
-  it("folds slices past eight into Other", () => {
+  it("keeps every slice and every series past eight", () => {
     const opts = Array.from({ length: 10 }, (_, i) => ({ id: `o${i}`, label: `O${i}` }));
     const b = board("b", [field("s", "single_select", { options: opts })]);
     const rows = opts.flatMap((o, i) => Array.from({ length: i + 1 }, (_, j) => row(`${o.id}-${j}`, { s: o.id })));
     const slices = pieSlices(chartData([{ source: { board_id: "b", x: "s" }, board: b, rows }], []));
-    expect(slices.length).toBe(8);
-    expect(slices[7]).toMatchObject({ category: { label: "Other (3)" }, value: 1 + 2 + 3 });
+    expect(slices.map((x) => x.category.label)).toEqual(["O9", "O8", "O7", "O6", "O5", "O4", "O3", "O2", "O1", "O0"]);
+    const split = chartData([{ source: { board_id: "b", x: GROUP, by: "s" }, board: b, rows }], []);
+    expect(split.series.map((x) => x.label).sort()).toEqual(opts.map((o) => o.label));
+  });
+
+  it("folds series past the limit into Other", () => {
+    const b = board("b", [field("n", "text")]);
+    const rows = Array.from({ length: MAX_SERIES + 5 }, (_, i) => row(`r${i}`, { n: `name ${i}` }));
+    rows.push(row("extra", { n: "name 3" }));  // "name 3" holds two items: it keeps its own series
+    const data = chartData([{ source: { board_id: "b", x: GROUP, by: "n" }, board: b, rows }], []);
+    expect(data.series.length).toBe(MAX_SERIES);
+    expect(data.series[0].label).toBe("name 3");
+    expect(data.series[MAX_SERIES - 1]).toMatchObject({ key: "other", label: "Other (6)" });
+    expect(data.series.reduce((s, x) => s + x.values.reduce<number>((t, v) => t + (v ?? 0), 0), 0)).toBe(rows.length);
   });
 
   it("measures each board in its own way when the sources differ", () => {

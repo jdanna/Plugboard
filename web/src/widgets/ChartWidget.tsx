@@ -1,6 +1,7 @@
 /** A chart over one or more boards (chartData.ts works out the numbers): bars (up or across, side by side or stacked),
  *  lines, a pie or a heatmap, drawn as SVG. Hovering shows every series' value at a category; "Show as table" lists them
- *  all. Series take their option's color when they have one, else the chart palette's next slot (--chart-1…8). */
+ *  all. Series take their option's color when they have one, else the chart palette's next slot (--chart-1…8),
+ *  which starts again after the eighth. */
 import { BarChartIcon, PieChartIcon, TableIcon } from "@radix-ui/react-icons";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -57,7 +58,8 @@ export function ChartWidgetView({ widget }: { widget: ChartWidget }) {
 
 // ── shared drawing ───────────────────────────────────────────────────────
 
-/** Color per series: its option's, or the next palette slot (in series order, so a series keeps its color). */
+/** Color per series: its option's, or the next palette slot (in series order, so a series keeps its color). The palette
+ *  starts again after its eighth color: the legend, the split names and the tooltip tell such series apart. */
 function colors(series: { color?: string | null }[]): string[] {
   let slot = 0;
   return series.map((s) => (s.color ? `rgb(${cvar(s.color)})` : `var(--chart-${(slot++ % 8) + 1})`));

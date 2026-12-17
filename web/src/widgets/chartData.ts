@@ -33,12 +33,12 @@ export interface ChartData {
   additive: boolean;
 }
 
-/** Series and pie slices beyond this fold into "Other": colors come from a fixed palette of eight and never repeat. */
-export const MAX_SERIES = 8;
+/** The most series a chart draws. Past this number, the smallest fold into "Other". The limit only keeps a split by a
+ *  column of many values drawable: the palette of eight repeats (`colors` in ChartWidget.tsx), so colors set no limit. */
+export const MAX_SERIES = 400;
 /** The most categories a chart draws. Past this number, the smallest fold into "Other", so no data is lost. A date axis
  *  fills the periods between its first and last with zeros only when the filled axis has at most this many. */
 export const MAX_CATEGORIES = 400;
-// Apart from pieSlices' own "other", which may fold this one in with the rest.
 const OTHER_KEY = "$other";
 
 interface Acc { n: number; sum: number; min: number; max: number; rows: number }
@@ -160,7 +160,7 @@ export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket 
     fold(totals);
     cats = [...cats.filter((c) => !folded.has(c.key)), other];
   }
-  // Too many series: the largest keep their own color, the rest add up as "Other".
+  // Too many series: the largest stay, the rest add up as "Other".
   let list = [...series.values()];
   if (list.length > MAX_SERIES) {
     list.sort((a, b) => (result(b.total, b.agg) ?? 0) - (result(a.total, a.agg) ?? 0));
@@ -188,14 +188,10 @@ export function chartData(inputs: SourceRows[], members: User[], bucket: Bucket 
   };
 }
 
-/** Pie slices: the largest categories, the rest as "Other". */
+/** Pie slices: every category with a total above zero, the largest first. */
 export function pieSlices(data: ChartData): { category: Category; value: number }[] {
-  const slices = data.categories.map((category, i) => ({ category, value: data.totals[i] ?? 0 })).filter((s) => s.value > 0)
+  return data.categories.map((category, i) => ({ category, value: data.totals[i] ?? 0 })).filter((s) => s.value > 0)
     .sort((a, b) => b.value - a.value);
-  if (slices.length <= MAX_SERIES) return slices;
-  const rest = slices.slice(MAX_SERIES - 1);
-  return [...slices.slice(0, MAX_SERIES - 1),
-    { category: { key: "other", label: `Other (${rest.length})`, color: "slate", sort: Infinity }, value: rest.reduce((s, x) => s + x.value, 0) }];
 }
 
 /** How dark a heatmap cell is, 14 to 100 %, by its size against the largest size (`max`, a value of Math.abs). */

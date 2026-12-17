@@ -301,8 +301,8 @@ logic that has to agree with the backend or that a screenshot can't show.
   dependency order, each item once. Touch screens scroll, so bars there only open. A pointer move during a drag must stay cheap on a
   big board: lines are `memo`, given plain values and the stable `GanttActions`, and `track` sets state only when the day changes.
 - Charts color series with `--chart-1…8` (tokens.css: the scheme's label colors, `--c-*`, in a fixed order chosen for
-  color-blind separation across the built-in schemes), unless a series is an option with its own color. Past eight, series
-  and slices fold into "Other".
+  color-blind separation across the built-in schemes), unless a series is an option with its own color. Past eight, the
+  colors repeat. Series fold into "Other" only past `MAX_SERIES` (400), categories past `MAX_CATEGORIES`.
 - Dropdowns scroll alike: hovering an end with a mouse or pen scrolls, as Select's arrows do. Popovers use `PopoverBox`
   (`components/ui/HoverScroll.tsx`), not `Popover.Content`. Menus put `className="pop-frame"` on the Radix Content and
   wrap the items in `<HoverScroll className="menu">`. A list with its own `max-height` inside one is a `HoverScroll` too.
