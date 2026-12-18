@@ -15,12 +15,13 @@ import { useApiAction, useNotebook } from "../lib/hooks";
 import { canEditRole, type Notebook } from "../lib/types";
 import { useToast } from "../components/ui/toast";
 import { MdiIcon } from "../fields/icons";
-import { readLocal, writeLocal } from "../lib/storage";
 import { colorStyle, copy, cx } from "../lib/util";
 import { usePageActions } from "../layout/pageActions";
 import { PageTitle } from "../components/ui/PageTitle";
 import { ConflictBanner, UnsavedBanner } from "../notebooks/Conflict";
 import { NotebookEditor, type NotebookEditorHandle } from "../notebooks/Editor";
+import { EDIT_MODES, rememberedMode, rememberMode, type EditMode } from "../notebooks/modes";
+import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { useNotebookSync } from "../notebooks/sync";
 import { LoadError } from "../components/LoadError";
 
@@ -55,7 +56,7 @@ export function NotebookView({ notebook, bare = false }: { notebook: Notebook; b
 
   // "rich" (the editor) or "markdown" (the body as text), remembered per browser. The editor stays mounted in Markdown
   // mode and takes the text back when switching.
-  const [mode, setMode] = useState<"rich" | "markdown">(() => (readLocal("plugboard:notebook-mode") === "markdown" ? "markdown" : "rich"));
+  const [mode, setMode] = useState<EditMode>(rememberedMode);
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const [source, setSource] = useState(notebook.body);
@@ -63,7 +64,7 @@ export function NotebookView({ notebook, bare = false }: { notebook: Notebook; b
     if (modeRef.current === "markdown") { setSource(body); return body; }
     return editor.current?.setMarkdown(body) ?? body;
   });
-  const switchMode = (next: "rich" | "markdown", remember = true) => {
+  const switchMode = (next: EditMode, remember = true) => {
     if (next === mode) return;
     if (next === "markdown") {
       setSource(sync.latest.current);
@@ -72,7 +73,7 @@ export function NotebookView({ notebook, bare = false }: { notebook: Notebook; b
       if (sync.dirty.current) sync.onChange(md); else sync.onLoaded(md);
     }
     setMode(next);
-    if (remember) writeLocal("plugboard:notebook-mode", next);
+    if (remember) rememberMode(next);
   };
   // Phones have no Editor/Markdown switch: always the editor, leaving the choice this browser remembers alone.
   const phone = useMediaQuery(PHONE);
@@ -101,12 +102,7 @@ export function NotebookView({ notebook, bare = false }: { notebook: Notebook; b
               <PageTitle value={notebook.name} canEdit={canEdit} onSave={rename} />
               {notebook.visibility === "private" && <span className="private-badge" title="Only you can see this notebook"><LockClosedIcon /> Private</span>}
               <div className="notebook-controls">
-                {!phone && <div className="notebook-mode" role="group" aria-label="View">
-                  <button className={cx("btn ghost sm", mode === "rich" && "active")} aria-pressed={mode === "rich"} onClick={() => switchMode("rich")}
-                    title="Edit as formatted text"><MdiIcon name="format-text" /> Editor</button>
-                  <button className={cx("btn ghost sm", mode === "markdown" && "active")} aria-pressed={mode === "markdown"} onClick={() => switchMode("markdown")}
-                    title="View and edit the Markdown"><MdiIcon name="language-markdown-outline" /> Markdown</button>
-                </div>}
+                {!phone && <ViewSwitch options={EDIT_MODES} value={mode} onChange={(m) => switchMode(m)} />}
                 {!bare && <NotebookMenus notebook={notebook} canEdit={canEdit} button />}
               </div>
             </div>

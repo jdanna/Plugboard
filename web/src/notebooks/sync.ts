@@ -7,6 +7,7 @@ import { useMe, useMembers, useNotebookRefs } from "../lib/hooks";
 import type { Notebook, NotebookRefs } from "../lib/types";
 import { timeAgo } from "../lib/util";
 import { dropUnsaved, readUnsaved, writeUnsaved, type StashKey, type Unsaved } from "../lib/notebookStash";
+import { mergeRefs } from "../lib/refs";
 import { notebookTooLarge } from "../lib/valueSize";
 
 const SAVE_DELAY = 700;
@@ -187,7 +188,7 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
   const discardUnsaved = () => { dropUnsaved(stash.current); setUnsaved(null); };
 
   // References inserted here show their titles before the save brings the server's.
-  const refs = useMemo(() => mergeRefs(learned, serverRefs) as NotebookRefs, [learned, serverRefs]);
+  const refs = useMemo(() => mergeRefs(learned, serverRefs), [learned, serverRefs]);
   const learn = useCallback((r: Partial<NotebookRefs>) => setLearned((l) => mergeRefs(l, r)), []);
   const onUploading = useCallback((n: number) => setUploads((u) => u + n), []);
 
@@ -204,8 +205,3 @@ export function useNotebookSync(notebook: Notebook, show: (body: string) => stri
     latest, dirty,
   };
 }
-
-const REF_KINDS = ["rows", "boards", "notebooks", "panes", "files", "users"] as const;
-/** `b` over `a`, kind by kind. */
-const mergeRefs = (a: Partial<NotebookRefs>, b: Partial<NotebookRefs>): Partial<NotebookRefs> =>
-  Object.fromEntries(REF_KINDS.map((k) => [k, { ...a[k], ...b[k] }]));

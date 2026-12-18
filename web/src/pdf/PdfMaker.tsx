@@ -2,8 +2,8 @@
  *  mounted by AppShell, makes them one at a time). The page is drawn off-screen in PRINT_SCHEME (black on white, whatever the reader's colors) at the paper's
  *  printable width, 1px = 0.75pt, read as a workspace viewer would see it. Each page is captured as an image
  *  (html-to-image, which draws through the browser's own renderer) and the images become the PDF (writer.ts). A board is
- *  laid out page by page with its column headers repeated; notebooks and panes are drawn whole and cut between blocks
- *  (paginate.ts). */
+ *  laid out page by page with its column headers repeated; notebooks, long text and panes are drawn whole and cut between
+ *  blocks (paginate.ts). */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Spinner } from "../components/ui/primitives";
 import { useToast } from "../components/ui/toast";
@@ -24,13 +24,15 @@ import type { Widget } from "../widgets/types";
 import { WidgetGrid } from "../widgets/WidgetGrid";
 import { ExportBoundary, useFirst } from "./guard";
 import { boardPages, pageStarts, type Segment } from "./paginate";
-import { pdfDone, usePdfQueue, type QueuedPdf } from "./request";
+import { pdfDone, usePdfQueue, type LongTextPdf, type PagePdf, type QueuedPdf } from "./request";
 import { A4, buildPdf, canvasImage, landscape as turned, LETTER, type Paper, type PdfPage } from "./writer";
 
-// The editor (TipTap) loads only for notebooks.
-const NotebookBody = lazyNamed(() => import("./NotebookBody"), "NotebookBody");
+// The editor (TipTap) loads only for notebooks and long text.
+const NotebookBody = lazyNamed(() => import("./EditorBody"), "NotebookBody");
+const LongTextBody = lazyNamed(() => import("./EditorBody"), "LongTextBody");
 
-interface Run { job: QueuedPdf; onProgress: (message: string) => void; onDone: (error?: unknown) => void }
+interface Run<J extends QueuedPdf = QueuedPdf> { job: J; onProgress: (message: string) => void; onDone: (error?: unknown) => void }
+type PageRun = Run<PagePdf & { key: number }>;
 
 const MARGIN = 36; // points: half an inch
 const PT_PER_PX = 0.75;
@@ -63,7 +65,6 @@ export function PdfHost() {
   // would take a job off the queue: only the first one counts.
   const ended = useRef<number | null>(null);
   if (!job) return null;
-  const Kind = KINDS[job.kind];
   const done = (e?: unknown) => {
     if (ended.current === job.key) return;
     ended.current = job.key;
@@ -75,18 +76,22 @@ export function PdfHost() {
   return (
     <>
       <ExportBoundary key={job.key} onError={done}>
-        <Kind job={job} onProgress={onProgress} onDone={done} />
+        <Job job={job} onProgress={onProgress} onDone={done} />
       </ExportBoundary>
       <div className="pdf-progress" role="status"><Spinner /> Exporting {job.name}{progress ? ` · ${progress}` : "…"}</div>
     </>
   );
 }
 
-const KINDS: Record<PageKind, (run: Run) => ReactNode> = {
+const KINDS: Record<PageKind, (run: PageRun) => ReactNode> = {
   board: (run) => <BoardPdf {...run} />,
   notebook: (run) => <NotebookPdf {...run} />,
   pane: (run) => <PanePdf {...run} />,
 };
+
+function Job({ job, ...run }: Run) {
+  return job.kind === "long_text" ? <LongTextPdfDoc job={job} {...run} /> : KINDS[job.kind]({ job, ...run });
+}
 
 /** Off-screen, in the print colors, read as a viewer (no editing controls). */
 function Stage({ width, sheetRef, children }: { width: number; sheetRef: React.Ref<HTMLDivElement>; children: ReactNode }) {
@@ -136,7 +141,7 @@ const capture = (node: HTMLElement, width: number, height: number, fontEmbedCSS:
 // ── boards ─────────────────────────────────────────────────────────────
 interface BoardLayout { pages: Segment[][]; cols: number[] }
 
-function BoardPdf(run: Run) {
+function BoardPdf(run: PageRun) {
   const { job } = run;
   // One entry per run, read once: the page layout holds row indexes into this table, so nothing may refetch it meanwhile.
   const table = useQuery({
@@ -238,19 +243,32 @@ function BoardHead({ title, count }: { title: string; count: number }) {
 const NOTEBOOK_BLOCKS = ".pdf-title, .ProseMirror :is(h1, h2, h3, h4, h5, h6, p, tr, pre, img, hr)";
 const PANE_BLOCKS = ".pdf-title, .widget-cell";
 
-function NotebookPdf(run: Run) {
+function NotebookPdf(run: PageRun) {
   const nb = useNotebook(run.job.id);
   useEffect(() => { if (nb.error) run.onDone(nb.error); }, [nb.error]); // eslint-disable-line react-hooks/exhaustive-deps
-  // A document that opens with its own name as the heading doesn't need it twice.
-  const titled = !!nb.data && nb.data.body.trimStart().toLowerCase().startsWith(`# ${nb.data.name.trim().toLowerCase()}`);
   return (
-    <Drawn run={run} title={nb.data?.name ?? run.job.name} showTitle={!titled} across={false} ready={!!nb.data} blocks={NOTEBOOK_BLOCKS}>
+    <Drawn run={run} title={nb.data?.name ?? run.job.name} showTitle={!nb.data || !opensWith(nb.data.body, nb.data.name)} across={false}
+      ready={!!nb.data} blocks={NOTEBOOK_BLOCKS}>
       {nb.data && <Suspense fallback={<div aria-busy="true" />}><NotebookBody notebook={nb.data} /></Suspense>}
     </Drawn>
   );
 }
 
-function PanePdf(run: Run) {
+/** A long text cell: the item's name as the heading, the column's under it. */
+function LongTextPdfDoc(run: Run<LongTextPdf & { key: number }>) {
+  const { job } = run;
+  return (
+    <Drawn run={run} file={job.name} title={job.title} subtitle={job.subtitle} showTitle={!opensWith(job.text, job.title)} across={false}
+      ready blocks={NOTEBOOK_BLOCKS}>
+      <Suspense fallback={<div aria-busy="true" />}><LongTextBody text={job.text} workspaceId={job.workspaceId} /></Suspense>
+    </Drawn>
+  );
+}
+
+/** A document that opens with its own name as the heading doesn't need it twice. */
+const opensWith = (body: string, name: string) => body.trimStart().toLowerCase().startsWith(`# ${name.trim().toLowerCase()}`);
+
+function PanePdf(run: PageRun) {
   const pane = usePane(run.job.id);
   useEffect(() => { if (pane.error) run.onDone(pane.error); }, [pane.error]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
@@ -262,8 +280,9 @@ function PanePdf(run: Run) {
   );
 }
 
-function Drawn({ run, title, showTitle = true, across, ready, blocks, children }: {
-  run: Run; title: string; showTitle?: boolean; across: boolean; ready: boolean; blocks: string; children: ReactNode;
+/** `title` heads the document and, without `file`, names the file. */
+function Drawn({ run, title, subtitle, file, showTitle = true, across, ready, blocks, children }: {
+  run: Run; title: string; subtitle?: string; file?: string; showTitle?: boolean; across: boolean; ready: boolean; blocks: string; children: ReactNode;
 }) {
   const sheet = useMemo(() => sheetFor(across), [across]);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -281,7 +300,7 @@ function Drawn({ run, title, showTitle = true, across, ready, blocks, children }
     const total = el.scrollHeight;
     const starts = pageStarts(total, sheet.pageH, spans.map((s) => s.top), spans);
     let fonts = "";
-    void finish(run, sheet, title, starts.length, async (i) => {
+    void finish(run, sheet, file ?? title, starts.length, async (i) => {
       fonts ||= await getFontEmbedCSS(el);
       return capture(el, sheet.width, (starts[i + 1] ?? total) - starts[i], fonts, starts[i]);
     });
@@ -289,6 +308,7 @@ function Drawn({ run, title, showTitle = true, across, ready, blocks, children }
   return (
     <Stage width={sheet.width} sheetRef={sheetRef}>
       {showTitle && <div className="pdf-title display">{title}</div>}
+      {subtitle && <div className="pdf-meta">{subtitle}</div>}
       {children}
     </Stage>
   );

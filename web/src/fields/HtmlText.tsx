@@ -9,6 +9,7 @@ import { cx, isEnter } from "../lib/util";
 import { htmlDocument, LIGHT_FRAME, type FrameTheme } from "./htmlText";
 import { MdiIcon } from "./icons";
 import { TooLargeBanner } from "../components/TooLargeBanner";
+import { ViewSwitch } from "../components/ui/ViewSwitch";
 
 /** `allow-same-origin` without `allow-scripts`: the frame still runs nothing, and this page can read the content's height. */
 const SANDBOX = "allow-same-origin allow-popups allow-popups-to-escape-sandbox";
@@ -137,12 +138,10 @@ function Body({ title, subtitle, value, canEdit, onSave, tooLarge, onClose }: {
           <Dialog.Title className="dialog-title">{title}</Dialog.Title>
           {subtitle && <div className="long-text-sub truncate">{subtitle}</div>}
         </div>
-        <div className="notebook-mode" role="group" aria-label="View">
-          <button className={cx("btn ghost sm", mode === "html" && "active")} aria-pressed={mode === "html"} onClick={() => setMode("html")}
-            title="Show the HTML as a page"><MdiIcon name="language-html5" /> HTML</button>
-          <button className={cx("btn ghost sm", mode === "text" && "active")} aria-pressed={mode === "text"} onClick={() => setMode("text")}
-            title={canEdit ? "View and edit the HTML as text" : "View the HTML as text"}><MdiIcon name="code-tags" /> Text</button>
-        </div>
+        <ViewSwitch options={[
+          { value: "html", label: "HTML", icon: "language-html5", title: "Show the HTML as a page" },
+          { value: "text", label: "Text", icon: "code-tags", title: canEdit ? "View and edit the HTML as text" : "View the HTML as text" },
+        ]} value={mode} onChange={setMode} />
         <button className="btn primary sm" onClick={close}>{canEdit ? "Done" : "Close"}</button>
       </div>
       {tooBig && <TooLargeBanner text={tooBig} onDiscard={() => finish(false)} />}

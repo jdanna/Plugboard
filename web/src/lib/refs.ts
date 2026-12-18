@@ -6,6 +6,11 @@ import type { NotebookRefs, User } from "./types";
 
 export const NO_REFS: NotebookRefs = { rows: {}, boards: {}, notebooks: {}, panes: {}, files: {}, users: {} };
 
+const REF_KINDS = ["rows", "boards", "notebooks", "panes", "files", "users"] as const;
+/** `b` over `a`, kind by kind: titles of references just inserted (`b`) over the server's, or the reverse. */
+export const mergeRefs = (a: Partial<NotebookRefs>, b: Partial<NotebookRefs>): NotebookRefs =>
+  Object.fromEntries(REF_KINDS.map((k) => [k, { ...a[k], ...b[k] }])) as NotebookRefs;
+
 /** Titles for the text's references, as the reader may see them (none to ask for: no request). `ready`: here, or not coming. */
 export function useTextRefs(workspaceId: string | undefined, text: string): { refs: NotebookRefs; ready: boolean } {
   const wanted = !!workspaceId && /\{\{|\/api\/v1\/files\//.test(text);

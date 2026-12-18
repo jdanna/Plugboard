@@ -2,30 +2,28 @@
  *  full-screen editor that cells and the box open (`LongTextDialog`). The same references, images and files as notebooks;
  *  their titles come from `POST /workspaces/{id}/refs` for the reader. A lazy chunk (fields/editors.tsx `lazyNamed`), so
  *  TipTap stays out of the shell and the grid. */
+import { CopyIcon, DotsHorizontalIcon, DownloadIcon } from "@radix-ui/react-icons";
 import { Dialog } from "radix-ui";
 import { useCallback, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import { useNavigate } from "react-router";
 import { useRowParam } from "../board/context";
+import { TooLargeBanner } from "../components/TooLargeBanner";
+import { ActionMenu, type MenuEntry } from "../components/ui/menu";
+import { useToast } from "../components/ui/toast";
+import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { MdiIcon } from "../fields/icons";
+import { isPublic } from "../lib/api";
 import { textareaTabKeys } from "../lib/indent";
 import { PHONE, useMediaQuery } from "../lib/media";
-import { NO_REFS, useTextRefs } from "../lib/refs";
-import { readLocal, writeLocal } from "../lib/storage";
+import { mergeRefs, useTextRefs } from "../lib/refs";
 import type { NotebookRefs } from "../lib/types";
-import { cx, isEnter } from "../lib/util";
-import { NotebookEditor, PLACEHOLDER, type NotebookEditorHandle } from "./Editor";
+import { copy, isEnter } from "../lib/util";
+import { exportPdf } from "../pdf/request";
 import { ConflictBanner } from "./Conflict";
-import { TooLargeBanner } from "../components/TooLargeBanner";
+import { NotebookEditor, PLACEHOLDER, ReadOnlyText, type NotebookEditorHandle } from "./Editor";
+import { EDIT_MODES, rememberedMode, rememberMode, type EditMode } from "./modes";
 
-const MODE_KEY = "plugboard:notebook-mode";
 const same = (a: string, b: string) => a.trimEnd() === b.trimEnd();
-const noop = () => {};
-
-const merge = (a: NotebookRefs, b: Partial<NotebookRefs>): NotebookRefs => ({
-  rows: { ...a.rows, ...b.rows }, boards: { ...a.boards, ...b.boards }, notebooks: { ...a.notebooks, ...b.notebooks },
-  panes: { ...a.panes, ...b.panes }, files: { ...a.files, ...b.files },
-  users: { ...a.users, ...b.users },
-});
 
 /** Following a chip: rows open in the item panel (closing what's over it first), pages as pages. */
 /** `before` runs first and may answer false to stay (the long text editor asks about a change by someone else). */
@@ -49,8 +47,7 @@ export function LongTextBox({ value, workspaceId, onOpen, canEdit }: { value: st
   return (
     <div className="long-text-box" onClick={open}>
       <div className="long-text-box-scroll">
-        <NotebookEditor key={value} initial={value} refs={refs} canEdit={false} workspaceId={workspaceId} breaks toolbarSlot={null}
-          onChange={noop} onLoaded={noop} onLearn={noop} onUploading={noop} openRow={openRow} openBoard={openBoard} />
+        <ReadOnlyText key={value} body={value} refs={refs} workspaceId={workspaceId} breaks openRow={openRow} openBoard={openBoard} />
       </div>
       <button type="button" className="btn ghost icon sm long-text-expand" aria-label={canEdit ? "Edit in a larger view" : "Open in a larger view"}
         title={canEdit ? "Edit" : "Open"} onClick={(e) => { e.stopPropagation(); onOpen(); }}>
@@ -89,8 +86,8 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, tooLarge, 
 }) {
   const { refs: serverRefs } = useTextRefs(workspaceId, value);
   const [learned, setLearned] = useState<Partial<NotebookRefs>>({});
-  const refs = useMemo(() => merge(serverRefs, learned), [serverRefs, learned]);
-  const learn = useCallback((r: Partial<NotebookRefs>) => setLearned((l) => merge(merge(NO_REFS, l), r)), []);
+  const refs = useMemo(() => mergeRefs(serverRefs, learned), [serverRefs, learned]);
+  const learn = useCallback((r: Partial<NotebookRefs>) => setLearned((l) => mergeRefs(l, r)), []);
   const [uploads, setUploads] = useState(0);
   const onUploading = useCallback((n: number) => setUploads((u) => u + n), []);
 
@@ -102,15 +99,17 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, tooLarge, 
   const onChange = useCallback((md: string) => { latest.current = md; }, []);
 
   const phone = useMediaQuery(PHONE);
-  const [mode, setMode] = useState<"rich" | "markdown">(() => (!phone && readLocal(MODE_KEY) === "markdown" ? "markdown" : "rich"));
+  const [mode, setMode] = useState<EditMode>(() => (phone ? "rich" : rememberedMode()));
   const [source, setSource] = useState(value);
-  const switchMode = (next: "rich" | "markdown") => {
+  const switchMode = (next: EditMode) => {
     if (next === mode) return;
     if (next === "markdown") setSource(latest.current);
     else latest.current = editor.current?.setMarkdown(source) ?? source;
     setMode(next);
-    writeLocal(MODE_KEY, next);
+    rememberMode(next);
   };
+  /** The text as shown now, saved or not. */
+  const current = () => (mode === "markdown" ? source : latest.current);
 
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   const done = useRef(false);
@@ -141,6 +140,15 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, tooLarge, 
     return true;
   }, [uploads, mode, source, canEdit, value, finish, tooLarge]);
   const { openRow, openBoard } = useOpeners(close);
+  const toast = useToast();
+  // The item's name heads the PDF and the column's name stands under it; a cell outside an item has only the column's.
+  const menu: MenuEntry[] = [
+    !isPublic() && { label: "Export PDF", icon: <DownloadIcon />, onSelect: () => exportPdf({
+      kind: "long_text", name: subtitle ? `${subtitle} – ${title}` : title, title: subtitle || title, subtitle: subtitle ? title : undefined,
+      text: current(), workspaceId,
+    }) },
+    { label: "Copy Markdown", icon: <CopyIcon />, onSelect: () => void copy(current()).then(() => toast.info("Markdown copied"), (e) => toast.error("Couldn't copy the Markdown", e)) },
+  ];
 
   return (
     <Dialog.Content className="dialog long-text-dialog" aria-describedby={undefined}
@@ -164,14 +172,10 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, tooLarge, 
           <Dialog.Title className="dialog-title">{title}</Dialog.Title>
           {subtitle && <div className="long-text-sub truncate">{subtitle}</div>}
         </div>
-        {canEdit && !phone && (
-          <div className="notebook-mode" role="group" aria-label="View">
-            <button className={cx("btn ghost sm", mode === "rich" && "active")} aria-pressed={mode === "rich"} onClick={() => switchMode("rich")}
-              title="Edit as formatted text"><MdiIcon name="format-text" /> Editor</button>
-            <button className={cx("btn ghost sm", mode === "markdown" && "active")} aria-pressed={mode === "markdown"} onClick={() => switchMode("markdown")}
-              title="View and edit the Markdown"><MdiIcon name="language-markdown-outline" /> Markdown</button>
-          </div>
-        )}
+        {canEdit && !phone && <ViewSwitch options={EDIT_MODES} value={mode} onChange={switchMode} />}
+        <ActionMenu items={menu} align="end">
+          <button type="button" className="btn ghost icon sm" aria-label="Long text options" title="More"><DotsHorizontalIcon /></button>
+        </ActionMenu>
         <button className="btn primary sm" onClick={() => close()} disabled={uploads > 0}>{uploads > 0 ? "Uploading…" : canEdit ? "Done" : "Close"}</button>
       </div>
       {tooBig && <TooLargeBanner text={tooBig} onDiscard={() => finish(false)} />}

@@ -220,6 +220,19 @@ export const NotebookEditor = forwardRef<NotebookEditorHandle, {
   );
 });
 
+const noop = () => {};
+
+/** A text shown read-only, without a toolbar: the item panel's long text box and the PDF exports of notebooks and long
+ *  text. Chips open nothing unless `openRow` and `openBoard` say what. */
+export function ReadOnlyText({ body, refs, workspaceId, breaks = false, openRow = noop, openBoard = noop }: {
+  body: string; refs: NotebookRefs; workspaceId: string; breaks?: boolean; openRow?: (id: string) => void; openBoard?: (id: string) => void;
+}) {
+  return (
+    <NotebookEditor initial={body} refs={refs} canEdit={false} workspaceId={workspaceId} breaks={breaks} toolbarSlot={null}
+      onChange={noop} onLoaded={noop} onLearn={noop} onUploading={noop} openRow={openRow} openBoard={openBoard} />
+  );
+}
+
 const isInlineImage = (type: string) => type.startsWith("image/") && type !== "image/svg+xml";
 
 /** Images show only when they're Plugboard files; others become a link, so opening a notebook never calls other servers.
