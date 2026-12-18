@@ -7,7 +7,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { DropdownMenu, Popover } from "radix-ui";
 import { cloneElement, Suspense, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { TAB_COMMIT } from "../board/cellTab";
+import { TAB_COMMIT, type TabCommit } from "../board/cellTab";
 import { BoardContext, findField, useBoardCtx } from "../board/context";
 import { RefTextarea } from "../board/RefTextarea";
 import { FitItems } from "../components/ui/FitItems";
@@ -87,10 +87,11 @@ function onClearKey(e: KeyboardEvent, value: unknown, onChange: EditorProps["onC
 /** A search box over a list of choices: the body of the option, people and connection pickers. */
 export function SearchList({ q, setQ, placeholder, onEnter, onTab, chosen, empty, loading, stale = false, onClear, clearLabel = "Clear", showChosen = false, children }: {
   q: string; setQ: (q: string) => void; placeholder: string; onEnter?: () => void;
-  /** Tab out of the list commits the edit, as a text box does on blur (a single select's list). The choice that ↑ or
-   *  ↓ went to is picked. Without one, `onTab` runs: it picks what the typed text names. Without `onTab`, Tab only
+  /** Tab out of the list commits the edit, as a text box does on blur (a single select's list). It gets the choice
+   *  that ↑ or ↓ went to (its button), or nothing: then it picks what the typed text names. It runs after the focus
+   *  moved on, when the list can be out of the page already: it must not click the button. Without `onTab`, Tab only
    *  leaves the list. */
-  onTab?: () => void;
+  onTab?: (highlighted: HTMLElement | undefined) => void;
   /** The highlight starts on the chosen choice (a single select's). Without it, the first ↑ or ↓ goes to the first
    *  chosen choice. Either way the arrow keys start from the current value, not from the top of the list. */
   showChosen?: boolean;
@@ -160,17 +161,16 @@ export function SearchList({ q, setQ, placeholder, onEnter, onTab, chosen, empty
       } else onEnter?.();
     }
   };
-  // Tab from the list (board/cellTab.ts sends TAB_COMMIT before the focus moves on).
-  const tabCommit = useRef(() => {});
-  tabCommit.current = () => {
+  // Tab from the list (board/cellTab.ts sends TAB_COMMIT before the focus moves on, and runs the answer after).
+  const tabCommit = useRef((_ask: TabCommit) => {});
+  tabCommit.current = (ask) => {
     if (!onTab || stale) return;
     const el = moved.current && active >= 0 ? choices()[active] : undefined;
-    if (el) el.click();
-    else onTab();
+    ask.run = () => onTab(el);
   };
   useEffect(() => {
     const el = box.current;
-    const heard = () => tabCommit.current();
+    const heard = (e: Event) => { const ask = (e as CustomEvent<TabCommit | null>).detail; if (ask) tabCommit.current(ask); };
     el?.addEventListener(TAB_COMMIT, heard);
     return () => el?.removeEventListener(TAB_COMMIT, heard);
   }, []);
@@ -699,7 +699,7 @@ function OptionRow({ field, o, active, onToggle, canManage }: { field: Field; o:
     );
   }
   return (
-    <div className="option-btn option-row" data-active={active}>
+    <div className="option-btn option-row" data-active={active} data-option-id={o.id}>
       <button className="option-main" onClick={(e) => onToggle(e.detail === 0)}>
         <Pill color={o.color}>{o.label}</Pill>
         {active && <span className="check"><CheckIcon /></span>}
@@ -745,8 +745,13 @@ function OptionPicker({
   const canCreate = !!q.trim() && !exact && field.config.auto_create !== false;
   return (
     <SearchList q={q} setQ={setQ} placeholder={field.config.auto_create === false ? "Search…" : "Search or create…"} showChosen={!multiple}
-      // Tab with typed text that leaves one option picks it. It never creates an option: only Enter and a click do.
-      onTab={multiple ? undefined : () => { if (q.trim() && shown.length === 1) onToggle(shown[0].id, true); }}
+      // Tab picks the option that the arrow keys went to, else the one option that typed text leaves. It never creates
+      // an option: only Enter and a click do.
+      onTab={multiple ? undefined : (el) => {
+        const id = el?.closest<HTMLElement>(".option-row")?.dataset.optionId;
+        if (id) onToggle(id, true);
+        else if (!el && q.trim() && shown.length === 1) onToggle(shown[0].id, true);
+      }}
       onEnter={() => {
         if (shown.length === 1) onToggle(shown[0].id);
         else if (canCreate) onCreate(q.trim());

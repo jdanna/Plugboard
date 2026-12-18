@@ -9,9 +9,13 @@
 
 const EDIT = "[data-cell-edit]";
 /** The event that Tab sends into a cell's open popover before the focus leaves it. A picker's list hears it and
- *  commits what the keys chose in it (fields/editors.tsx `SearchList`), as a text box commits on blur. The table's
- *  and the list's Tab handlers run in the capture phase and stop the key, so the popover never sees the keydown. */
+ *  gives back, in `detail.run`, the commit of what the keys chose in it (fields/editors.tsx `SearchList`), as a text
+ *  box commits on blur. Tab runs it after the focus moved on. The list must not wait for a second event: the focus
+ *  can take the list out of the page at once (the next cell's popover parts mount in a `flushSync`, which also
+ *  closes this popover), and a list that is gone hears nothing. The table's and the list's Tab handlers run in the
+ *  capture phase and stop the key, so the popover never sees the keydown. */
 export const TAB_COMMIT = "cell-tab-commit";
+export interface TabCommit { run?: () => void }
 const FOCUSABLE_IN = 'input:not([type="hidden"]), textarea, button, [tabindex="0"], [role="checkbox"]';
 
 /** The cell (`.cell`) of an event's target. A cell's popover is in a portal: its trigger names it (`aria-controls`). */
@@ -75,10 +79,12 @@ function tabFrom(e: React.KeyboardEvent, scopeOf: (cell: HTMLElement) => Element
   const scope = cell && scopeOf(cell);
   if (!cell || !scope) return false;
   const step = e.shiftKey ? -1 : 1;
-  // The commit comes after the focus moved on. The popover is still in the page then, and it closes as it does on
-  // any Tab: because the focus left it. A commit first closed it another way, and in Safari the next cell's popover
-  // then opened without the focus.
-  const commit = () => { if (!cell.contains(target)) target.dispatchEvent(new CustomEvent(TAB_COMMIT, { bubbles: true })); };
+  // The list says now what Tab commits, while it is in the page. The commit itself comes after the focus moved on:
+  // the popover then closes as it does on any Tab, because the focus left it. A commit first closed it another way,
+  // and the next cell's popover then opened without the focus.
+  const asked: TabCommit = {};
+  if (!cell.contains(target)) target.dispatchEvent(new CustomEvent<TabCommit>(TAB_COMMIT, { bubbles: true, detail: asked }));
+  const commit = () => asked.run?.();
   for (const to of next(cell, scope, step)) {
     if (!to) continue;
     const done = to.classList.contains("cell") ? activateCell(to) : (to.focus(), document.activeElement === to);
