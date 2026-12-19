@@ -199,3 +199,14 @@ export function sharedPicks<V>(boards: Board[], given: Record<string, V>[], pick
     return out;
   });
 }
+
+/** The columns that link board `i` (0: the primary) to the other boards of "New item": the widget's link columns on that
+ *  side (a connection, its two-way inverse, or the column a match reads), then the board's other connections to one of
+ *  `boards`. The form always shows them. */
+export function linkColumns(links: Link[], boards: Board[], i: number): string[] {
+  const own = i ? [links[i - 1]] : links;
+  const ids = own.map((l) => (l.kind === "match" ? (i ? l.other.id : l.primary.id) : linkField(l, !i)));
+  const others = new Set(boards.filter((_, j) => j !== i).map((b) => b.id));
+  for (const f of boards[i].fields) if (linksBoards(f.type) && others.has(f.config.target_board_id)) ids.push(f.id);
+  return [...new Set(ids.filter((id): id is string => !!id))];
+}

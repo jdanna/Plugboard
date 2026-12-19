@@ -6,7 +6,7 @@ import { subitemItems } from "./Calendar";
 import { lastDay, layoutWeek, monthWeeks, periodRows, shiftPeriod, type CalItem } from "./calendarLayout";
 import { chartData, heatPercent, MAX_CATEGORIES, MAX_SERIES, niceTicks, pieNote, pieSlices, type SourceRows } from "./chartData";
 import { addTargets, combineColumns, combinedBoard, combinedRows, matchColumns, NAME, rekeyView, sortRows, sourceFilters, toManual, withSources, writeTarget, type Combined } from "./combine";
-import { correlate, correlateAll, createLinked, linkedColumns, linkField, linkOf, sharedPicks, unmatched, type Link } from "./correlate";
+import { correlate, correlateAll, createLinked, linkColumns, linkedColumns, linkField, linkOf, sharedPicks, unmatched, type Link } from "./correlate";
 import { GROUP, type CombineWidget, type Source, type Widget } from "./types";
 import { closeGaps, GAP, isNearView, SHADED, tighten } from "./WidgetGrid";
 
@@ -426,6 +426,24 @@ describe("correlate", () => {
     // A value given on the form itself stays, and an empty pick fills in nothing
     expect(sharedPicks(boards, [{}, { client: pick }, { buyer: { raw: [], shown: [] } }, {}], picks, empty)[2]).toEqual({});
     expect(sharedPicks(boards, [{}, { client: { raw: [], shown: [] } }, {}, {}], picks, empty)).toEqual([{}, {}, {}, {}]);
+  });
+
+  it("names each form's link columns: the widget's on that side, then other connections to the dialog's boards", () => {
+    const deals = board("deals", [field("dname", "text"), field("buyer", "connection", { target_board_id: "clients" }),
+      field("ref", "connection", { target_board_id: "people" }), field("elsewhere", "connection", { target_board_id: "zzz" })]);
+    const two = board("clients", [field("cname", "text"), field("domain", "text"), field("back", "connection", { target_board_id: "people", two_way: true, inverse_field_id: "client" })]);
+    const backward: Link = { kind: "backward", field: people.fields[1] };
+    const match: Link = { kind: "match", primary: two.fields[1], other: deals.fields[0] };
+    const boards = [two, people, deals];
+    // The primary: a match's own column, then its connection to another board of the dialog (the backward link is one-way:
+    // no inverse)
+    expect(linkColumns([backward, match], boards, 0)).toEqual(["domain", "back"]);
+    // A two-way link names its inverse on the primary
+    const twoWay: Link = { kind: "backward", field: field("client", "connection", { target_board_id: "clients", two_way: true, inverse_field_id: "back" }) };
+    expect(linkColumns([twoWay], [two, people], 0)).toEqual(["back"]);
+    // Another board: its link to the primary, then its connection to another board; never one outside the dialog
+    expect(linkColumns([backward, match], boards, 1)).toEqual(["client"]);
+    expect(linkColumns([backward, match], boards, 2)).toEqual(["dname", "buyer", "ref"]);
   });
 });
 

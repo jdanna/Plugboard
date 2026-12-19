@@ -6,7 +6,9 @@
  *  the line's primary item (unless the primary is checked too, which makes a new one as usual), and a primary item, on
  *  a line of another board's unmatched item, to that item. A connection the new item makes to one of those shows on its
  *  form, filled in. A connection picked on one form fills in the other boards' forms: each board's one column to the
- *  same board takes it (`sharedPicks`), unless a value was given there. It leaves their checkboxes as they are. */
+ *  same board takes it (`sharedPicks`), unless a value was given there. It leaves their checkboxes as they are. Each form
+ *  shows its board's link columns (`linkColumns`) among the widget's columns, in the board's column order; one that
+ *  createLinked sets reads as a note, not an editor. */
 import { Cross2Icon, PlusIcon } from "@radix-ui/react-icons";
 import { useCallback, useRef, useState } from "react";
 import type { BoardCtx } from "../board/context";
@@ -18,7 +20,7 @@ import { useApiAction } from "../lib/hooks";
 import type { Field, Row } from "../lib/types";
 import { cx, MOD_KEY } from "../lib/util";
 import { sourceColumns, type SourceRows } from "./chartData";
-import { createLinked, linkedColumns, linkField, sharedPicks, type Linked, type Picks } from "./correlate";
+import { createLinked, linkColumns, linkedColumns, linkField, sharedPicks, type Linked, type Picks } from "./correlate";
 import { DraftForm, draftFields, draftValues, type Draft } from "./draft";
 
 export function NewItemDialog({ primary, others, ctx, members, parent, onClose }: {
@@ -66,13 +68,18 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
     setDrafts((all) => at(all, i, update(all[i])));
   };
 
-  // The widget's columns for each board (less the linking ones createLinked sets), the filled-in connections first (the
-  // line's, and those of picks on other forms), and
-  // with "Show N more" the board's others.
+  // Each board's form, in the board's column order: the widget's columns, its link columns and the other filled-in
+  // connections (the line's, and those of picks on other forms); with "Show N more" the board's others. A link column
+  // that createLinked sets shows a note (`notes`) and isn't written from the form (`writes`).
   const formOf = (i: number) => {
-    const skip = linkedColumns(links, i, on);
-    const first = [...data[i].board.fields.filter((f) => filled[i][f.id] || shared[i][f.id]), ...sourceColumns(data[i])];
-    return draftFields(data[i].board, first, more[i], (f) => !skip.includes(f.id));
+    const board = data[i].board, set = linkedColumns(links, i, on);
+    const showing = new Set([...linkColumns(links, data.map((d) => d.board), i), ...sourceColumns(data[i]).map((f) => f.id)]);
+    const first = board.fields.filter((f) => showing.has(f.id) || filled[i][f.id] || shared[i][f.id]);
+    const { fields, hidden } = draftFields(board, first, more[i]);
+    // On another board, its link to the primary; on the primary, a forward link to the board it points at.
+    const madeFor = (id: string) => (i ? 0 : links.findIndex((l) => l.kind === "forward" && l.field.id === id) + 1);
+    const notes = Object.fromEntries(set.map((id) => [id, `The new ${data[madeFor(id)].board.name} item`]));
+    return { fields, hidden, notes, writes: fields.filter((f) => !set.includes(f.id)) };
   };
 
   const create = async () => {
@@ -83,7 +90,7 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
     const update = (row: Row, values: Record<string, unknown>) => api.patch<Row>(`/rows/${row.id}`, { values });
     setBusy(true);
     const done = await run(async () => {
-      await createLinked(links, make, data.map((_, i) => (on[i] ? draftValues(draftOf(i), formOf(i).fields) : null)), keyText,
+      await createLinked(links, make, data.map((_, i) => (on[i] ? draftValues(draftOf(i), formOf(i).writes) : null)), keyText,
         parent && { primary: there, others: olds, update });
       return true;
     }, { failed: count > 1 ? "Couldn't create the items" : "Couldn't create the item",
@@ -95,7 +102,7 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
   };
 
   const side = (i: number) => {
-    const { fields, hidden } = formOf(i);
+    const { fields, hidden, notes } = formOf(i);
     return (
       <section key={i} className={cx("pair-side", !checked[i] && "off")}>
         <div className="row pair-head">
@@ -108,7 +115,7 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
             </button>
           )}
         </div>
-        <DraftForm board={data[i].board} ctx={ctx(data[i])} fields={fields} hidden={hidden} more={more[i]} setMore={(v) => setMore(at(more, i, v))}
+        <DraftForm board={data[i].board} ctx={ctx(data[i])} fields={fields} hidden={hidden} notes={notes} more={more[i]} setMore={(v) => setMore(at(more, i, v))}
           draft={draftOf(i)} setDraft={setDraft(i)} off={!checked[i]} />
       </section>
     );

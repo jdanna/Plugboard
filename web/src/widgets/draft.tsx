@@ -36,8 +36,9 @@ export const draftRow = (boardId: string, draft: Draft) =>
 export const draftValues = (draft: Draft, fields: Field[]) =>
   Object.fromEntries(fields.filter((f) => draft[f.id] && !isEmptyValue(draft[f.id].raw)).map((f) => [f.id, draft[f.id].raw]));
 
-export function DraftForm({ board, ctx, fields, hidden, more, setMore, draft, setDraft, off }: {
-  board: Board; ctx: BoardCtx; fields: Field[]; hidden: Field[]; more: boolean; setMore: (v: boolean) => void;
+/** `notes`: columns that show a text in place of their editor, by column id (a value set on Create, not typed here). */
+export function DraftForm({ board, ctx, fields, hidden, notes = {}, more, setMore, draft, setDraft, off }: {
+  board: Board; ctx: BoardCtx; fields: Field[]; hidden: Field[]; notes?: Record<string, string>; more: boolean; setMore: (v: boolean) => void;
   draft: Draft; setDraft: (update: (d: Draft) => Draft) => void; off?: boolean;
 }) {
   const fake = draftRow(board.id, draft);
@@ -49,9 +50,11 @@ export function DraftForm({ board, ctx, fields, hidden, more, setMore, draft, se
             const { Editor, panelCenter } = fieldUI(f.type);
             return (
               <PropRow key={f.id} name={f.name} type={f.type} icon={f.icon}>
-                <div className={cx("cell", panelCenter && "center")} style={{ width: "100%" }}>
-                  <Editor field={f} row={fake} mode="panel" value={draft[f.id]?.shown ?? null}
-                    onChange={async (raw, shown) => setDraft((d) => ({ ...d, [f.id]: { raw, shown: shown ?? raw } }))} />
+                <div className={cx("cell", panelCenter && !notes[f.id] && "center")} style={{ width: "100%" }}>
+                  {notes[f.id] ? <span className="hint">{notes[f.id]}</span> : (
+                    <Editor field={f} row={fake} mode="panel" value={draft[f.id]?.shown ?? null}
+                      onChange={async (raw, shown) => setDraft((d) => ({ ...d, [f.id]: { raw, shown: shown ?? raw } }))} />
+                  )}
                 </div>
               </PropRow>
             );
