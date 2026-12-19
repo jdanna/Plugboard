@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { BrandMark } from "../components/ui/BrandMark";
 import { HoverScroll } from "../components/ui/HoverScroll";
+import { ChangelogDialog, changelogAvailable } from "../edition";
 import { Avatar, Spinner } from "../components/ui/primitives";
 import { api } from "../lib/api";
 import { useApiAction, useInbox } from "../lib/hooks";
@@ -32,6 +33,8 @@ export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
   const [open, setOpen] = useState(false);
   /** The product update whose whole text shows. */
   const [shown, setShown] = useState<string | null>(null);
+  /** The full changelog (a dialog of its own: the list closes when it opens). */
+  const [changelog, setChangelog] = useState(false);
   const inbox = useInbox();
   const qc = useQueryClient();
   const run = useApiAction();
@@ -69,6 +72,7 @@ export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
   };
 
   return (
+    <>
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
         <button className="btn ghost icon inbox-bell" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"} title="Notifications">
@@ -115,8 +119,15 @@ export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
               </button>
             )}
           </HoverScroll>
+          {changelogAvailable && (
+            <div className="inbox-foot">
+              <button className="btn ghost sm" onClick={() => { setOpen(false); setChangelog(true); }}>Full changelog</button>
+            </div>
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+    <ChangelogDialog open={changelog} onOpenChange={setChangelog} />
+    </>
   );
 }

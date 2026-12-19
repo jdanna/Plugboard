@@ -17,6 +17,12 @@ export function noteResponse(_res: Response) {}
 /** Which build serves the workspace (the hosted beta channel): always the one build. */
 export const useChannel = () => "stable";
 
+/** The full changelog of Plugboard updates (the hosted bell's link): none. */
+export const changelogAvailable = false;
+export function ChangelogDialog(_: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  return null;
+}
+
 /** A page in place of the whole app (the hosted rule "Require two-step verification"): none. */
 export const useEditionGate = (_me: Me | undefined): null => null;
 
