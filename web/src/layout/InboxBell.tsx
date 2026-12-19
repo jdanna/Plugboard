@@ -3,6 +3,7 @@ import { useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { Popover } from "radix-ui";
 import { useState } from "react";
 import { useNavigate } from "react-router";
+import { BrandMark } from "../components/ui/BrandMark";
 import { HoverScroll } from "../components/ui/HoverScroll";
 import { Avatar, Spinner } from "../components/ui/primitives";
 import { api } from "../lib/api";
@@ -11,7 +12,7 @@ import type { Inbox, InboxItem, InboxKind } from "../lib/types";
 import { cx, timeAgo } from "../lib/util";
 import { useWorkspace } from "./workspace";
 
-const VERB: Record<InboxKind, string> = {
+const VERB: Record<Exclude<InboxKind, "plugboard_update">, string> = {
   mention: "mentioned you on",
   assigned: "assigned you to",
   comment_reply: "replied to your comment on",
@@ -29,6 +30,8 @@ export function inboxHref(n: InboxItem): string {
 /** The notifications bell: unread count, and a list that marks what you open as read. */
 export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
   const [open, setOpen] = useState(false);
+  /** The product update whose whole text shows. */
+  const [shown, setShown] = useState<string | null>(null);
   const inbox = useInbox();
   const qc = useQueryClient();
   const run = useApiAction();
@@ -56,6 +59,11 @@ export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
   };
   const follow = (n: InboxItem) => {
     if (!n.read) markRead([n.id]);
+    // A product update has no page: it opens its whole text in the list.
+    if (n.update) {
+      setShown(shown === n.id ? null : n.id);
+      return;
+    }
     setOpen(false);
     navigate(inboxHref(n));
   };
@@ -78,14 +86,24 @@ export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
           <HoverScroll className="inbox-list">
             {inbox.isLoading && <Spinner />}
             {!inbox.isLoading && !items.length && <div className="empty">Nothing yet. Mentions, assignments and replies show up here.</div>}
-            {items.map((n) => (
+            {items.map((n) => n.update ? (
+              <button key={n.id} className={cx("inbox-item", "inbox-update", !n.read && "unread")} onClick={() => follow(n)} aria-expanded={shown === n.id}>
+                <BrandMark className="inbox-brand" />
+                <span className="inbox-text">
+                  <span className="inbox-title"><strong>{n.update.title}</strong></span>
+                  {n.update.body && <span className={cx("inbox-excerpt", "inbox-body", shown === n.id && "whole")}>{n.update.body}</span>}
+                  <span className="hint truncate">Plugboard update · {timeAgo(n.created_at)}</span>
+                </span>
+                {!n.read && <span className="inbox-dot" aria-label="Unread" />}
+              </button>
+            ) : (
               <button key={n.id} className={cx("inbox-item", !n.read && "unread")} onClick={() => follow(n)}>
                 <Avatar name={n.actor.name} image={n.actor.image} seed={n.actor.id ?? n.actor.name} />
                 <span className="inbox-text">
-                  <span className="inbox-title"><strong>{n.actor.name}</strong> {n.row ? VERB[n.kind] : "mentioned you in"} <strong>{n.row ? n.row.title || "Untitled" : n.notebook?.name}</strong></span>
+                  <span className="inbox-title"><strong>{n.actor.name}</strong> {n.row && n.kind !== "plugboard_update" ? VERB[n.kind] : "mentioned you in"} <strong>{n.row ? n.row.title || "Untitled" : n.notebook?.name}</strong></span>
                   {n.excerpt && <span className="inbox-excerpt">{n.excerpt}</span>}
                   <span className="hint truncate">
-                    {n.row ? n.row.board_name : "Notebook"}{n.workspace.id !== workspace?.id ? ` · ${n.workspace.name}` : ""} · {timeAgo(n.created_at)}
+                    {n.row ? n.row.board_name : "Notebook"}{n.workspace && n.workspace.id !== workspace?.id ? ` · ${n.workspace.name}` : ""} · {timeAgo(n.created_at)}
                   </span>
                 </span>
                 {!n.read && <span className="inbox-dot" aria-label="Unread" />}

@@ -1,16 +1,19 @@
 /** api/routes/inbox.py, mounted at /api/v1. The bell: a person's in-app notifications (services/notifications.ts writes
  *  them). Each page is checked against what the reader can see now, so an item on a row or notebook they've lost access to
- *  (or one in the trash) drops out. */
+ *  (or one in the trash) drops out. Product updates (`update_notice`, services/updates.ts) belong to no workspace: they
+ *  are in the same list, newest first, and every one of the reader's own shows. They are for the person in the app: a
+ *  request with an API key does not see them, count them or mark them read (`seesUpdates`). */
 import { Hono } from "hono";
 import { z } from "zod";
 import type { Ctx } from "../../ctx";
 import { ids, nowIso } from "../../db/sql";
-import type { Board, Notebook, Notification, Row, User, Workspace } from "../../models";
+import type { Board, Notebook, Notification, Row, UpdateNotice, User, Workspace } from "../../models";
 import { requireBoard, requireNotebook, rowGate } from "../../services/access";
 import type { Actor } from "../../services/actor";
 import { NotFound } from "../../services/errors";
 import { notifyUser } from "../../services/events";
 import { DataGraph } from "../../services/graph";
+import { UPDATE_KIND } from "../../services/updates";
 import type { HonoEnv } from "../app";
 import { accountUser } from "../deps";
 import { body, query } from "../validate";
@@ -29,6 +32,11 @@ const InboxReadIn = z.object({ ids: z.array(Uuid).max(500).default([]), all: z.b
  *  the check, so the cost stays bounded. */
 export const UNREAD_CHECKED = 200;
 
+/** Whether the caller gets product updates: a person signed in, not an API key. */
+export function seesUpdates(actor: Actor): boolean {
+  return actor.type === "user";
+}
+
 /** The unread count: the unread notifications on a live row or notebook that the reader can open now. Only the newest
  *  `UNREAD_CHECKED` get the access check (the same check as the list); the rest count as they are. */
 function unread(ctx: Ctx, userId: string, actor: Actor): number {
@@ -38,9 +46,15 @@ function unread(ctx: Ctx, userId: string, actor: Actor): number {
   const [rows] = visible(ctx, actor, newest);
   const notebooks = visibleNotebooks(ctx, actor, newest);
   const seen = newest.filter((n) => (n.row_id && rows.has(n.row_id)) || (n.notebook_id && notebooks.has(n.notebook_id))).length;
-  if (newest.length < UNREAD_CHECKED) return seen;
-  return seen + Math.max(0, Number(ctx.db.value(`SELECT count(*) ${live}`, userId)) - UNREAD_CHECKED);
+  const updates = seesUpdates(actor) ? Number(ctx.db.value("SELECT count(*) FROM update_notice WHERE user_id = ? AND read_at IS NULL", userId)) : 0;
+  if (newest.length < UNREAD_CHECKED) return seen + updates;
+  return seen + updates + Math.max(0, Number(ctx.db.value(`SELECT count(*) ${live}`, userId)) - UNREAD_CHECKED);
 }
+
+/** Newest first, as the list shows them. The hosted service's merge of several objects' inboxes sorts with it too
+ *  (src/saas/cells/forward.ts `mergeInbox`). */
+export const newestFirst = (a: { created_at: string; id: string }, b: { created_at: string; id: string }): number =>
+  a.created_at === b.created_at ? (a.id < b.id ? 1 : a.id > b.id ? -1 : 0) : a.created_at < b.created_at ? 1 : -1;
 
 /** The rows (and their boards) of `items` the reader can open now: live rows on boards they see, through the row gate. */
 function visible(ctx: Ctx, actor: Actor, items: Notification[]): [Map<string, Row>, Map<string, Board>] {
@@ -90,13 +104,22 @@ router.get("/me/inbox", (c) => {
   const params: (string | number)[] = [user.id];
   if (before) {
     const [at, id] = before.includes("~") ? before.split("~") : [null, before];
-    const mark = at ? { created_at: at, id, user_id: user.id } : ctx.db.get<Notification>("notification", id);
+    const mark = at ? { created_at: at, id, user_id: user.id } : ctx.db.get<Notification>("notification", id) ?? ctx.db.get<UpdateNotice>("update_notice", id);
     if (mark && mark.user_id === user.id) {
       where += " AND (created_at < ? OR (created_at = ? AND id < ?))";
       params.push(mark.created_at, mark.created_at, mark.id);
     }
   }
-  const page = ctx.db.all<Notification>("notification", `SELECT * FROM notification WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`, ...params, limit);
+  const fetched = ctx.db.all<Notification>("notification", `SELECT * FROM notification WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`, ...params, limit);
+  const notes = seesUpdates(actor)
+    ? ctx.db.all<UpdateNotice>("update_notice", `SELECT * FROM update_notice WHERE ${where} ORDER BY created_at DESC, id DESC LIMIT ?`, ...params, limit)
+    : [];
+  // The two lists as one: the newest `limit` of both. Either table can hold more when its own list is full.
+  const merged = [...fetched.map((n) => ({ n, u: null })), ...notes.map((u) => ({ n: null, u }))]
+    .sort((a, b) => newestFirst((a.n ?? a.u)!, (b.n ?? b.u)!));
+  const listed = merged.slice(0, limit);
+  const more = merged.length > limit || fetched.length === limit || notes.length === limit;
+  const page = listed.flatMap((x) => (x.n ? [x.n] : []));
   const [rows, boards] = visible(ctx, actor, page);
   const notebooks = visibleNotebooks(ctx, actor, page);
   const g = new DataGraph(ctx);
@@ -110,7 +133,15 @@ router.get("/me/inbox", (c) => {
   const workspaces = byId<Workspace>("workspace", page.map((n) => n.workspace_id));
   const actors = byId<User>("user", page.map((n) => n.actor_id));
   const items: Record<string, unknown>[] = [];
-  for (const n of page) {
+  for (const { n: found, u } of listed) {
+    if (u) {
+      items.push({
+        id: u.id, kind: UPDATE_KIND, read: u.read_at !== null, created_at: u.created_at, excerpt: null, comment_id: null, row: null, notebook: null,
+        workspace: null, actor: { id: null, name: "Plugboard", image: null }, update: { title: u.title, body: u.body },
+      });
+      continue;
+    }
+    const n = found!;
     const row = n.row_id ? rows.get(n.row_id) : undefined;
     const nb = n.notebook_id ? notebooks.get(n.notebook_id) : undefined;
     if (!row && !nb) continue;
@@ -123,10 +154,10 @@ router.get("/me/inbox", (c) => {
       row: row && shown ? { id: row.id, title: g.title(row), board_id: shown.id, board_name: shown.name } : null,
       notebook: nb ? { id: nb.id, name: nb.name } : null,
       workspace: { id: n.workspace_id, name: ws ? ws.name : "" },
-      actor: { id: n.actor_id, name: a?.name || n.actor_label || "Someone", image: a ? a.image : null },
+      actor: { id: n.actor_id, name: a?.name || n.actor_label || "Someone", image: a ? a.image : null }, update: null,
     });
   }
-  return c.json({ unread: unread(ctx, user.id, actor), items, next: page.length === limit ? page[page.length - 1].id : null });
+  return c.json({ unread: unread(ctx, user.id, actor), items, next: more && listed.length ? (listed[listed.length - 1].n ?? listed[listed.length - 1].u)!.id : null });
 });
 
 /** Mark notifications read: `ids`, or every one (`all`). */
@@ -136,9 +167,12 @@ router.post("/me/inbox/read", async (c) => {
   const b = await body(c, InboxReadIn);
   if (b.all || b.ids.length) {
     ctx.db.tx(() => {
-      const n = b.all
-        ? ctx.db.run("UPDATE notification SET read_at = ? WHERE user_id = ? AND read_at IS NULL", nowIso(), user.id)
-        : ctx.db.run("UPDATE notification SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (SELECT value FROM json_each(?))", nowIso(), user.id, ids(b.ids));
+      let n = 0;
+      for (const table of seesUpdates(actor) ? ["notification", "update_notice"] : ["notification"]) {
+        n += b.all
+          ? ctx.db.run(`UPDATE ${table} SET read_at = ? WHERE user_id = ? AND read_at IS NULL`, nowIso(), user.id)
+          : ctx.db.run(`UPDATE ${table} SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (SELECT value FROM json_each(?))`, nowIso(), user.id, ids(b.ids));
+      }
       if (n) notifyUser(ctx, user.id);
     });
   }

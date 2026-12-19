@@ -70,7 +70,7 @@ export const CHANGED_KEY = "data_changed";
  *  export leaves out. A table that is not named here counts as data. A write that names no table we can read counts too. */
 const QUIET_TABLES = new Set([
   "_meta", "_schema", "seq", "job", "session", "verification", "password_reset", "api_key", "account", "twofactor", "passkey",
-  "row_dirty", "board_dirty", "board_cache", "board_change", "audit_event", "automation_run", "webhook_delivery", "notification",
+  "row_dirty", "board_dirty", "board_cache", "board_change", "audit_event", "automation_run", "webhook_delivery", "notification", "update_notice",
   "external_record", "integration_connection", "integration_identity", "integration_usage", "user_setting", "nav_position", "user_dashboard",
   "instance_setting", "invite", "field_width", "webhook_subscription",
 ]);

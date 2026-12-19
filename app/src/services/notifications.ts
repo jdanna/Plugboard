@@ -34,6 +34,14 @@ export const KEYS: Record<Channel, Set<string>> = {
   inapp: new Set(TYPES.filter((t) => t.channels.includes(INAPP)).map((t) => t.key)),
 };
 export const DEFAULT: Record<Channel, boolean> = { email: false, inapp: true };
+
+/** Add a type that an edition sends (the hosted service's "Plugboard updates": src/saas/changelog.ts). It shows on
+ *  Profile → Notifications and takes a switch like the shared types. Call it when the module loads. */
+export function registerType(type: (typeof TYPES)[number]): void {
+  if (TYPES.some((t) => t.key === type.key)) return;
+  TYPES.push(type);
+  for (const ch of type.channels) KEYS[ch].add(type.key);
+}
 /** Which kind an event is about for someone who qualifies for several (mentioned on their own item: a mention). */
 export const PRIORITY = ["mention", "comment_reply", "assigned", "item_comment"] as const;
 
@@ -89,6 +97,11 @@ function enabled(ctx: Ctx, userIds: Iterable<string>, channel: Channel): Map<str
 function users(ctx: Ctx, userIds: Iterable<string>): User[] {
   const list = [...new Set(userIds)];
   return list.length ? ctx.db.all<User>("user", 'SELECT * FROM "user" WHERE id IN (SELECT value FROM json_each(?))', ids(list)) : [];
+}
+
+/** Active users among `userIds` who have `key` on in the bell. */
+export function inAppOn(ctx: Ctx, userIds: Iterable<string>, key: string): string[] {
+  return [...enabled(ctx, userIds, INAPP)].filter(([, on]) => on.has(key)).map(([u]) => u);
 }
 
 /** Users to email about `key`. */

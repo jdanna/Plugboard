@@ -5820,8 +5820,10 @@ export interface components {
         };
         /**
          * InboxItem
-         * @description `kind`: "mention", "assigned", "comment_reply" or "item_comment". About a `row` or (a mention) a `notebook`. `excerpt`: the
-         *     comment, or the line mentioning the reader, as text (mentions as @Name).
+         * @description `kind`: "mention", "assigned", "comment_reply", "item_comment" or "plugboard_update". About a `row` or (a mention) a `notebook`. `excerpt`: the
+         *     comment, or the line mentioning the reader, as text (mentions as @Name). A "plugboard_update" is a product update of the server:
+         *     it belongs to no workspace (`workspace`, `row` and `notebook` are null), and `update` holds its title and text. A request
+         *     with an API key gets no such items.
          */
         InboxItem: {
             actor: components["schemas"]["CommentAuthor"];
@@ -5839,7 +5841,18 @@ export interface components {
             /** Read */
             read: boolean;
             row: components["schemas"]["InboxRow"] | null;
-            workspace: components["schemas"]["InboxWorkspace"];
+            workspace: components["schemas"]["InboxWorkspace"] | null;
+            update: components["schemas"]["InboxUpdate"] | null;
+        };
+        /**
+         * InboxUpdate
+         * @description A product update in the bell: its title and its text (plain text, lines kept).
+         */
+        InboxUpdate: {
+            /** Body */
+            body: string;
+            /** Title */
+            title: string;
         };
         /** InboxNotebook */
         InboxNotebook: {

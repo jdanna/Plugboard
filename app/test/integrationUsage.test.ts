@@ -96,6 +96,7 @@ describe("poll intervals", () => {
     }
     db.run("DROP TABLE integration_usage");
     db.run("ALTER TABLE integration_connection DROP COLUMN last_hook_at");
+    db.run("DROP TABLE update_notice");
     db.run("DELETE FROM _schema WHERE version >= 17");
     db.migrate();
     const poll = (id: string) => db.get<IntegrationConnection>("integration_connection", id)!.settings.poll_minutes;

@@ -177,8 +177,9 @@ export interface RecordValue { id: string; name: string; status: string | null; 
 export type Webhook = S["Webhook"];
 export type Comment = S["Comment"];
 
-export type InboxKind = "mention" | "assigned" | "comment_reply" | "item_comment";
-/** A notification in the bell; `row` (or `notebook`) is as the reader sees it now (subitems give their parent board). */
+export type InboxKind = "mention" | "assigned" | "comment_reply" | "item_comment" | "plugboard_update";
+/** A notification in the bell; `row` (or `notebook`) is as the reader sees it now (subitems give their parent board).
+ *  A "plugboard_update" is a product update: no workspace, row or notebook, and `update` holds its title and text. */
 export interface InboxItem extends Omit<S["InboxItem"], "kind"> { kind: InboxKind }
 /** A page of the bell: `next` is the `before` for the following page. */
 export interface Inbox extends Omit<S["Inbox"], "items"> { items: InboxItem[] }

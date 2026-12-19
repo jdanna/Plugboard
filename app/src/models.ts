@@ -406,6 +406,19 @@ export interface Notification {
   read_at: string | null;
 }
 
+/** A product update in a person's bell (migration 18, src/services/updates.ts): one entry of the server's changelog. */
+export interface UpdateNotice {
+  id: string;
+  user_id: string;
+  /** The changelog entry's id. One row for each person and entry. */
+  entry_id: string;
+  title: string;
+  body: string;
+  /** When the entry was released on this customer's channel. */
+  created_at: string;
+  read_at: string | null;
+}
+
 export interface IntegrationConnection {
   id: string;
   workspace_id: string;

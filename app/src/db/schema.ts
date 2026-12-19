@@ -713,6 +713,21 @@ UPDATE integration_connection SET settings = json_set(settings, '$.poll_minutes'
   WHERE json_extract(settings, '$.poll_minutes') < 10;
 `,
   },
+  {
+    // Product updates in the bell (src/services/updates.ts): one row for each person and entry of the server's
+    // changelog. It belongs to no workspace, so it is not a `notification` row (that one needs a workspace). The unique
+    // pair makes a second delivery of the same entry do nothing.
+    version: 18,
+    name: "update_notice",
+    sql: `
+CREATE TABLE update_notice (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE, entry_id TEXT NOT NULL,
+  title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, read_at TEXT,
+  UNIQUE (user_id, entry_id)
+);
+CREATE INDEX ix_update_notice_user_created ON update_notice(user_id, created_at DESC);
+`,
+  },
 ];
 
 function addTo(key: string, amount: string): string {

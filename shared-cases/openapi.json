@@ -5519,7 +5519,7 @@
    },
    "InboxItem": {
     "additionalProperties": false,
-    "description": "`kind`: \"mention\", \"assigned\", \"comment_reply\" or \"item_comment\". About a `row` or (a mention) a `notebook`. `excerpt`: the\ncomment, or the line mentioning the reader, as text (mentions as @Name).",
+    "description": "`kind`: \"mention\", \"assigned\", \"comment_reply\", \"item_comment\" or \"plugboard_update\". About a `row` or (a mention) a `notebook`. `excerpt`: the\ncomment, or the line mentioning the reader, as text (mentions as @Name). A \"plugboard_update\" is a product update of the server:\nit belongs to no workspace (`workspace`, `row` and `notebook` are null), and `update` holds its title and text. A request\nwith an API key gets no such items.",
     "properties": {
      "actor": {
       "$ref": "#/components/schemas/CommentAuthor"
@@ -5583,7 +5583,24 @@
       ]
      },
      "workspace": {
-      "$ref": "#/components/schemas/InboxWorkspace"
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/InboxWorkspace"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "update": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/InboxUpdate"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [
@@ -5596,9 +5613,30 @@
      "row",
      "notebook",
      "workspace",
-     "actor"
+     "actor",
+     "update"
     ],
     "title": "InboxItem",
+    "type": "object"
+   },
+   "InboxUpdate": {
+    "additionalProperties": false,
+    "description": "A product update in the bell: its title and its text (plain text, lines kept).",
+    "properties": {
+     "body": {
+      "title": "Body",
+      "type": "string"
+     },
+     "title": {
+      "title": "Title",
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "body"
+    ],
+    "title": "InboxUpdate",
     "type": "object"
    },
    "InboxNotebook": {
