@@ -19,8 +19,10 @@ import {
   settingsFields, shownValues, writableLabels,
 } from "../../lib/integrations";
 import { isAdmin, type Connection, type ConnectionCreated, type ProviderMeta, type SettingMeta } from "../../lib/types";
+import { DEFAULT_POLL, pollChoices, pollLabel } from "../../lib/syncForecast";
 import { copy, timeAgo } from "../../lib/util";
 import { SettingsCard, SettingsSection } from "../Section";
+import { SyncSummary } from "./SyncSummary";
 
 const STATUS: Record<Connection["status"], { label: string; color: string }> = {
   connected: { label: "Connected", color: "green" },
@@ -33,8 +35,6 @@ const USABLE_BY = [{ value: "admins", label: "Workspace admins" }, { value: "mem
 function usableByHint(provider: ProviderMeta | null | undefined, base = ""): string | undefined {
   return [base, provider?.usable_by_help ?? ""].filter(Boolean).join(" ") || undefined;
 }
-const POLL = ["1", "5", "15", "60", "1440"];
-const pollLabel = (m: string) => m === "1440" ? "day" : m === "60" ? "hour" : m === "1" ? "minute" : `${m} minutes`;
 
 /** `settings.read_only`: Plugboard only reads the service through the connection (the server refuses anything else). */
 function ReadOnlyToggle({ value, onChange, provider }: { value: boolean; onChange: (v: boolean) => void; provider?: string }) {
@@ -105,6 +105,7 @@ export function IntegrationsSection() {
           const paused = c.paused === "plan";
           const status = paused ? { label: "Paused: not in your plan", color: "orange" as const } : STATUS[c.status];
           const summary = [p?.label ?? c.provider, c.account_name, holdsRecords(p) && c.last_sync_at && `synced ${timeAgo(c.last_sync_at)}`,
+            holdsRecords(p) && c.sync && `checks every ${pollLabel(c.sync.effective_minutes)}${c.sync.webhooks === "live" ? " (webhooks on)" : ""}`,
             c.usable_by === "members" ? "usable by members" : "usable by admins", c.read_only && "read-only", c.webhook_registered === false && "no webhook", writeSummary(p, c)].filter(Boolean).join(" · ");
           return (
             <div key={c.id} className="list-row integration-row">
@@ -271,7 +272,7 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
   const [name, setName] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
   const [usableBy, setUsableBy] = useState("admins");
-  const [poll, setPoll] = useState("5");
+  const [poll, setPoll] = useState(String(DEFAULT_POLL));
   const [readOnly, setReadOnly] = useState(false);
   // A save runs the service's credential check again: one at a time.
   const [saving, setSaving] = useState(false);
@@ -284,7 +285,7 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
     setName(connection.name);
     setValues({ ...(connection.credentials ?? {}) });
     setUsableBy(connection.usable_by);
-    setPoll(String(connection.poll_minutes ?? 5));
+    setPoll(String(connection.poll_minutes ?? DEFAULT_POLL));
   }, [connection]);
   if (!connection) return null;
   // On the platform's app the app's keys, its environment and its webhooks are the platform's: none of them show here.
@@ -297,7 +298,7 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
     setSaving(true);
     const r = await run(() => api.patch(`/connections/${connection.id}`, {
       name, credentials: ownKeys ? values : shownValues(fields, values),
-      settings: { usable_by: usableBy, poll_minutes: Number(poll) || 5, read_only: readOnly, ...own },
+      settings: { usable_by: usableBy, poll_minutes: Number(poll) || DEFAULT_POLL, read_only: readOnly, ...own },
     }), { failed: "Couldn't save", ok: "Saved", invalidate: [["connections", connection.workspace_id], ["board"]] });
     setSaving(false);
     if (r) onClose();
@@ -319,10 +320,13 @@ function ConnectionSettings({ connection, provider, onClose }: { connection: Con
         {/* A service without records (Slack) has nothing to read or sync: Plugboard only posts to it. */}
         {holdsRecords(provider) && <ReadOnlyToggle value={readOnly} onChange={setReadOnly} provider={provider?.label} />}
         <WriteAccess provider={provider} connection={connection} />
-        {holdsRecords(provider) && <Field label="Check for changes every" hint={`Changes reach boards and automations within this time${provider?.webhooks ? ", sooner with a webhook" : ""}.`}>
+        {holdsRecords(provider) && <Field label="Check for changes every" hint={provider?.webhooks
+          ? `Without webhooks, changes reach boards and automations within this time. While ${provider.label}'s webhooks arrive, they bring changes within seconds and Plugboard checks at most every ${pollLabel(connection.sync?.hooked_minutes ?? 30)}.`
+          : "Changes reach boards and automations within this time."}>
           <Select value={poll} onChange={setPoll} style={{ width: 160 }}
-            options={(POLL.includes(poll) ? POLL : [...POLL, poll].sort((a, b) => Number(a) - Number(b))).map((m) => ({ value: m, label: pollLabel(m) }))} />
+            options={pollChoices(Number(poll)).map((m) => ({ value: String(m), label: pollLabel(m) }))} />
         </Field>}
+        {holdsRecords(provider) && connection.sync && <SyncSummary sync={connection.sync} poll={Number(poll) || DEFAULT_POLL} label={provider?.label ?? connection.provider} />}
         {provider?.registers_webhooks && connection.webhook_registered != null && (
           <Field label="Webhook" hint={connection.webhook_registered
             ? `${provider.label} calls Plugboard when its records change, so changes arrive within seconds. Disconnecting removes the webhook.`

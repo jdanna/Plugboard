@@ -188,6 +188,7 @@ export class Paddle extends Provider {
       help: "The notification destination's secret key, so changes arrive within seconds." },
   ];
   entities = { Customer: CUSTOMER, Subscription: SUBSCRIPTION, Transaction: TRANSACTION, Product: PRODUCT };
+  limitNote = "Paddle allows 240 requests a minute from one IP address, then refuses requests for a minute. Plugboard's requests leave from shared addresses, so keep the polls rare and set up the webhook. A sync is one page of events.";
   imports = IMPORTS;
   webhooks = true;
   /** Paddle's rate limit is per IP address. */

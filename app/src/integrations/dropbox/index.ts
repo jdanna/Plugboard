@@ -117,6 +117,7 @@ export class Dropbox extends Provider {
   ];
   oauth = { authorizeUrl: `${APP}/oauth2/authorize`, tokenUrl: "https://api.dropboxapi.com/oauth2/token", scopes: SCOPES };
   entities = { file: FILE };
+  limitNote = "Dropbox limits the requests of each account and asks Plugboard to wait when there are too many. A sync reads the account's changes since the last sync; the app's webhook makes the polls rarer.";
   imports = [
     importSpec("files", "Files in a folder", "An item for each file in a Dropbox folder (and its subfolders, if you like), with its size and dates",
       "file", { fields: ["size", "modified"], groupBy: ["folder", "content_type"], filters: ["folder"] }),

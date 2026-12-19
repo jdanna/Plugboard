@@ -13,6 +13,7 @@ import { WaitLater } from "./http";
 import * as connections from "./connections";
 import { getProvider } from "./registry";
 import * as sync from "./sync";
+import * as usage from "./usage";
 
 export const REFRESH_BATCH = 100;
 /** The default gap. A provider names its own (`Provider.refreshGap`). */
@@ -95,6 +96,8 @@ export async function slice(ctx: Ctx, payload: Record<string, unknown>, enqueue:
     if (opts.wait && e instanceof WaitLater) throw e;
     if (!(e instanceof IntegrationError) && !(e as { status?: number })?.status) throw e;
     return end({ error: e instanceof Error ? e.message.slice(0, 300) : "The service refused the request" });
+  } finally {
+    usage.flush(ctx); // the slice's requests (integrations/usage.ts)
   }
   ctx.db.tx(() => {
     const cur = state(ctx, fieldId);

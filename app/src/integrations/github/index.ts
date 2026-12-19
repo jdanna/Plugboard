@@ -22,6 +22,7 @@ import { ids } from "../../db/sql";
 import { type AppTokenRequest, edition } from "../../edition";
 import type { IntegrationConnection } from "../../models";
 import {
+  HOOKED_POLL_MINUTES, type HookFacts, pollMinutes,
   type ChangeSet, type Choice, type ConnectionDetails, type CursorHints, IntegrationError, type LightHit, OAuthError, Provider, type RecordData, type RemoteChange,
   type Snapshot, sinceAt, type SyncHints, usesPlatformApp,
 } from "../base";
@@ -60,7 +61,7 @@ export const POLL_REPOS = 20;
 /** Repositories a connection keeps in `settings.repos`. */
 export const MAX_REPOS = 1000;
 /** Minutes between polls when webhooks bring the changes (the server's app, or own keys with a webhook secret). */
-export const HOOKED_POLL_MINUTES = 30;
+export { HOOKED_POLL_MINUTES };
 /** Linked repositories are read again at most this often (they have no webhook for a push). */
 const REPOSITORY_READ_MS = 3_600_000;
 /** The installation's list of repositories is read again at most this often without a webhook that says it changed. */
@@ -199,8 +200,8 @@ export class GitHub extends Provider {
   readsHints = true;
   webhooks = true;
   multipleConnections = true;
-  pollMinutes = 5;
   maxConcurrency = 4;
+  limitNote = "GitHub allows an installation 5,000 requests an hour (more for big organizations), shared by every connection to it, and limits bursts. Webhooks bring changes within seconds, so the poll is only a safety net.";
   /** A slice of a refresh is one GraphQL `nodes(ids:)` request (and the jobs of its completed runs). */
   refreshGap = 15;
   entities = { ...ENTITIES };
@@ -254,6 +255,17 @@ export class GitHub extends Provider {
     return true;
   }
 
+  /** GitHub's limits answer 403 or 429: with `retry-after` (a secondary limit), or with no requests left until
+   *  `x-ratelimit-reset`. A secondary limit without a time asks for a minute at least. */
+  rateLimitWait(r: ApiResponse, _attempt: number): number | null {
+    if (r.status !== 403 && r.status !== 429) return null;
+    const retry = Number(r.headers.get("retry-after"));
+    if (Number.isFinite(retry) && retry > 0) return retry;
+    if (r.headers.get("x-ratelimit-remaining") !== "0") return r.status === 429 || /secondary rate limit/i.test(r.text) ? 60 : null;
+    const reset = Number(r.headers.get("x-ratelimit-reset"));
+    return Number.isFinite(reset) && reset > 0 ? Math.max(1, Math.ceil(reset - Date.now() / 1000)) : 60;
+  }
+
   /** What GitHub's refusal says, as an error for people. Over a rate limit (403 or 429 with `retry-after`, or no
    *  requests left) it says when Plugboard tries again. */
   failure(r: ApiResponse): GithubError {
@@ -264,8 +276,10 @@ export class GitHub extends Provider {
     if ((r.status === 403 || r.status === 429) && (remaining === "0" || retry)) {
       const reset = Number(r.headers.get("x-ratelimit-reset"));
       const at = retry && Number(retry) > 0 ? new Date(Date.now() + Number(retry) * 1000) : Number.isFinite(reset) && reset > 0 ? new Date(reset * 1000) : null;
-      return new GithubError(`GitHub's rate limit for this installation is reached${at ? ` until ${at.toISOString().slice(11, 16)} UTC` : ""}: Plugboard tries again later`,
+      const e = new GithubError(`GitHub's rate limit for this installation is reached${at ? ` until ${at.toISOString().slice(11, 16)} UTC` : ""}: Plugboard tries again later`,
         r.status, "rate_limited");
+      e.retryAt = at ? at.getTime() : null;
+      return e;
     }
     const errors = (Array.isArray(body.errors) ? body.errors : []).map(obj).filter((e): e is Obj => e !== null)
       .map((e) => text(e.message) || [e.field, e.code].filter(Boolean).join(" ")).filter(Boolean).join("; ").slice(0, 300);
@@ -296,7 +310,9 @@ export class GitHub extends Provider {
     if (errors.some((e) => e.type === "RATE_LIMITED") || (!data && r.headers.get("x-ratelimit-remaining") === "0")) {
       const reset = Number(r.headers.get("x-ratelimit-reset"));
       const at = Number.isFinite(reset) && reset > 0 ? ` until ${new Date(reset * 1000).toISOString().slice(11, 16)} UTC` : "";
-      throw new GithubError(`GitHub's rate limit for this installation is reached${at}: Plugboard tries again later`, 200, "rate_limited");
+      const e = new GithubError(`GitHub's rate limit for this installation is reached${at}: Plugboard tries again later`, 200, "rate_limited");
+      e.retryAt = at ? reset * 1000 : null;
+      throw e;
     }
     return { data, errors };
   }
@@ -962,14 +978,19 @@ export class GitHub extends Provider {
     return now.getTime() - last >= this.pollEvery(api) * 60_000 - 30_000;
   }
 
-  /** Whether webhooks bring the changes: the server's app, or own keys with a webhook secret. */
-  private hooked(api: Api): boolean {
+  /** Whether webhooks bring the changes: the server's app, or own keys with a webhook secret. Both are set up with the
+   *  app (its manifest names the webhook), so they need no webhook seen first. */
+  webhooksLive(api: HookFacts, _now?: Date): boolean {
     return api.platform || Boolean(text(api.creds.webhook_secret));
+  }
+
+  private hooked(api: Api): boolean {
+    return this.webhooksLive(api);
   }
 
   /** The minutes between polls: the admin's or the provider's interval, 30 at least while webhooks bring the changes. */
   private pollEvery(api: Api): number {
-    return Math.max(Math.trunc(Number(api.settings.poll_minutes)) || this.pollMinutes, this.hooked(api) ? HOOKED_POLL_MINUTES : 0);
+    return Math.max(pollMinutes({ settings: api.settings }, this), this.hooked(api) ? HOOKED_POLL_MINUTES : 0);
   }
 
   /** The next sync of a connection with webhooks: when its poll is due (at most `HOOKED_POLL_MINUTES` from now). A

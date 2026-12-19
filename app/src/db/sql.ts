@@ -71,7 +71,7 @@ export const CHANGED_KEY = "data_changed";
 const QUIET_TABLES = new Set([
   "_meta", "_schema", "seq", "job", "session", "verification", "password_reset", "api_key", "account", "twofactor", "passkey",
   "row_dirty", "board_dirty", "board_cache", "board_change", "audit_event", "automation_run", "webhook_delivery", "notification",
-  "external_record", "integration_connection", "integration_identity", "user_setting", "nav_position", "user_dashboard",
+  "external_record", "integration_connection", "integration_identity", "integration_usage", "user_setting", "nav_position", "user_dashboard",
   "instance_setting", "invite", "field_width", "webhook_subscription",
 ]);
 /** The table a write statement names first (INSERT INTO, REPLACE INTO, UPDATE, DELETE FROM). */

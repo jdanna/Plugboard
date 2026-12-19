@@ -43,6 +43,31 @@ export class IntegrationError extends Invalid {
   remoteStatus = 0;
   /** The service's own short error code or summary, when it gave one. */
   summary = "";
+  /** When the service allows requests again (ms since the epoch), when it said so (a rate limit's reset): a failed sync
+   *  waits at least until then (sync.ts `run`). */
+  retryAt: number | null = null;
+}
+
+/** The poll interval of a connection whose admin chose none (`Provider.pollMinutes`). */
+export const DEFAULT_POLL_MINUTES = 15;
+/** The shortest poll interval that an admin may choose (`connections.ts` `POLL_MINUTES`). */
+export const MIN_POLL_MINUTES = 10;
+/** Minutes between polls while webhooks bring the changes (`Provider.webhooksLive`): the poll is then a safety net for a
+ *  webhook that came late or never. The admin's interval counts when it is longer. */
+export const HOOKED_POLL_MINUTES = 30;
+/** A verified webhook in this time means that the service's webhooks arrive (`webhooksLive`). */
+export const HOOK_FRESH_MS = 86_400_000;
+
+/** The minutes between syncs that the admin set, else the provider's; never less than `MIN_POLL_MINUTES`. */
+export function pollMinutes(conn: { settings: Record<string, any> | null }, provider?: Provider): number {
+  return Math.max(MIN_POLL_MINUTES, Math.trunc(Number((conn.settings ?? {}).poll_minutes)) || provider?.pollMinutes || DEFAULT_POLL_MINUTES);
+}
+
+/** What `Provider.webhooksLive` reads: an `Api`, or the same facts of a stored connection (the connection's settings). */
+export interface HookFacts {
+  creds: Record<string, any>;
+  platform: boolean;
+  lastHookAt: string | null;
 }
 
 export class OAuthError extends IntegrationError {
@@ -341,7 +366,9 @@ export class Provider {
   /** null: the credentials are the sign-in (`accountInfo` checks them when saved). */
   oauth: OAuth2 | null = null;
   entities: Record<string, EntitySpec> = {};
-  pollMinutes = 5;
+  pollMinutes = DEFAULT_POLL_MINUTES;
+  /** What the service allows (its request limits, a metered plan), for the connection's settings. Plain text. */
+  limitNote = "";
   /** Requests in flight per connection. */
   maxConcurrency = 5;
   /** Seconds between two slices of "Refresh from <service>" (`refresh.ts`, 100 records a slice). The default suits a
@@ -844,10 +871,24 @@ export class Provider {
   }
 
   /** The minutes from the end of a good sync to the next one (`next_sync_at`). `poll`: the admin's or the provider's
-   *  interval (`pollMinutes`); `cursor`: the provider's cursor after the sync. Default: `poll`. A provider whose webhooks
-   *  bring the changes can wait longer, since each webhook queues a sync of its own (GitHub). */
-  syncMinutes(_api: Api, _cursor: Record<string, any>, poll: number, _now: Date): number {
-    return poll;
+   *  interval (`pollMinutes`); `cursor`: the provider's cursor after the sync. Default: `poll`, and at least
+   *  `HOOKED_POLL_MINUTES` while webhooks bring the changes (`webhooksLive`), since each webhook queues a sync of its own. */
+  syncMinutes(api: Api, _cursor: Record<string, any>, poll: number, now: Date): number {
+    return this.webhooksLive(api, now) ? Math.max(poll, HOOKED_POLL_MINUTES) : poll;
+  }
+
+  /** Whether webhooks bring the changes now, so that polls can be rarer. Default: a verified webhook arrived in the last
+   *  day (`last_hook_at`, `HOOK_FRESH_MS`). A webhook that was set up but never arrives keeps the poll interval. */
+  webhooksLive(api: HookFacts, now: Date): boolean {
+    const at = api.lastHookAt ? Date.parse(api.lastHookAt) : NaN;
+    return this.webhooks && Number.isFinite(at) && now.getTime() - at < HOOK_FRESH_MS;
+  }
+
+  /** Seconds to wait before the same request again, when this answer says that the service limits the requests (a
+   *  limit that the service tells with another status than 429), else null. `attempt` counts from 0. A 429 needs no
+   *  override: `Retry-After`, else 1, 2, 4… seconds (http.ts). */
+  rateLimitWait(_r: ApiResponse, _attempt: number): number | null {
+    return null;
   }
 
   /** With `registersWebhooks`: have the service call `url` when records change, at each sign-in. `kept`: what the last

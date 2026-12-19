@@ -22,11 +22,13 @@ import { RECORD_CHANGED, RECORD_NAMED, ROWS_BULK, type DomainEvent, domainEvent,
 import { DataGraph } from "../services/graph";
 import { RowService } from "../services/rows";
 import { RecordNamedTrigger, createsWith, firstRecordItem, hasMentions, itemFor, relatedWanted, wantsItem, whereOf } from "./automations";
-import { type CursorHints, IntegrationError, type Provider, type RecordData, type RemoteChange, type Snapshot, type SyncHints, recordData } from "./base";
+import { type CursorHints, IntegrationError, type Provider, type RecordData, type RemoteChange, type Snapshot, type SyncHints, pollMinutes,
+  recordData } from "./base";
 import { SYNC_CURSOR_KEYS, canonical, providerCursor } from "./connections";
 import { Api, WaitLater } from "./http";
 import * as records from "./records";
 import { PROVIDERS, getProvider } from "./registry";
+import * as counts from "./usage";
 
 /** Rows on one board told about changes in one sync before live updates fold into one `rows.bulk`. */
 export const BULK_ROWS = 200;
@@ -51,9 +53,15 @@ function position(cursor: Record<string, any>): string {
   return canonical(Object.fromEntries(Object.entries(cursor).filter(([k]) => !NO_POSITION.has(k))));
 }
 
-/** The minutes between syncs that the admin set, else the provider's. */
-export function pollMinutes(conn: IntegrationConnection, provider?: Provider): number {
-  return Math.trunc(Number((conn.settings ?? {}).poll_minutes)) || provider?.pollMinutes || 5;
+export { pollMinutes };
+
+/** A verified webhook of the connection arrived (its own address, or the platform's app): its time makes polls rarer
+ *  (`Provider.webhooksLive`), and the connection's counts show it. Call it in the webhook's transaction. */
+export function noteHook(ctx: Ctx, conn: IntegrationConnection): void {
+  conn.last_hook_at = nowIso();
+  ctx.db.run("UPDATE integration_connection SET last_hook_at = ? WHERE id = ?", conn.last_hook_at, conn.id);
+  counts.note(ctx, conn.id, "hooks");
+  counts.flush(ctx);
 }
 
 /** The minutes before the next sync after `failures` failed syncs in a row. */
@@ -388,10 +396,14 @@ export async function run(ctx: Ctx, connectionId: string, opts: { wait?: boolean
     const now = ctx.db.get<IntegrationConnection>("integration_connection", connectionId);
     if (now && now.status === "connected") {
       const failures = (Math.trunc(Number((now.cursor ?? {}).failures)) || 0) + 1;
-      const next = new Date(Date.now() + backoffMinutes(pollMinutes(now, provider), failures) * 60_000).toISOString();
+      // At least until the service allows requests again, when it said when (a rate limit's reset).
+      const retryAt = e instanceof IntegrationError && e.retryAt ? e.retryAt : 0;
+      const next = new Date(Math.max(Date.now() + backoffMinutes(pollMinutes(now, provider), failures) * 60_000, retryAt)).toISOString();
       ctx.db.run(`UPDATE integration_connection SET last_error = ?, cursor = json_set(cursor, '$.failures', ?), next_sync_at = ?, updated_at = ?
                   WHERE id = ? AND status = 'connected'`, message, failures, next, nowIso(), connectionId);
     }
+    counts.note(ctx, connectionId, "failed");
+    counts.flush(ctx);
     console.warn(`sync of ${connectionId} (${conn.provider}) failed: ${message}`);
   }
 }
@@ -487,6 +499,8 @@ async function syncOnce(ctx: Ctx, conn: IntegrationConnection, provider: Provide
     ctx.db.run(`UPDATE integration_connection SET cursor = ?, last_sync_at = ?, next_sync_at = ?, updated_at = ?,
         last_error = CASE WHEN status = 'connected' THEN ? ELSE last_error END WHERE id = ?`,
       JSON.stringify(conn.cursor), conn.last_sync_at, conn.next_sync_at, nowIso(), conn.last_error, conn.id);
+    counts.note(ctx, conn.id, "syncs");
+    counts.flush(ctx);
     return changed;
   });
   if (quiet && lastRow(ctx) === rowsBefore) keepLinked(ctx, stamp);

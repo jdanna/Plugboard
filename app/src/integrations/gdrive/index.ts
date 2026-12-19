@@ -160,6 +160,15 @@ export class GoogleDrive extends Provider {
   oauth = { authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth", tokenUrl: "https://oauth2.googleapis.com/token",
     revokeUrl: "https://oauth2.googleapis.com/revoke", scopes: [SCOPE] };
   entities = { file: FILE };
+  limitNote = "Google Drive's request limits are far above what a sync needs: a sync reads one page of changes to the files that Plugboard may see. Drive sends Plugboard no webhooks, so changes arrive within the poll interval.";
+
+  /** Drive tells its rate limits with 403 `rateLimitExceeded` or `userRateLimitExceeded`, and asks for exponential
+   *  backoff with some randomness. */
+  rateLimitWait(r: ApiResponse, attempt: number): number | null {
+    if (r.status !== 403 || !["rateLimitExceeded", "userRateLimitExceeded"].includes(problem(r)[0])) return null;
+    const retry = Number(r.headers.get("retry-after"));
+    return Number.isFinite(retry) && retry > 0 ? retry : 2 ** attempt + Math.random();
+  }
   imports = [
     importSpec("files", "Files in a folder", "An item for each file in a folder of My Drive (and its subfolders, if you like), with its size, dates and owner",
       "file", { fields: ["size", "modified", "owner"], groupBy: ["folder", "content_type", "owner"], filters: ["folder", "ids"] }),

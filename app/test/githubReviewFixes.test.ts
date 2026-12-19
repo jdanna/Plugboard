@@ -92,7 +92,7 @@ describe("B2: a page of 100 issues with one updated_at", () => {
 });
 
 describe("B4: the sync interval of a connection with webhooks", () => {
-  it("an idle connection with webhooks wakes for its poll only (30 minutes); without webhooks every 5 minutes", async () => {
+  it("an idle connection with webhooks wakes for its poll only (30 minutes); without webhooks every 15 minutes (the default)", async () => {
     const { c } = await linkedIssue();
     polledLongAgo(c);
     let t0 = Date.now();
@@ -105,18 +105,20 @@ describe("B4: the sync interval of a connection with webhooks", () => {
     t0 = Date.now();
     await sync.sync(ctx(), reload(plain), github());
     next = Date.parse(reload(plain).next_sync_at!) - t0;
-    expect(next).toBeLessThan(6 * 60_000);
+    expect(next).toBeGreaterThan(14 * 60_000);
+    expect(next).toBeLessThan(16 * 60_000);
   });
 
   it("a sync of a webhook between two polls waits only until the poll is due", async () => {
     const { c, issue } = await linkedIssue();
-    db.run("UPDATE integration_connection SET cursor = json_set(cursor, '$.polled_at', ?) WHERE id = ?", new Date(Date.now() - 20 * 60_000).toISOString(), c.id);
+    // The poll is due in 20 minutes: more than the poll interval (15), less than the interval with webhooks (30).
+    db.run("UPDATE integration_connection SET cursor = json_set(cursor, '$.polled_at', ?) WHERE id = ?", new Date(Date.now() - 10 * 60_000).toISOString(), c.id);
     sync.addHints(ctx(), reload(c), { nodes: [issue.node_id], events: ["issues.edited"] });
     const t0 = Date.now();
     await sync.sync(ctx(), reload(c), github());
     const next = Date.parse(reload(c).next_sync_at!) - t0;
-    expect(next).toBeGreaterThan(9 * 60_000);
-    expect(next).toBeLessThanOrEqual(11 * 60_000);
+    expect(next).toBeGreaterThan(19 * 60_000);
+    expect(next).toBeLessThanOrEqual(21 * 60_000);
   });
 });
 
@@ -586,12 +588,12 @@ describe("test gaps of the fake", () => {
     await github().call(api, "PATCH", `/repos/${world.web}/issues/${issue.number}`, { json: { state: "closed", state_reason: "duplicate", duplicate_issue_id: other.id } });
   });
 
-  it("a secondary rate limit fails the sync and keeps the hints for the next one", async () => {
+  it("a secondary rate limit ends the sync with a wait (the job comes back later) and keeps the hints for the next one", async () => {
     const { gh } = world;
     const { c, issue } = await linkedIssue();
     sync.addHints(ctx(), reload(c), { nodes: [issue.node_id], events: ["issues.edited"] });
     gh.secondaryLimit(/\/graphql/);
-    await expect(sync.sync(ctx(), reload(c), github())).rejects.toThrow(/rate limit/);
+    await expect(sync.sync(ctx(), reload(c), github())).rejects.toThrow(/GitHub asked Plugboard to wait 60 seconds/);
     expect(cursorOf(c).hints?.nodes).toEqual([issue.node_id]);
   });
 

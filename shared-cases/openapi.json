@@ -2668,7 +2668,7 @@
    },
    "Connection": {
     "additionalProperties": false,
-    "description": "A workspace's connection to an outside service. Secrets never come back: `secrets_set` names those stored.\nAdmins get every field; other members get the connections they may build on, without the admin-only ones. `read_only`:\nPlugboard never changes anything in the service through it (steps that would are refused). `writable`: what its\ncredentials may change (entity keys and the provider's `write_targets` keys), read when it signed in; null: everything.\n`webhook_registered`: the service calls `webhook_url` because Plugboard registered it there (null: an admin pastes it there\ninstead); `webhook_error`: why Plugboard couldn't, so changes arrive by polling. `platform_app`: the connection uses the server's OAuth app, not the workspace's own app keys;\nits `webhook_url` is null, because the server receives that app's webhooks. `limited`: it reads only the files Plugboard made there and the files a person chose in the service's own file picker (Google Drive's `drive.file`), so it sees no other folder. `picker`: that picker can open for it now (`POST /connections/{id}/picker`).",
+    "description": "A workspace's connection to an outside service. Secrets never come back: `secrets_set` names those stored.\nAdmins get every field; other members get the connections they may build on, without the admin-only ones. `read_only`:\nPlugboard never changes anything in the service through it (steps that would are refused). `writable`: what its\ncredentials may change (entity keys and the provider's `write_targets` keys), read when it signed in; null: everything.\n`webhook_registered`: the service calls `webhook_url` because Plugboard registered it there (null: an admin pastes it there\ninstead); `webhook_error`: why Plugboard couldn't, so changes arrive by polling. `platform_app`: the connection uses the server's OAuth app, not the workspace's own app keys;\nits `webhook_url` is null, because the server receives that app's webhooks. `limited`: it reads only the files Plugboard made there and the files a person chose in the service's own file picker (Google Drive's `drive.file`), so it sees no other folder. `picker`: that picker can open for it now (`POST /connections/{id}/picker`).\n`sync` (admins, a provider that keeps records): how it syncs now and its counts (`ConnectionSync`).",
     "properties": {
      "account_name": {
       "anyOf": [
@@ -2881,6 +2881,9 @@
       "title": "Connection Settings",
       "type": "object",
       "description": "The provider's own settings (`ProviderMeta.connection_fields`; GitHub: `item_prefix`). Only for a provider that has them."
+     },
+     "sync": {
+      "$ref": "#/components/schemas/ConnectionSync"
      }
     },
     "required": [
@@ -2946,7 +2949,7 @@
      },
      "settings": {
       "additionalProperties": true,
-      "description": "`usable_by` (admins | members), `poll_minutes`, `read_only` (never change anything in the service)",
+      "description": "`usable_by` (admins | members), `poll_minutes` (10 to 1440; default 15), `read_only` (never change anything in the service)",
       "title": "Settings",
       "type": "object"
      }
@@ -12217,6 +12220,183 @@
        "items": {}
       },
       "description": "`[n, value of fields[0], ...]` for each distinct set of values."
+     }
+    }
+   },
+   "UsageCounts": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "requests",
+     "limited",
+     "syncs",
+     "failed",
+     "hooks"
+    ],
+    "properties": {
+     "requests": {
+      "title": "Requests",
+      "type": "integer"
+     },
+     "limited": {
+      "title": "Limited",
+      "type": "integer"
+     },
+     "syncs": {
+      "title": "Syncs",
+      "type": "integer"
+     },
+     "failed": {
+      "title": "Failed",
+      "type": "integer"
+     },
+     "hooks": {
+      "title": "Hooks",
+      "type": "integer"
+     }
+    },
+    "title": "UsageCounts",
+    "description": "A connection's counts: requests to the service (each attempt), answers that said the service limits the requests, syncs, failed syncs and verified webhooks. Requests are counted in memory and written at each sync, so they are a floor."
+   },
+   "UsageDay": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "day",
+     "requests",
+     "limited",
+     "syncs",
+     "failed",
+     "hooks"
+    ],
+    "properties": {
+     "requests": {
+      "title": "Requests",
+      "type": "integer"
+     },
+     "limited": {
+      "title": "Limited",
+      "type": "integer"
+     },
+     "syncs": {
+      "title": "Syncs",
+      "type": "integer"
+     },
+     "failed": {
+      "title": "Failed",
+      "type": "integer"
+     },
+     "hooks": {
+      "title": "Hooks",
+      "type": "integer"
+     },
+     "day": {
+      "title": "Day",
+      "type": "string",
+      "description": "The UTC date, YYYY-MM-DD."
+     }
+    },
+    "title": "UsageDay"
+   },
+   "ConnectionSync": {
+    "title": "ConnectionSync",
+    "type": "object",
+    "additionalProperties": false,
+    "description": "How the connection syncs, for admins (a provider that keeps records only). `poll_minutes`: the interval that applies without webhooks (at least 10). `effective_minutes`: the interval now; while webhooks arrive, at least `hooked_minutes`. `webhooks`: `live` (a verified webhook arrived in the last day, or the provider's webhooks come with its app), `waiting` (the service can send them; none arrived in the last day), `none`. `failures`: failed syncs in a row. `limit_note`: what the service allows. `usage`: the counts of today and of the last 7 days (UTC).",
+    "required": [
+     "poll_minutes",
+     "effective_minutes",
+     "hooked_minutes",
+     "webhooks",
+     "last_hook_at",
+     "next_sync_at",
+     "failures",
+     "limit_note",
+     "usage"
+    ],
+    "properties": {
+     "poll_minutes": {
+      "title": "Poll Minutes",
+      "type": "integer"
+     },
+     "effective_minutes": {
+      "title": "Effective Minutes",
+      "type": "integer"
+     },
+     "hooked_minutes": {
+      "title": "Hooked Minutes",
+      "type": "integer"
+     },
+     "webhooks": {
+      "title": "Webhooks",
+      "type": "string",
+      "enum": [
+       "live",
+       "waiting",
+       "none"
+      ]
+     },
+     "last_hook_at": {
+      "title": "Last Hook At",
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "next_sync_at": {
+      "title": "Next Sync At",
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "failures": {
+      "title": "Failures",
+      "type": "integer"
+     },
+     "limit_note": {
+      "title": "Limit Note",
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "usage": {
+      "title": "Usage",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "today",
+       "week",
+       "days"
+      ],
+      "properties": {
+       "today": {
+        "$ref": "#/components/schemas/UsageCounts"
+       },
+       "week": {
+        "$ref": "#/components/schemas/UsageCounts"
+       },
+       "days": {
+        "title": "Days",
+        "type": "array",
+        "items": {
+         "$ref": "#/components/schemas/UsageDay"
+        }
+       }
+      }
      }
     }
    }

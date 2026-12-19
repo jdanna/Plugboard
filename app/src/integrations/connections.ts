@@ -31,14 +31,15 @@ import { Conflict, Forbidden, Invalid, NotFound } from "../services/errors";
 import { FIELD_UPDATED, domainEvent, publish } from "../services/events";
 import { ROLE_RANK } from "../services/instance";
 import { tokenUrlsafe } from "../services/validation";
-import { IntegrationError, Provider, RESERVED_SETTINGS, usesPlatformApp } from "./base";
+import { HOOKED_POLL_MINUTES, IntegrationError, MIN_POLL_MINUTES, Provider, RESERVED_SETTINGS, pollMinutes, usesPlatformApp } from "./base";
+import { summary as usageSummary } from "./usage";
 import * as crypto from "./crypto";
 import { Api, credsOf } from "./http";
 import { PROVIDERS, getProvider } from "./registry";
 
 export const USABLE_BY = ["admins", "members"];
 export const STATE_TTL = 600;
-export const POLL_MINUTES: [number, number] = [1, 1440];
+export const POLL_MINUTES: [number, number] = [MIN_POLL_MINUTES, 1440];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** OAuth redirect URIs use the customer's own address. A connection on the server's OAuth app uses that app's fixed
@@ -160,14 +161,38 @@ export async function serialize(ctx: Ctx, conn: IntegrationConnection, opts: { a
     Object.assign(out, {
       credentials: Object.fromEntries([...plainKeys(provider)].map((k) => [k, settings[k] ?? ""])),
       secrets_set: provider.credentialFields.filter((f) => f.secret && stored[f.key]).map((f) => f.key),
-      poll_minutes: settings.poll_minutes ?? provider.pollMinutes,
+      poll_minutes: pollMinutes(conn, provider),
       webhook_url: provider.webhooks && !usesPlatformApp(conn) ? webhookUrl(ctx, conn) : null, // the server receives its app's webhooks
       webhook_registered: provider.registersWebhooks ? Boolean(stored.webhook) && !settings.webhook_error : null,
       webhook_error: provider.registersWebhooks ? settings.webhook_error ?? null : null,
       last_sync_at: conn.last_sync_at, last_error: conn.last_error, created_at: conn.created_at,
     });
+    if (Object.keys(provider.entities).length) out.sync = syncSummary(ctx, conn, provider, { creds: { ...settings, ...stored }, platform: usesPlatformApp(conn) });
   }
   return out;
+}
+
+/** How the connection syncs, for its settings: the interval that applies now, whether webhooks arrive, and its counts
+ *  of the last days (integrations/usage.ts). Only for a provider that keeps records. */
+function syncSummary(ctx: Ctx, conn: IntegrationConnection, provider: Provider, facts: { creds: Record<string, any>; platform: boolean }): Record<string, unknown> {
+  const now = new Date();
+  const poll = pollMinutes(conn, provider);
+  const live = provider.webhooks && provider.webhooksLive({ ...facts, lastHookAt: conn.last_hook_at }, now);
+  const failures = Math.trunc(Number((conn.cursor ?? {}).failures)) || 0;
+  return {
+    poll_minutes: poll,
+    // What applies now: the poll interval, or the longer one while webhooks bring the changes.
+    effective_minutes: live ? Math.max(poll, HOOKED_POLL_MINUTES) : poll,
+    hooked_minutes: HOOKED_POLL_MINUTES,
+    // "live": webhooks arrive (or come with the app); "waiting": the service can send them, none arrived in the last
+    // day; "none": the service sends none.
+    webhooks: !provider.webhooks ? "none" : live ? "live" : "waiting",
+    last_hook_at: conn.last_hook_at ?? null,
+    next_sync_at: conn.status === "connected" ? conn.next_sync_at : null,
+    failures,
+    limit_note: provider.limitNote || null,
+    usage: usageSummary(ctx, conn.id, now.getTime()),
+  };
 }
 
 /** The item key prefixes of the workspace's connected connections (`Provider.itemKeyPrefix`), oldest connection first:
@@ -295,7 +320,7 @@ export async function create(ctx: Ctx, workspaceId: string, providerKey: string,
     id: uuid(), workspace_id: workspaceId, provider: provider.key, name: (name || "").trim().slice(0, 200) || provider.label,
     status: "pending", credentials: await crypto.seal(ctx, sealed), tokens: "", account_id: null, account_name: null,
     settings: { ...settingsOf(provider, settings), ...plain, ...fromApp }, cursor: {}, oauth_nonce: null,
-    webhook_token: "ih_" + tokenUrlsafe(24), last_sync_at: null, next_sync_at: null, last_error: null,
+    webhook_token: "ih_" + tokenUrlsafe(24), last_sync_at: null, next_sync_at: null, last_error: null, last_hook_at: null,
     created_by: actor.user_id, created_at: now, updated_at: now,
   };
   // A provider without OAuth: its credentials are checked before anything is stored.

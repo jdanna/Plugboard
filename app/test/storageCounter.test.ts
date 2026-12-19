@@ -60,6 +60,8 @@ describe("the storage counter", () => {
     db.run("DROP TRIGGER tr_storage_delete");
     db.run("DROP TRIGGER tr_storage_update");
     db.run("DROP INDEX ix_stored_file_in_check");
+    db.run("DROP TABLE integration_usage");
+    db.run("ALTER TABLE integration_connection DROP COLUMN last_hook_at");
     db.run("DELETE FROM _schema WHERE version >= 15");
     db.migrate();
     expect(db.meta(STORAGE_COUNTER)).toBe(1234);

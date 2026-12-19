@@ -158,6 +158,8 @@ export type HistoryLimit = S["HistoryLimit"];
 /** A workspace's connection to an outside service (Settings → Integrations); admins get the admin-only fields. */
 export type Connection = S["Connection"];
 export type ConnectionCreated = S["ConnectionCreated"];
+/** How a connection syncs and what it sent (admins; `Connection.sync`). */
+export type ConnectionSync = S["ConnectionSync"];
 /** A record a record column can link, as its picker lists it. */
 export type RecordOption = S["RecordOption"];
 export type Choice = S["Choice"];

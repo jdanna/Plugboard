@@ -282,6 +282,7 @@ export class QuickBooks extends Provider {
   oauth = { authorizeUrl: "https://appcenter.intuit.com/connect/oauth2", tokenUrl: "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
     revokeUrl: "https://developer.api.intuit.com/v2/oauth2/tokens/revoke", scopes: ["com.intuit.quickbooks.accounting"], accountParam: "realmId" };
   entities = Object.fromEntries(Object.entries(TABLES).map(([k, t]) => [k, t.spec]));
+  limitNote = "Intuit allows 500 requests a minute for each company, 10 at a time, and meters reads under its partner program. A sync is one Change Data Capture request when nothing is missing; webhooks make the polls rarer.";
   imports = IMPORTS;
   webhooks = true;
   /** Intuit allows 10 concurrent requests per company. */

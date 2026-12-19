@@ -16,9 +16,13 @@ import type { IntegrationConnection } from "../models";
 import type { PublicApp } from "../services/entitlements";
 import { IntegrationError, OAuthError, type Provider, usesPlatformApp } from "./base";
 import * as crypto from "./crypto";
+import * as usage from "./usage";
 
 export const TIMEOUT = 30_000;
 export const RETRIES = 4;
+/** The longest wait between two attempts without a job's limits (`Api.maxWait` null: a step, a picker). A rate limit
+ *  that asks for more ends the request with the service's answer. */
+export const MAX_RETRY_WAIT = 60;
 
 /** A write refused because the connection is read-only. */
 export class ReadOnlyError extends IntegrationError {}
@@ -30,6 +34,7 @@ export class WaitLater extends IntegrationError {
   constructor(label: string, readonly seconds: number, readonly outOfTime = false) {
     super(outOfTime ? `The sync with ${label} ran out of time; it tries again later`
       : `${label} asked Plugboard to wait ${Math.ceil(seconds)} seconds; it tries again later`);
+    this.retryAt = Date.now() + seconds * 1000;
   }
 }
 
@@ -133,6 +138,8 @@ function refreshable(provider: Provider): boolean {
 export class Api {
   readonly connId: string;
   readonly connName: string;
+  /** The connection's last verified webhook (`Provider.webhooksLive`). */
+  readonly lastHookAt: string | null;
   accountId: string | null;
   settings: Record<string, any>;
   readonly readOnly: boolean;
@@ -163,6 +170,7 @@ export class Api {
   private constructor(readonly ctx: Ctx, conn: IntegrationConnection, readonly provider: Provider, sealed: Record<string, any>, tokens: Record<string, any>) {
     this.connId = conn.id;
     this.connName = conn.name;
+    this.lastHookAt = conn.last_hook_at ?? null;
     this.accountId = conn.account_id;
     this.settings = { ...(conn.settings ?? {}) };
     this.readOnly = Boolean(this.settings.read_only);
@@ -195,6 +203,7 @@ export class Api {
     for (let attempt = 0; ; attempt++) {
       const headers = { ...(opts.headers ?? {}), ...(await this.provider.authHeaders(this)) };
       let r: Response;
+      usage.note(this.ctx, this.connId, "requests");
       try {
         r = await fetch(withParams(url, opts.params), { method, headers, body: opts.body ?? undefined, redirect: "manual" });
       } catch (e) {
@@ -243,6 +252,7 @@ export class Api {
         r = await slot.run(async () => {
           const left = this.deadline === null ? TIMEOUT : this.deadline - Date.now();
           if (left < 1000) throw new WaitLater(label, 30, true);
+          usage.note(this.ctx, this.connId, "requests");
           const res = await fetch(target, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(Math.min(TIMEOUT, left)) });
           return new ApiResponse(res.status, res.headers, new Uint8Array(await res.arrayBuffer()));
         });
@@ -262,9 +272,16 @@ export class Api {
         await this.refresh({ force: true });
         continue;
       }
-      if (r.status === 429 || (r.status >= 500 && !write)) {
+      // A rate limit: the provider's reading of its answer, else a 429's `Retry-After`. A write is sent again only then,
+      // because the service refused it before it did anything.
+      const limited = this.provider.rateLimitWait(r, attempt) ?? (r.status === 429 ? retryAfter(r, attempt) : null);
+      if (limited !== null) usage.note(this.ctx, this.connId, "limited");
+      if (limited !== null || (r.status >= 500 && !write)) {
         if (attempt === attempts - 1) return r;
-        await this.pause(retryAfter(r, attempt));
+        const wait = limited ?? retryAfter(r, attempt);
+        // Too long to wait here: a job defers (`pause` throws `WaitLater`); a person's request gets the answer now.
+        if (wait > MAX_RETRY_WAIT && this.maxWait === null) return r;
+        await this.pause(wait);
         continue;
       }
       return r;

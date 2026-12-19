@@ -423,9 +423,22 @@ export interface IntegrationConnection {
   last_sync_at: string | null;
   next_sync_at: string | null;
   last_error: string | null;
+  /** The last verified webhook (migration 17). */
+  last_hook_at: string | null;
   created_by: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** A connection's counts of one UTC day (migration 17; integrations/usage.ts). */
+export interface IntegrationUsage {
+  connection_id: string;
+  day: string;
+  requests: number;
+  limited: number;
+  syncs: number;
+  failed: number;
+  hooks: number;
 }
 
 /** A person's account in a service, which they proved is theirs (migration 12; services/identities.ts). */

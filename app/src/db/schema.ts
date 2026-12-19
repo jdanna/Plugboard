@@ -692,6 +692,27 @@ END;
 CREATE INDEX ix_stored_file_in_check ON stored_file(workspace_id) WHERE needs_check = 2;
 `,
   },
+  {
+    // Integration syncs: `last_hook_at` is the time of the last verified webhook of a connection (src/integrations/hooks.ts,
+    // the platform's `requestIntegrationSync`): while webhooks arrive, polls are rarer (`Provider.webhooksLive`).
+    // `integration_usage` counts a connection's requests, rate-limited answers, syncs and webhooks per UTC day
+    // (src/integrations/usage.ts), for the connection's settings. The shortest poll interval is now 10 minutes and the
+    // default 15: a stored 5 (the old default) becomes 15, another value under 10 becomes 10.
+    version: 17,
+    name: "integration_usage",
+    sql: `
+ALTER TABLE integration_connection ADD COLUMN last_hook_at TEXT;
+CREATE TABLE integration_usage (
+  connection_id TEXT NOT NULL REFERENCES integration_connection(id) ON DELETE CASCADE, day TEXT NOT NULL,
+  requests INTEGER NOT NULL DEFAULT 0, limited INTEGER NOT NULL DEFAULT 0, syncs INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0, hooks INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (connection_id, day)
+);
+UPDATE integration_connection SET settings = json_set(settings, '$.poll_minutes',
+    CASE WHEN json_extract(settings, '$.poll_minutes') = 5 THEN 15 ELSE 10 END)
+  WHERE json_extract(settings, '$.poll_minutes') < 10;
+`,
+  },
 ];
 
 function addTo(key: string, amount: string): string {

@@ -195,6 +195,7 @@ export class Scope extends Provider {
     { key: ADD_CONTACT, type: "toggle", label: "Add the contact to Scope, or update it (needs contacts:write)", default: true, entities: ["Scope"] },
   ];
   entities = { Contact: CONTACT, Scope: SCOPE, Invoice: INVOICE, ScheduleItem: SCHEDULE_ITEM, PaymentMilestone: PAYMENT_MILESTONE };
+  limitNote = "A sync reads one page of Scope's event feed. Plugboard registers a webhook with Scope, so the polls are rarer while it works.";
   imports = IMPORTS;
   webhooks = true;
   registersWebhooks = true;

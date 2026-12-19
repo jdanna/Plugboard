@@ -248,6 +248,14 @@ input.sub-node-title:focus { border-color: rgba(var(--accent-rgb), 0.6); backgro
 .integration-help code { overflow-wrap: anywhere; color: var(--text); }
 .credential-text { width: 100%; resize: vertical; font: 12px / 1.4 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 .integration-read-only { gap: 10px; cursor: pointer; align-items: flex-start; }
+/* A connection's sync summary (settings/workspace/SyncSummary.tsx) */
+.sync-summary { display: grid; gap: 14px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.sync-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px 20px; }
+.sync-stat { display: grid; gap: 2px; min-width: 0; align-content: start; }
+.sync-stat .tag { margin-bottom: 2px; }
+.sync-stat .hint { font-size: 12.5px; }
+.sync-warn { color: var(--warning); }
+.sync-forecast { margin: 0; }
 .list-row:first-child { border-top: none; }
 .list-row > .grow { flex-basis: 180px; }
 /* Badges, counts and a row's ⋯ wrap as one piece, so the menu never ends up alone on a line. */

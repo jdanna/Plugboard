@@ -4741,6 +4741,7 @@ export interface components {
          *     `webhook_registered`: the service calls `webhook_url` because Plugboard registered it there (null: an admin pastes it there
          *     instead); `webhook_error`: why Plugboard couldn't, so changes arrive by polling. `platform_app`: the connection uses the server's OAuth app, not the workspace's own app keys;
          *     its `webhook_url` is null, because the server receives that app's webhooks. `limited`: it reads only the files Plugboard made there and the files a person chose in the service's own file picker (Google Drive's `drive.file`), so it sees no other folder. `picker`: that picker can open for it now (`POST /connections/{id}/picker`).
+         *     `sync` (admins, a provider that keeps records): how it syncs now and its counts (`ConnectionSync`).
          */
         Connection: {
             /** Account Name */
@@ -4809,6 +4810,7 @@ export interface components {
             connection_settings?: {
                 [key: string]: unknown;
             };
+            sync?: components["schemas"]["ConnectionSync"];
         };
         /**
          * ConnectionCreated
@@ -4838,7 +4840,7 @@ export interface components {
             provider: string;
             /**
              * Settings
-             * @description `usable_by` (admins | members), `poll_minutes`, `read_only` (never change anything in the service)
+             * @description `usable_by` (admins | members), `poll_minutes` (10 to 1440; default 15), `read_only` (never change anything in the service)
              */
             settings?: {
                 [key: string]: unknown;
@@ -8509,6 +8511,72 @@ export interface components {
              * @description `[n, value of fields[0], ...]` for each distinct set of values.
              */
             tallies: unknown[][];
+        };
+        /**
+         * UsageCounts
+         * @description A connection's counts: requests to the service (each attempt), answers that said the service limits the requests, syncs, failed syncs and verified webhooks. Requests are counted in memory and written at each sync, so they are a floor.
+         */
+        UsageCounts: {
+            /** Requests */
+            requests: number;
+            /** Limited */
+            limited: number;
+            /** Syncs */
+            syncs: number;
+            /** Failed */
+            failed: number;
+            /** Hooks */
+            hooks: number;
+        };
+        /** UsageDay */
+        UsageDay: {
+            /** Requests */
+            requests: number;
+            /** Limited */
+            limited: number;
+            /** Syncs */
+            syncs: number;
+            /** Failed */
+            failed: number;
+            /** Hooks */
+            hooks: number;
+            /**
+             * Day
+             * @description The UTC date, YYYY-MM-DD.
+             */
+            day: string;
+        };
+        /**
+         * ConnectionSync
+         * @description How the connection syncs, for admins (a provider that keeps records only). `poll_minutes`: the interval that applies without webhooks (at least 10). `effective_minutes`: the interval now; while webhooks arrive, at least `hooked_minutes`. `webhooks`: `live` (a verified webhook arrived in the last day, or the provider's webhooks come with its app), `waiting` (the service can send them; none arrived in the last day), `none`. `failures`: failed syncs in a row. `limit_note`: what the service allows. `usage`: the counts of today and of the last 7 days (UTC).
+         */
+        ConnectionSync: {
+            /** Poll Minutes */
+            poll_minutes: number;
+            /** Effective Minutes */
+            effective_minutes: number;
+            /** Hooked Minutes */
+            hooked_minutes: number;
+            /**
+             * Webhooks
+             * @enum {string}
+             */
+            webhooks: "live" | "waiting" | "none";
+            /** Last Hook At */
+            last_hook_at: string | null;
+            /** Next Sync At */
+            next_sync_at: string | null;
+            /** Failures */
+            failures: number;
+            /** Limit Note */
+            limit_note: string | null;
+            /** Usage */
+            usage: {
+                today: components["schemas"]["UsageCounts"];
+                week: components["schemas"]["UsageCounts"];
+                /** Days */
+                days: components["schemas"]["UsageDay"][];
+            };
         };
     };
     responses: never;

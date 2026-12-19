@@ -67,6 +67,8 @@ export async function receiveHook(ctx: Ctx, token: string, req: Request): Promis
     // Hints that do not concern the connection (`Provider.hintsWanted`: a workflow run nobody watches) queue nothing.
     const clean = hints ? sync.cleanHints(hints) : null;
     if (now && clean && !provider.hintsWanted(ctx, now, clean)) return false;
+    // After that check: a webhook about something that no board watches writes nothing.
+    if (now?.status === "connected") sync.noteHook(ctx, now);
     if (now && now.status === "connected" && hints) sync.addHints(ctx, now, hints);
     return Boolean(now && now.status === "connected" && sync.requestSync(ctx, now, { delay: sync.WEBHOOK_SYNC_DELAY }));
   });

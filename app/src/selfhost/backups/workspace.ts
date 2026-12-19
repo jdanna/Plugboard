@@ -38,7 +38,7 @@ type Rec = Record<string, unknown>;
 type Dump = { info: TableDump; rows: Map<string, Rec[]> };
 
 /** Not copied: what is one of a kind (keys, tokens, addresses, sign-ins to other services) and the logs of what ran. */
-const COPY_SKIP = new Set(["board_cache", "board_change", "api_key", "invite", "public_link", "inbound_hook", "integration_connection", "external_record", "webhook_delivery", "automation_run", "notification"]);
+const COPY_SKIP = new Set(["board_cache", "board_change", "api_key", "invite", "public_link", "inbound_hook", "integration_connection", "integration_usage", "external_record", "webhook_delivery", "automation_run", "notification"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface WorkspaceRestoreResult {

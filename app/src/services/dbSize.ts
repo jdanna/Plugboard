@@ -151,6 +151,7 @@ export const TABLE_RULES: Record<string, TableRule> = {
   webhook_delivery: { category: "webhooks" },
   integration_connection: { category: "integrations" },
   external_record: { category: "integrations" },
+  integration_usage: { category: "integrations" },
   stored_file: { category: "files" },
   notification: { category: "notifications" },
   audit_event: { category: "audit_log" },

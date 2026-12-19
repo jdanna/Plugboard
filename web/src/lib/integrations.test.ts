@@ -5,6 +5,7 @@ import {
   stepAvailable, writableConnection, writableLabels,
 } from "./integrations";
 import type { Connection, Meta, ProviderMeta, SettingMeta, StepMeta } from "./types";
+import { forecast, POLL_CHOICES, pollChoices, pollLabel } from "./syncForecast";
 
 const conn = (provider: string, read_only: boolean, more: Partial<Connection> = {}) =>
   ({ id: provider + read_only, provider, read_only, status: "connected", usable: true, ...more }) as Connection;
@@ -212,5 +213,27 @@ describe("the provider filters of an import (review finding B13)", () => {
     const value = filterContext(labels, { repositories: many }).repositories;
     expect(value.length).toBeLessThanOrEqual(500);
     expect(value.split(",")).toEqual(many.slice(0, value.split(",").length));
+  });
+});
+
+describe("poll intervals and their cost (lib/syncForecast.ts)", () => {
+  const week = (requests: number, syncs: number, failed = 0) => ({ requests, syncs, failed, limited: 0, hooks: 0 });
+  const usage = (w: ReturnType<typeof week>) => ({ today: week(0, 0), week: w, days: [] });
+
+  it("lists 10 minutes to a day, with an older value among them", () => {
+    expect(POLL_CHOICES[0]).toBe(10);
+    expect(pollChoices(15)).toEqual(POLL_CHOICES);
+    expect(pollChoices(45)).toEqual([10, 15, 30, 45, 60, 240, 1440]);
+    expect([10, 60, 240, 1440].map(pollLabel)).toEqual(["10 minutes", "hour", "4 hours", "day"]);
+  });
+
+  it("counts the polls of a day and their requests from the week's requests for each sync", () => {
+    expect(forecast(15, { webhooks: "waiting", hooked_minutes: 30, usage: usage(week(300, 90, 10)) })).toEqual({ every: 15, syncs: 96, requests: 288 });
+    expect(forecast(15, { webhooks: "none", hooked_minutes: 30, usage: usage(week(0, 0)) })).toEqual({ every: 15, syncs: 96, requests: null });
+  });
+
+  it("while webhooks arrive, polls come at most every hooked_minutes", () => {
+    expect(forecast(10, { webhooks: "live", hooked_minutes: 30, usage: usage(week(20, 10)) })).toEqual({ every: 30, syncs: 48, requests: 96 });
+    expect(forecast(60, { webhooks: "live", hooked_minutes: 30, usage: usage(week(20, 10)) }).every).toBe(60);
   });
 });
