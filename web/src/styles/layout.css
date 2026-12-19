@@ -655,7 +655,14 @@
 .inbox-brand { width: 26px; height: 26px; flex-shrink: 0; }
 .inbox-body { white-space: pre-line; }
 .inbox-body.whole { display: block; -webkit-line-clamp: unset; overflow: visible; }
-.inbox-foot { display: flex; flex-shrink: 0; justify-content: center; padding: 6px; border-top: 1px solid var(--border); }
+/* The newest update carries a small link to the full changelog, on its last line at the right. */
+.inbox-update-wrap { position: relative; }
+.inbox-update-wrap.with-link .inbox-text > .hint { padding-right: 96px; }
+.inbox-changelog-link {
+  position: absolute; right: 10px; bottom: 9px; padding: 0; border: 0; background: none; cursor: pointer;
+  font-size: 12px; line-height: 1.35; color: var(--accent);
+}
+.inbox-changelog-link:hover, .inbox-changelog-link:focus-visible { text-decoration: underline; }
 /* The full changelog (web/src/saas/Changelog.tsx): its own scroll inside the dialog. */
 .changelog-list { display: flex; flex-direction: column; gap: 14px; max-height: min(60vh, 560px); overflow-y: auto; padding-right: 4px; }
 .changelog-entry + .changelog-entry { border-top: 1px solid var(--border); padding-top: 14px; }

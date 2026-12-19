@@ -43,6 +43,8 @@ export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
   const pages = inbox.data?.pages ?? [];
   const unread = pages[0]?.unread ?? 0;
   const items = pages.flatMap((p) => p.items);
+  /** The newest product update in the list: it carries the link to the full changelog. */
+  const latestUpdate = changelogAvailable ? items.find((n) => n.update)?.id : undefined;
 
   /** Mark read here at once; the server's `inbox.changed` then refetches. */
   const markRead = (ids: string[] | "all") => {
@@ -91,15 +93,21 @@ export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
             {inbox.isLoading && <Spinner />}
             {!inbox.isLoading && !items.length && <div className="empty">Nothing yet. Mentions, assignments and replies show up here.</div>}
             {items.map((n) => n.update ? (
-              <button key={n.id} className={cx("inbox-item", "inbox-update", !n.read && "unread")} onClick={() => follow(n)} aria-expanded={shown === n.id}>
-                <BrandMark className="inbox-brand" />
-                <span className="inbox-text">
-                  <span className="inbox-title"><strong>{n.update.title}</strong></span>
-                  {n.update.body && <span className={cx("inbox-excerpt", "inbox-body", shown === n.id && "whole")}>{n.update.body}</span>}
-                  <span className="hint truncate">Plugboard update · {timeAgo(n.created_at)}</span>
-                </span>
-                {!n.read && <span className="inbox-dot" aria-label="Unread" />}
-              </button>
+              // A wrapper, so that the link to the full changelog is not a button inside the item's button.
+              <div key={n.id} className={cx("inbox-update-wrap", n.id === latestUpdate && "with-link")}>
+                <button className={cx("inbox-item", "inbox-update", !n.read && "unread")} onClick={() => follow(n)} aria-expanded={shown === n.id}>
+                  <BrandMark className="inbox-brand" />
+                  <span className="inbox-text">
+                    <span className="inbox-title"><strong>{n.update.title}</strong></span>
+                    {n.update.body && <span className={cx("inbox-excerpt", "inbox-body", shown === n.id && "whole")}>{n.update.body}</span>}
+                    <span className="hint truncate">Plugboard update · {timeAgo(n.created_at)}</span>
+                  </span>
+                  {!n.read && <span className="inbox-dot" aria-label="Unread" />}
+                </button>
+                {n.id === latestUpdate && (
+                  <button className="inbox-changelog-link" onClick={() => { setOpen(false); setChangelog(true); }}>Full changelog</button>
+                )}
+              </div>
             ) : (
               <button key={n.id} className={cx("inbox-item", !n.read && "unread")} onClick={() => follow(n)}>
                 <Avatar name={n.actor.name} image={n.actor.image} seed={n.actor.id ?? n.actor.name} />
@@ -119,11 +127,6 @@ export function InboxBell({ side = "right" }: { side?: "right" | "bottom" }) {
               </button>
             )}
           </HoverScroll>
-          {changelogAvailable && (
-            <div className="inbox-foot">
-              <button className="btn ghost sm" onClick={() => { setOpen(false); setChangelog(true); }}>Full changelog</button>
-            </div>
-          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
