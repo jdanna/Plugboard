@@ -5,18 +5,20 @@
  *  over), that board alone is checked, and what's made links to the line's items on the others: another board's item to
  *  the line's primary item (unless the primary is checked too, which makes a new one as usual), and a primary item, on
  *  a line of another board's unmatched item, to that item. A connection the new item makes to one of those shows on its
- *  form, filled in. */
+ *  form, filled in. A connection picked on one form fills in the other boards' forms: each board's one column to the
+ *  same board takes it (`sharedPicks`), unless a value was given there. It leaves their checkboxes as they are. */
 import { Cross2Icon, PlusIcon } from "@radix-ui/react-icons";
 import { useCallback, useRef, useState } from "react";
 import type { BoardCtx } from "../board/context";
 import { Checkbox, Modal } from "../components/ui/primitives";
 import { boardLookup, cellText } from "../fields/text";
+import { isEmptyValue, linksBoards } from "../fields/types";
 import { api } from "../lib/api";
 import { useApiAction } from "../lib/hooks";
 import type { Field, Row } from "../lib/types";
 import { cx, MOD_KEY } from "../lib/util";
 import { sourceColumns, type SourceRows } from "./chartData";
-import { createLinked, linkedColumns, linkField, type Linked } from "./correlate";
+import { createLinked, linkedColumns, linkField, sharedPicks, type Linked, type Picks } from "./correlate";
 import { DraftForm, draftFields, draftValues, type Draft } from "./draft";
 
 export function NewItemDialog({ primary, others, ctx, members, parent, onClose }: {
@@ -31,6 +33,8 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
   const [checked, setChecked] = useState(() => data.map((_, i) => i === start));
   const [drafts, setDrafts] = useState<Draft[]>(() => data.map(() => ({})));
   const [more, setMore] = useState(() => data.map(() => false));
+  // The connection picked last to each board, on any form: the other forms' column to that board follows it.
+  const [picks, setPicks] = useState<Picks>({});
   const [busy, setBusy] = useState(false);
   const on = data.map((_, i) => shown[i] && checked[i]);
   const count = on.filter(Boolean).length;
@@ -52,13 +56,22 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
     if (l) { const f = there && linkField(l, false); return f ? { [f]: linkTo(there!) } : {}; }
     return Object.fromEntries(links.flatMap((l, j) => { const f = olds[j] && linkField(l, true); return f ? [[f, linkTo(olds[j]!)]] : []; }));
   });
-  const draftOf = (i: number): Draft => ({ ...filled[i], ...drafts[i] });
+  const shared = sharedPicks(data.map((d) => d.board), drafts, picks, (v) => isEmptyValue(v.raw));
+  const draftOf = (i: number): Draft => ({ ...shared[i], ...filled[i], ...drafts[i] });
+  // A form's change, kept as a pick when it sets a connection.
+  const setDraft = (i: number) => (update: (d: Draft) => Draft) => {
+    const next = update(draftOf(i));
+    const set = data[i].board.fields.filter((f) => linksBoards(f.type) && next[f.id] !== draftOf(i)[f.id]);
+    if (set.length) setPicks((all) => ({ ...all, ...Object.fromEntries(set.map((f) => [f.config.target_board_id, { board: i, field: f.id }])) }));
+    setDrafts((all) => at(all, i, update(all[i])));
+  };
 
-  // The widget's columns for each board (less the linking ones createLinked sets), the filled-in connections first, and
+  // The widget's columns for each board (less the linking ones createLinked sets), the filled-in connections first (the
+  // line's, and those of picks on other forms), and
   // with "Show N more" the board's others.
   const formOf = (i: number) => {
     const skip = linkedColumns(links, i, on);
-    const first = [...data[i].board.fields.filter((f) => filled[i][f.id]), ...sourceColumns(data[i])];
+    const first = [...data[i].board.fields.filter((f) => filled[i][f.id] || shared[i][f.id]), ...sourceColumns(data[i])];
     return draftFields(data[i].board, first, more[i], (f) => !skip.includes(f.id));
   };
 
@@ -96,7 +109,7 @@ export function NewItemDialog({ primary, others, ctx, members, parent, onClose }
           )}
         </div>
         <DraftForm board={data[i].board} ctx={ctx(data[i])} fields={fields} hidden={hidden} more={more[i]} setMore={(v) => setMore(at(more, i, v))}
-          draft={draftOf(i)} setDraft={(update) => setDrafts((all) => at(all, i, update(all[i])))} off={!checked[i]} />
+          draft={draftOf(i)} setDraft={setDraft(i)} off={!checked[i]} />
       </section>
     );
   };

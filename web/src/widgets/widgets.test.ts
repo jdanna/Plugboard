@@ -6,7 +6,7 @@ import { subitemItems } from "./Calendar";
 import { lastDay, layoutWeek, monthWeeks, periodRows, shiftPeriod, type CalItem } from "./calendarLayout";
 import { chartData, heatPercent, MAX_CATEGORIES, MAX_SERIES, niceTicks, pieNote, pieSlices, type SourceRows } from "./chartData";
 import { addTargets, combineColumns, combinedBoard, combinedRows, matchColumns, NAME, rekeyView, sortRows, sourceFilters, toManual, withSources, writeTarget, type Combined } from "./combine";
-import { correlate, correlateAll, createLinked, linkedColumns, linkField, linkOf, unmatched, type Link } from "./correlate";
+import { correlate, correlateAll, createLinked, linkedColumns, linkField, linkOf, sharedPicks, unmatched, type Link } from "./correlate";
 import { GROUP, type CombineWidget, type Source, type Widget } from "./types";
 import { closeGaps, GAP, isNearView, SHADED, tighten } from "./WidgetGrid";
 
@@ -412,6 +412,20 @@ describe("correlate", () => {
     expect(linkedColumns([forward, backward], 2, [true, true, true])).toEqual(["client"]);
     expect(linkedColumns([forward, backward], 2, [false, true, true])).toEqual([]);
     expect(linkedColumns([forward, backward], 0, [true, false, true])).toEqual([]);
+  });
+
+  it("fills in a connection picked on one form on the other forms' one column to the same board", () => {
+    const deals = board("deals", [field("dname", "text"), field("buyer", "connection", { target_board_id: "clients" })]);
+    const twice = board("twice", [field("a", "connection", { target_board_id: "clients" }), field("b", "connection", { target_board_id: "clients" })]);
+    const boards = [clients, people, deals, twice];
+    const pick = { raw: ["c1"], shown: [{ id: "c1", title: "Acme" }] };
+    const empty = (v: { raw: unknown }) => Array.isArray(v.raw) && !v.raw.length;
+    const picks = { clients: { board: 1, field: "client" } };
+    // The deals form takes the pick; the picking form, a board without such a column and one with two get nothing
+    expect(sharedPicks(boards, [{}, { client: pick }, {}, {}], picks, empty)).toEqual([{}, {}, { buyer: pick }, {}]);
+    // A value given on the form itself stays, and an empty pick fills in nothing
+    expect(sharedPicks(boards, [{}, { client: pick }, { buyer: { raw: [], shown: [] } }, {}], picks, empty)[2]).toEqual({});
+    expect(sharedPicks(boards, [{}, { client: { raw: [], shown: [] } }, {}, {}], picks, empty)).toEqual([{}, {}, {}, {}]);
   });
 });
 

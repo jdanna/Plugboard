@@ -124,7 +124,8 @@ src/widgets/           layouts of widgets: WidgetGrid (12-column grid, drag to r
                        summary instead (`summarize`: its `fields` by `ops`, picked with the summary widget's `SummaryColumns`). Correlate's
                        (CorrelateNew.tsx: every board, three across) makes linked items through `createLinked`; opened from a
                        line's right-click (WidgetFrame `menu` as a function of the element clicked), it checks the board clicked over and
-                       links what it makes to the line's items
+                       links what it makes to the line's items. A connection picked on one board's form fills in each other
+                       board's one column to the same board (correlate.ts `sharedPicks`), checked or not, and checks nothing
 src/backups/           restoring one board from a backup: restoreRequest.ts (the light store that opens the dialog, from a board's ⋯
                        "Restore from a backup…" and from backups pages), RestoreBoardDialog (lazy, mounted by AppShell: pick a backup, "As a
                        copy" or "In place", then the run's progress and result), SnapshotBoards (the card on backups pages),

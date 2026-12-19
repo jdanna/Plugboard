@@ -174,3 +174,28 @@ export function linkedColumns(links: Link[], i: number, on: boolean[]): string[]
   if (l) return on[0] && l.kind === "backward" ? [l.field.id] : [];
   return links.flatMap((l, j) => (on[j + 1] && l.kind === "forward" ? [l.field.id] : []));
 }
+
+/** A board's one connection column to the board `target`; null when it has none, or more than one. */
+export function onlyConnection(board: Board, target: string): Field | null {
+  const all = board.fields.filter((f) => linksBoards(f.type) && f.config.target_board_id === target);
+  return all.length === 1 ? all[0] : null;
+}
+
+/** Where "New item" last picked a connection to each board (target board id → the form, 0 for the primary's, and its
+ *  column). */
+export type Picks = Record<string, { board: number; field: string }>;
+
+/** The connections each form of "New item" takes from a pick on another form: a board's one column to the same board
+ *  as a pick (`onlyConnection`) gets that pick's value. A column that was given a value on its own form keeps it, and an
+ *  empty pick gives nothing (`given`: each form's values by column). */
+export function sharedPicks<V>(boards: Board[], given: Record<string, V>[], picks: Picks, empty: (v: V) => boolean): Record<string, V>[] {
+  return boards.map((board, i) => {
+    const out: Record<string, V> = {};
+    for (const [target, p] of Object.entries(picks)) {
+      const v = given[p.board]?.[p.field];
+      const f = p.board === i || v === undefined || empty(v) ? null : onlyConnection(board, target);
+      if (f && !(f.id in given[i])) out[f.id] = v;
+    }
+    return out;
+  });
+}
