@@ -48,6 +48,9 @@
 .page-glyph { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin: 0 -3px; flex-shrink: 0; color: rgb(var(--c, var(--accent-rgb))); }
 .nav-link.nested { padding-left: 30px; }
 .nav-link.dragging { opacity: 0.45; }
+/* A sidebar drag (BoardNav `press`): rows don't select text while pressed, and the whole page shows the drag. */
+.board-nav .nav-link { -webkit-user-select: none; user-select: none; }
+body.nav-dragging, body.nav-dragging * { cursor: grabbing !important; -webkit-user-select: none !important; user-select: none !important; }
 .folder-link { background: none; border: none; width: 100%; text-align: left; color: var(--text); }
 .folder-link .folder-caret { color: rgb(var(--c, var(--c-slate))); transition: transform 0.15s; }
 .folder-link .folder-caret[data-collapsed="true"] { transform: rotate(-90deg); }

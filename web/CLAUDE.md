@@ -98,7 +98,9 @@ src/notebooks/         markdown.ts (schema + Markdown tokens), Editor.tsx (TipTa
 src/layout/            MaintenanceScreen (over everything during a full restore: lib/maintenance.ts, fed by api.ts's 503s and the
                        restore's status token in sessionStorage), AppShell (sidebar; on a fresh load of `/` it opens the workspace's start page, startPage.tsx: "Make home"
                        in every page menu; dragging reorders the person's own sidebar, `PUT /sidebar/…`, viewers too, and only
-                       editors move pages into or out of folders, a PATCH of `folder_id` that applies to everyone), pageTypes.tsx (the kinds of page: board, notebook, pane → lists, menus, glyphs, "New page"
+                       editors move pages into or out of folders, a PATCH of `folder_id` that applies to everyone; a pointer drag, not
+                       the browser's: it starts only after the pointer moves up or down by the row's height, and never on the collapsed
+                       rail or by touch), pageTypes.tsx (the kinds of page: board, notebook, pane → lists, menus, glyphs, "New page"
                        entries and dialogs), pageActions.ts (notebook/pane menus), NewBoardDialog, NewPageDialog, SearchPalette
 src/widgets/           layouts of widgets: WidgetGrid (12-column grid, drag to reorder; `editable`), frame.tsx (card, menu, resize),
                        registry.tsx (types: pages, board_view, notebook, summary, chart, calendar, gantt, correlate, combine), AddWidget, WidgetPage

@@ -11,7 +11,7 @@ import { ActionMenu, WithContextMenu, type MenuEntry } from "../components/ui/me
 import { usePrompt } from "../components/ui/prompt";
 import { useQueryClient } from "@tanstack/react-query";
 import { DropdownMenu } from "radix-ui";
-import { Suspense, useContext, useEffect, useMemo, useState } from "react";
+import { Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { Avatar, Spinner, WorkspaceIcon } from "../components/ui/primitives";
 import { api, errorMessage } from "../lib/api";
@@ -183,6 +183,8 @@ function NoWorkspace({ superadmin }: { superadmin: boolean }) {
 }
 
 function Sidebar({ onSearch, collapsed, onToggleCollapsed }: { onSearch: () => void; collapsed: boolean; onToggleCollapsed: () => void }) {
+  // The sidebar collapses to the icon rail only on wide screens (layout.css); narrow screens show the full drawer.
+  const railed = useMediaQuery(WIDE) && collapsed;
   const me = useMe();
   const { workspace, setWorkspace } = useWorkspaceCtx();
   const navigate = useNavigate();
@@ -252,7 +254,7 @@ function Sidebar({ onSearch, collapsed, onToggleCollapsed }: { onSearch: () => v
         <button className="nav-link" style={{ background: "none", border: "none", width: "100%" }} onClick={onSearch} title={collapsed ? `Search (${modShortcut("K")})` : undefined}>
           <MagnifyingGlassIcon /> <span className="nav-label">Search</span> <span className="count"><span className="kbd">{modShortcut("K")}</span></span>
         </button>
-        <BoardNav />
+        <BoardNav railed={railed} />
       </nav>
       <div className="sidebar-footer">
         <DropdownMenu.Root>
@@ -299,12 +301,18 @@ function useWorkspaceCtx() {
 }
 
 type NavDrag = { type: PageKind | "folder"; id: string } | null;
+/** Where a drag would land: before or after the row `i:<id>` or `f:<id>`, into the folder `f:<id>`, or `end`. */
+type NavOver = { key: string; after?: boolean; into?: boolean };
+/** Screens wide enough for the collapsed icon rail (layout.css). */
+const WIDE = "(min-width: 861px)";
+/** Within this distance (px) of the sidebar's top or bottom edge, a drag scrolls the list. */
+const SCROLL_EDGE = 32;
 /** Pages of every kind share the sidebar: one order (`position`) within each folder, and at the top level one order with
  *  the folders. The order is each person's own (the lists come with the caller's positions, `PUT /sidebar/…` sets one), so
  *  anyone may drag to reorder; moving a page into or out of a folder changes it for the workspace, so only editors may. */
 type TopItem = { kind: "folder"; item: Folder } | Page;
 
-function BoardNav() {
+function BoardNav({ railed }: { railed: boolean }) {
   const { workspace } = useWorkspaceCtx();
   const pages = usePages(workspace?.id);
   const folders = useFolders(workspace?.id);
@@ -317,7 +325,7 @@ function BoardNav() {
   const location = useLocation();
   const navigate = useNavigate();
   const [drag, setDrag] = useState<NavDrag>(null);
-  const [over, setOver] = useState<{ key: string; after?: boolean; into?: boolean } | null>(null);
+  const [over, setOver] = useState<NavOver | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => readLocalJSON("plugboard:folders", {}));
   const toggle = (id: string) => setCollapsed((c) => {
     const n = { ...c, [id]: !c[id] };
@@ -457,30 +465,140 @@ function BoardNav() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const end = () => { setDrag(null); setOver(null); };
-  /** The "Pages" heading takes drops for the very top: they go before the first folder or page, shown on that row. */
   const first = top.find((t) => t.item.id !== dragged?.item.id);
-  const overTop = (e: React.DragEvent) => {
-    if (!dragged || !first || !canDropIn(null)) return;
-    e.preventDefault(); e.stopPropagation();
-    setOver({ key: `${first.kind === "folder" ? "f" : "i"}:${first.item.id}`, after: false, into: false });
+  /** The drop that the element `el` (a `data-nav-drop` one) takes at the pointer's height `y`. null: this element
+   *  refuses the dragged one, so the next `data-nav-drop` element around it decides. "none": nothing takes it. */
+  const overAt = (el: HTMLElement, y: number): NavOver | null | "none" => {
+    if (!dragged) return "none";
+    const [kind, id] = (el.dataset.navDrop ?? "").split(":");
+    if (id === dragged.item.id) return "none";
+    const r = el.getBoundingClientRect();
+    const along = (y - r.top) / r.height;
+    switch (kind) {
+      case "i": {
+        // Inside a folder only pages land beside a page; at the top level folders do too.
+        const it = allItems.find((p) => p.item.id === id);
+        const folderId = it ? containerOf(it) : null;
+        return it && (!folderId || draggedPage) && canDropIn(folderId) ? { key: `i:${id}`, after: along > 0.5 } : null;
+      }
+      case "f": {
+        // A folder dropped on a folder goes above or below it. A page goes above it from the top third, otherwise inside.
+        const z = dragged.kind === "folder" ? { after: along > 0.5, into: false } : { after: false, into: along > 0.3 };
+        if (z.into && !canDropIn(id)) z.into = false;
+        return z.into || canDropIn(null) ? { key: `f:${id}`, ...z } : null;
+      }
+      case "h": return draggedPage && canDropIn(id) ? { key: `f:${id}`, into: true } : null;
+      // The "Pages" heading takes drops for the very top: they go before the first folder or page, shown on that row.
+      case "top": return first && canDropIn(null) ? { key: `${first.kind === "folder" ? "f" : "i"}:${first.item.id}`, after: false, into: false } : null;
+      case "end": return canDropIn(null) ? { key: "end" } : null;
+    }
+    return null;
   };
-  const dropTop = (e: React.DragEvent) => {
-    if (!dragged || !first || !canDropIn(null)) return;
-    e.preventDefault(); e.stopPropagation();
-    dropBeside(first, false);
-    end();
+  /** The drop under the pointer at (x, y), if any. */
+  const hit = (x: number, y: number): NavOver | null => {
+    let el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-nav-drop]") ?? null;
+    while (el) {
+      const o = overAt(el, y);
+      if (o === "none") return null;
+      if (o) return o;
+      el = el.parentElement?.closest<HTMLElement>("[data-nav-drop]") ?? null;
+    }
+    return null;
   };
-  /** Where the pointer is on the hovered row, from 0 (top) to 1 (bottom). */
-  const along = (e: React.DragEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    return (e.clientY - r.top) / r.height;
+  const drop = (o: NavOver | null) => {
+    if (!o || !dragged) return;
+    const [kind, id] = o.key.split(":");
+    if (kind === "end") return dropInto(null);
+    if (kind === "f") {
+      const f = allFolders.find((x) => x.id === id);
+      if (f && o.into) dropInto(f.id);
+      else if (f) dropBeside({ kind: "folder", item: f }, !!o.after);
+      return;
+    }
+    const it = allItems.find((p) => p.item.id === id);
+    if (it && containerOf(it)) dropBesideNested(it, !!o.after);
+    else if (it) dropBeside(it, !!o.after);
+  };
+  // The window listeners of a drag outlive renders: they call this render's functions through `live`.
+  const live = useRef({ hit, drop });
+  live.current = { hit, drop };
+  const gesture = useRef<{ cancel: () => void; track: () => void } | null>(null);
+  useEffect(() => () => gesture.current?.cancel(), []);
+  // The first render with the drag marks its drop target (the move that started it ran before `dragged` was known).
+  useEffect(() => { if (drag) gesture.current?.track(); }, [drag]);
+  /** A press on a row starts a drag only after the pointer moves up or down by the row's height, out of the row's
+   *  bounds, so a click that slips a little stays a click. Touch scrolls instead, and the collapsed rail has no drag. */
+  const press = (e: React.PointerEvent<HTMLElement>, d: NonNullable<NavDrag>) => {
+    if (railed || e.button !== 0 || e.pointerType === "touch" || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    gesture.current?.cancel();
+    const pointerId = e.pointerId, startY = e.clientY, height = e.currentTarget.getBoundingClientRect().height;
+    const scroller = e.currentTarget.closest<HTMLElement>(".nav-section");
+    let started = false, x = e.clientX, y = startY, frame = 0;
+    const track = () => setOver(live.current.hit(x, y));
+    // Near the top or bottom edge of the sidebar the list scrolls while the pointer stays there.
+    const scroll = () => {
+      frame = 0;
+      if (!scroller) return;
+      const r = scroller.getBoundingClientRect();
+      const dir = y < r.top + SCROLL_EDGE ? -1 : y > r.bottom - SCROLL_EDGE ? 1 : 0;
+      if (!dir) return;
+      const before = scroller.scrollTop;
+      scroller.scrollTop += dir * 8;
+      if (scroller.scrollTop === before) return;
+      track();
+      frame = requestAnimationFrame(scroll);
+    };
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      x = ev.clientX; y = ev.clientY;
+      if (!started) {
+        if (Math.abs(y - startY) < height) return;
+        started = true;
+        document.body.classList.add("nav-dragging");
+        window.getSelection()?.removeAllRanges();
+        setDrag(d);
+      }
+      track();
+      if (!frame) frame = requestAnimationFrame(scroll);
+    };
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (started) {
+        live.current.drop(live.current.hit(ev.clientX, ev.clientY));
+        // The click that ends a drag neither opens the page nor opens or closes the folder.
+        const swallow = (c: MouseEvent) => { c.preventDefault(); c.stopPropagation(); };
+        window.addEventListener("click", swallow, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+      }
+      cancel();
+    };
+    const key = (ev: KeyboardEvent) => {
+      if (!started || ev.key !== "Escape") return;
+      ev.preventDefault(); ev.stopPropagation();
+      cancel();
+    };
+    const cancel = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("blur", cancel);
+      cancelAnimationFrame(frame);
+      document.body.classList.remove("nav-dragging");
+      gesture.current = null;
+      if (started) end();
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("blur", cancel);
+    gesture.current = { cancel, track };
   };
 
   const itemLink = (it: Page, nested: boolean) => {
     const { item } = it;
-    // Inside a folder only pages land beside a page; at the top level folders do too.
-    const accepts = !!dragged && dragged.item.id !== item.id && (!nested || !!draggedPage) && canDropIn(nested ? containerOf(it) : null);
-    const isOver = over?.key === `i:${item.id}` && accepts;
+    const isOver = over?.key === `i:${item.id}`;
     const to = pageHref(it);
     const menu = () => [
       ...pageMenu(it, canEdit),
@@ -493,16 +611,8 @@ function BoardNav() {
         <NavLink to={to}
           className={cx("nav-link", location.pathname === to && "active", nested && "nested", drag?.id === item.id && "dragging",
             isOver && (over?.after ? "drop-after" : "drop-before"))}
-          style={colorStyle(item.color)} draggable title={item.name}
-          onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData(`text/x-${it.kind}`, item.id); setDrag({ type: it.kind, id: item.id }); }}
-          onDragEnd={end}
-          onDragOver={(e) => { if (!accepts) return; e.preventDefault(); e.stopPropagation(); setOver({ key: `i:${item.id}`, after: along(e) > 0.5 }); }}
-          onDrop={(e) => {
-            if (!accepts) return;
-            e.preventDefault(); e.stopPropagation();
-            if (nested) dropBesideNested(it, !!over?.after); else dropBeside(it, !!over?.after);
-            end();
-          }}>
+          style={colorStyle(item.color)} draggable={false} title={item.name} data-nav-drop={`i:${item.id}`}
+          onPointerDown={(e) => press(e, { type: it.kind, id: item.id })}>
           <PageGlyph page={it} />
           <span className="truncate nav-label">{item.name}</span>
           {isStartPage(workspace, it) && <HomeIcon className="nav-lock" aria-label="Your home page" />}
@@ -515,32 +625,12 @@ function BoardNav() {
   const folderBlock = (f: Folder) => {
     const inside = allItems.filter((it) => containerOf(it) === f.id);
     const here = over?.key === `f:${f.id}` ? over : null;
-    // A folder dropped on a folder goes above or below it. A page goes above it from the top third, otherwise inside.
-    const zone = (e: React.DragEvent): { after: boolean; into: boolean } => {
-      const y = along(e);
-      return dragged?.kind === "folder" ? { after: y > 0.5, into: false } : { after: false, into: y > 0.3 };
-    };
     return (
       <div key={f.id} className={cx("nav-folder", here?.into && "drop-over")}>
         <WithContextMenu items={() => [...folderMenu(f).slice(0, 1), ...stepEntries({ kind: "folder", item: f }), ...folderMenu(f).slice(1)]}>
           <button className={cx("nav-link folder-link", drag?.id === f.id && "dragging", here && !here.into && (here.after ? "drop-after" : "drop-before"))}
-            onClick={() => toggle(f.id)} data-collapsed={!!collapsed[f.id]} style={colorStyle(f.color)} draggable title={f.name}
-            onDragStart={(e) => { e.stopPropagation(); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/x-folder", f.id); setDrag({ type: "folder", id: f.id }); }}
-            onDragEnd={end}
-            onDragOver={(e) => {
-              if (!dragged || dragged.item.id === f.id) return;
-              const z = zone(e);
-              if (z.into && !canDropIn(f.id)) z.into = false;
-              if (!z.into && !canDropIn(null)) return;
-              e.preventDefault(); e.stopPropagation();
-              setOver({ key: `f:${f.id}`, ...z });
-            }}
-            onDrop={(e) => {
-              if (!dragged || dragged.item.id === f.id || !here) return;
-              e.preventDefault(); e.stopPropagation();
-              if (here.into) dropInto(f.id); else dropBeside({ kind: "folder", item: f }, !!here?.after);
-              end();
-            }}>
+            onClick={() => toggle(f.id)} data-collapsed={!!collapsed[f.id]} style={colorStyle(f.color)} title={f.name}
+            data-nav-drop={`f:${f.id}`} onPointerDown={(e) => press(e, { type: "folder", id: f.id })}>
             <span className="folder-glyph" aria-hidden><MdiIcon name={collapsed[f.id] ? "folder-outline" : "folder-open-outline"} /></span>
             <span className="truncate nav-label" style={{ fontWeight: 650 }}>{f.name}</span>
             {f.visibility === "private" && <LockClosedIcon className="nav-lock" aria-label="Private" />}
@@ -550,8 +640,7 @@ function BoardNav() {
         </WithContextMenu>
         {!collapsed[f.id] && inside.map((it) => itemLink(it, true))}
         {!collapsed[f.id] && !inside.length && (
-          <p className="hint nested-hint" onDragOver={(e) => { if (draggedPage && canDropIn(f.id)) { e.preventDefault(); e.stopPropagation(); setOver({ key: `f:${f.id}`, into: true }); } }}
-            onDrop={(e) => { if (!draggedPage || !canDropIn(f.id)) return; e.preventDefault(); e.stopPropagation(); dropInto(f.id); end(); }}>Drag pages here</p>
+          <p className="hint nested-hint" data-nav-drop={`h:${f.id}`}>Drag pages here</p>
         )}
       </div>
     );
@@ -559,9 +648,8 @@ function BoardNav() {
 
   return (
     <WithContextMenu items={addMenu} disabled={!canEdit}>
-      <div className="board-nav" onDragOver={(e) => dragged && canDropIn(null) && e.preventDefault()}
-        onDrop={(e) => { if (dragged) { e.preventDefault(); dropInto(null); } end(); }}>
-        <div className="nav-heading" onDragOver={overTop} onDrop={dropTop}>
+      <div className="board-nav" data-nav-drop="end">
+        <div className="nav-heading" data-nav-drop="top">
           <span className="tag">Pages</span>
           {canEdit && (
             <ActionMenu items={addMenu} align="end">
