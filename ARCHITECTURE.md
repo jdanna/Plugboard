@@ -292,7 +292,7 @@ flowchart TB
     services["services/*<br/>business logic"]
     access["services/access.ts<br/>roles, visibility, grants"]
     rows["services/rows.ts<br/>the only row writer"]
-    graph["services/graph.ts<br/>DataGraph: computed values"]
+    datagraph["services/graph.ts<br/>DataGraph: computed values"]
     fields["fields/*<br/>column types"]
     formula["formula/*<br/>formula language"]
     events["services/events.ts<br/>publish → ctx.live + jobs"]
@@ -302,8 +302,8 @@ flowchart TB
     services --> access
     services --> rows
     rows --> fields
-    rows --> graph
-    graph --> formula
+    rows --> datagraph
+    datagraph --> formula
     rows --> events
     services --> db
 ```
