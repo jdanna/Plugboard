@@ -4,6 +4,8 @@
 
 # Plugboard
 
+Website: [plugboard.cc](https://plugboard.cc)
+
 A self-hosted, open-source alternative to monday, notion, shared spreadsheets, and more. A work manager of boards, automations and notebooks.
 
 ![Board](docs/screenshots/board.png)
