@@ -21,7 +21,7 @@ import type { IntegrationConnection } from "../../models";
 import type { Ctx } from "../../ctx";
 import { edition } from "../../edition";
 import { type ChangeSet, EntitySpec, IntegrationError, OAuthError, type PickerConfig, Provider, type RecordData, type RemoteChange, type RemoteContent,
-  cleanPath, importSpec, quote, recordData, remoteField as f, streamed, uploadPath, usesPlatformApp } from "../base";
+  cleanPath, importSpec, quote, readPages, recordData, remoteField as f, streamed, uploadPath, usesPlatformApp } from "../base";
 import { type Api, ApiResponse } from "../http";
 import { register } from "../registry";
 
@@ -389,6 +389,12 @@ export class GoogleDrive extends Provider {
   async changes(api: Api, entities: Set<string>, cursor: Record<string, any>, linked: Map<string, Set<string>>): Promise<ChangeSet> {
     if (!entities.has("file")) return { changes: [], cursor: { ...cursor }, more: false };
     if (!cursor.page) return { changes: [], cursor: await this.startCursor(api), more: false };
+    // The feed names every change in the Drive, not only the files rows link: one sync reads several pages.
+    return readPages(api, cursor, (c) => this.page(api, c, linked));
+  }
+
+  /** One page of the change feed after `cursor`. */
+  private async page(api: Api, cursor: Record<string, any>, linked: Map<string, Set<string>>): Promise<ChangeSet> {
     const page = (await this.call(api, "GET", "/changes", { params: { pageToken: cursor.page, pageSize: PAGE, includeRemoved: "true", ...LISTS,
       fields: `nextPageToken,newStartPageToken,changes(changeType,removed,fileId,file(${FILE_FIELDS}))` } })) ?? {};
     const folders = this.folders(api);

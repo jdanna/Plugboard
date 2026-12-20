@@ -13,7 +13,7 @@
 import type { Ctx } from "../../ctx";
 import type { IntegrationConnection } from "../../models";
 import { type ChangeSet, EntitySpec, IntegrationError, Provider, type RecordData, type RemoteChange, type RemoteContent, folderPath, guessType,
-  importSpec, inFolder, quote, recordData, remoteField as f, streamed, uploadPath } from "../base";
+  importSpec, inFolder, quote, readPages, recordData, remoteField as f, streamed, uploadPath } from "../base";
 import { hex, hmacSha256, sameText } from "../crypto";
 import { type Api, ApiResponse } from "../http";
 import { register } from "../registry";
@@ -232,6 +232,13 @@ export class Dropbox extends Provider {
     if (!entities.has("file")) return { changes: [], cursor: { ...cursor }, more: false };
     if (!cursor.cursor) return { changes: [], cursor: await this.startCursor(api), more: false };
     if (typeof cursor.reread === "string") return this.reread(api, cursor, linked);
+    // The feed names every change in the account, not only the files rows link: one sync reads several pages. A reset
+    // cursor ends the read (its files are read again a batch a sync).
+    return readPages(api, cursor, (c) => this.page(api, c, linked), (cs) => cs.more && typeof cs.cursor.reread !== "string");
+  }
+
+  /** One page of `list_folder/continue` after `cursor`. */
+  private async page(api: Api, cursor: Record<string, any>, linked: Map<string, Set<string>>): Promise<ChangeSet> {
     let page: Record<string, any>;
     try {
       page = await this.call(api, "/files/list_folder/continue", { cursor: cursor.cursor });

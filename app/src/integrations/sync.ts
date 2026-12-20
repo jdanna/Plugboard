@@ -492,7 +492,7 @@ async function syncOnce(ctx: Ctx, conn: IntegrationConnection, provider: Provide
     conn.cursor = { ...(provider.readsHints ? feed : next), ...(hints ? { hints } : {}), restatus: today, ...(fast ? { more_rounds: rounds + 1 } : {}) };
     conn.last_sync_at = now.toISOString();
     conn.last_error = stuck ? `${provider.label} said it had more changes but did not move on: the next sync is at the usual time`
-      : tooMany ? `${provider.label} has many changes to send: syncs go on at the usual interval until they are all read` : null;
+      : tooMany ? `${provider.label} has many changes to send: they are read in parts, with a wait of the usual interval after each ${MAX_MORE_ROUNDS} syncs in a row` : null;
     conn.next_sync_at = fast ? now.toISOString() : new Date(now.getTime() + provider.syncMinutes(api, next, poll, now) * 60_000).toISOString();
     // Only what a sync owns: the tokens may have been refreshed, and an admin may have saved settings, meanwhile. One
     // statement; the error only while the connection is connected (a refusal during the awaits keeps its reason).

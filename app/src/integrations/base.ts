@@ -329,6 +329,36 @@ export interface ChangeSet {
   more: boolean;
 }
 
+/** The pages of a change feed that one sync reads at most (`readPages`). */
+export const FEED_PAGES = 10;
+/** `readPages` asks for no next page when less than this is left of the sync's network time (`Api.deadline`): the
+ *  sync still reads linked records after the feed. */
+export const FEED_RESERVE_MS = 60_000;
+
+/** The feed's pages from `cursor` on, as one change set: the next page while `goOn` (default: the page says "more"),
+ *  up to `FEED_PAGES`, while the sync has time, and while the cursor moves. A feed that changes all over the account
+ *  (Dropbox, Google Drive) then needs no quick sync for each page. A later page that fails ends the read: the pages
+ *  before it count, and the next sync asks that page again (and shows its error, if it fails again). */
+export async function readPages(api: Api, cursor: Record<string, any>, page: (cursor: Record<string, any>) => Promise<ChangeSet>,
+  goOn: (cs: ChangeSet) => boolean = (cs) => cs.more): Promise<ChangeSet> {
+  let cs = await page(cursor);
+  const changes = [...cs.changes];
+  for (let n = 1; n < FEED_PAGES && goOn(cs); n++) {
+    if (api.deadline !== null && api.deadline - Date.now() < FEED_RESERVE_MS) break;
+    let next: ChangeSet;
+    try {
+      next = await page(cs.cursor);
+    } catch {
+      break;
+    }
+    // The same cursor again: the sync sees it at its next read of this page (`stuck`).
+    if (JSON.stringify(next.cursor) === JSON.stringify(cs.cursor)) break;
+    changes.push(...next.changes);
+    cs = next;
+  }
+  return { changes, cursor: cs.cursor, more: cs.more };
+}
+
 /** Authorization-code flow. `accountParam`: the callback parameter naming the account connected (Intuit's `realmId`). */
 export interface OAuth2 {
   authorizeUrl: string;
