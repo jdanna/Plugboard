@@ -60,12 +60,10 @@ label.field > span:first-child, div.field > span:first-child { font-size: 13.5px
 .select-content {
   background: var(--surface-raised); border-radius: var(--radius); box-shadow: var(--shadow-pop);
   padding: 5px; z-index: 80; max-height: min(380px, var(--radix-select-content-available-height));
-  display: flex; flex-direction: column; overflow: hidden;  /* the viewport scrolls, between the scroll arrows */
+  display: flex; flex-direction: column; overflow: hidden;  /* the list scrolls inside (HoverScroll, primitives.tsx) */
 }
-.select-scroll { display: flex; align-items: center; justify-content: center; height: 22px; flex: none; color: var(--muted); cursor: default; }
-/* Radix hides the viewport's scrollbar; a thin one shows where the list is and that it goes on. */
-.select-content [data-radix-select-viewport] { scrollbar-width: thin; }
-.select-content [data-radix-select-viewport]::-webkit-scrollbar { display: block; width: 6px; }
+/* The box that scrolls, with a thin scrollbar that shows where the list is and that it goes on. */
+.select-list { overflow-y: auto; scrollbar-width: thin; }
 .select-item {
   display: flex; align-items: center; gap: 8px; padding: 7px 10px 7px 28px; border-radius: 7px;
   position: relative; cursor: pointer; outline: none; font-size: 14.5px; user-select: none; white-space: nowrap;
@@ -115,7 +113,7 @@ label.field > span:first-child, div.field > span:first-child { font-size: 13.5px
 /* The list's element is untouched (wheel, scrollbar and touch are its own); this only keeps it shrinkable in a frame. */
 .hover-scroll { position: relative; display: flex; flex-direction: column; min-height: 0; }
 .hover-scroll > :first-child { min-height: 0; scroll-padding-block: 22px; }
-/* As Select's arrows (.select-scroll), but over the list's ends, so they take no room; the pointer goes through them. */
+/* Arrows over the list's ends (also Select's), so they take no room; the pointer goes through them. */
 .hover-scroll-arrow {
   position: absolute; height: 22px; display: flex; align-items: center; justify-content: center; z-index: 1;
   color: var(--muted); background: var(--hover-scroll-bg, var(--surface-raised)); pointer-events: none;

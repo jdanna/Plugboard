@@ -1,7 +1,8 @@
-import { CheckIcon, ChevronDownIcon, ChevronUpIcon, DividerHorizontalIcon } from "@radix-ui/react-icons";
+import { CheckIcon, ChevronDownIcon, DividerHorizontalIcon } from "@radix-ui/react-icons";
 import { Checkbox as RCheckbox, Dialog, Select as RSelect, Switch as RSwitch, Tooltip as RTooltip } from "radix-ui";
 import type { ReactNode } from "react";
 import { colorStyle, cx, hashColor, initials } from "../../lib/util";
+import { HoverScroll } from "./HoverScroll";
 
 const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 
@@ -82,17 +83,18 @@ export function Select({
       </RSelect.Trigger>
       <RSelect.Portal>
         <RSelect.Content collisionPadding={8} className="select-content" position="popper" sideOffset={5}>
-          {/* Radix hides the list's scrollbar: past its height, these arrows say there's more (and scroll on hover). */}
-          <RSelect.ScrollUpButton className="select-scroll"><ChevronUpIcon /></RSelect.ScrollUpButton>
-          <RSelect.Viewport>
-            {options.map((o) => (
-              <RSelect.Item key={o.value} value={o.value} className="select-item" disabled={o.disabled}>
-                <RSelect.ItemIndicator className="select-item-indicator"><CheckIcon /></RSelect.ItemIndicator>
-                <RSelect.ItemText>{o.label}</RSelect.ItemText>
-              </RSelect.Item>
-            ))}
-          </RSelect.Viewport>
-          <RSelect.ScrollDownButton className="select-scroll"><ChevronDownIcon /></RSelect.ScrollDownButton>
+          {/* HoverScroll's arrows, not Radix's: Radix's take room as they come and go, so the list jumped 22px at each
+              end. The box around the viewport scrolls; the viewport keeps its whole height. */}
+          <HoverScroll className="select-list">
+            <RSelect.Viewport>
+              {options.map((o) => (
+                <RSelect.Item key={o.value} value={o.value} className="select-item" disabled={o.disabled}>
+                  <RSelect.ItemIndicator className="select-item-indicator"><CheckIcon /></RSelect.ItemIndicator>
+                  <RSelect.ItemText>{o.label}</RSelect.ItemText>
+                </RSelect.Item>
+              ))}
+            </RSelect.Viewport>
+          </HoverScroll>
         </RSelect.Content>
       </RSelect.Portal>
     </RSelect.Root>

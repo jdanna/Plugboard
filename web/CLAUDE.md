@@ -312,7 +312,9 @@ logic that has to agree with the backend or that a screenshot can't show.
 - Charts color series with `--chart-1…8` (tokens.css: the scheme's label colors, `--c-*`, in a fixed order chosen for
   color-blind separation across the built-in schemes), unless a series is an option with its own color. Past eight, the
   colors repeat. Series fold into "Other" only past `MAX_SERIES` (400), categories past `MAX_CATEGORIES`.
-- Dropdowns scroll alike: hovering an end with a mouse or pen scrolls, as Select's arrows do. Popovers use `PopoverBox`
+- Dropdowns scroll alike: hovering an end with a mouse or pen scrolls. `Select` (`components/ui/primitives.tsx`) wraps its
+  viewport in `HoverScroll`, never Radix's scroll buttons: they take room as they show and hide, so the list jumped at
+  each end. Popovers use `PopoverBox`
   (`components/ui/HoverScroll.tsx`), not `Popover.Content`. Menus put `className="pop-frame"` on the Radix Content and
   wrap the items in `<HoverScroll className="menu">`. A list with its own `max-height` inside one is a `HoverScroll` too.
   The arrows take no pointer events, so the wheel, the scrollbar and touch reach the list unchanged. A list whose highlight
