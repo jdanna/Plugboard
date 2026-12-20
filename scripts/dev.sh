@@ -6,8 +6,8 @@
 #   scripts/dev.sh logs [service…]   follow logs
 #   scripts/dev.sh ps | build
 # Anything else is passed to docker compose with the dev files, e.g. `scripts/dev.sh exec app sh`.
-# dev/local.env (gitignored, optional) overrides dev/dev.env for this machine, e.g. PUBLIC_URL and TRUSTED_ORIGINS to
-# open the stack from the LAN.
+# dev/local.env (gitignored, optional) overrides dev/dev.env for this machine, e.g. DEV_BIND=0.0.0.0, PUBLIC_URL and
+# TRUSTED_ORIGINS to open the stack from the LAN. Without DEV_BIND the ports listen on 127.0.0.1 only.
 # The stack mounts the whole repository. Secret files in it (.env, .env.*, .dev.vars*, .cloudflare*.env, the names that
 # .gitignore keeps out) are covered with an empty, read-only file in the containers, so code that runs there cannot
 # read them. This is not a sandbox: the containers still reach the network and the rest of the repository.

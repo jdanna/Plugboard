@@ -56,14 +56,15 @@ services:
     volumes:
       - .:/app
       - dev-web-node-modules:/app/web/node_modules
-    ports: ["${DEV_PORT:-5173}:5173"]
+    # DEV_BIND: the host address the ports listen on. 127.0.0.1 (this computer only) unless dev/local.env sets another.
+    ports: ["${DEV_BIND:-127.0.0.1}:${DEV_PORT:-5173}:5173"]
     depends_on:
       app: { condition: service_healthy }
 
   # Catches the stack's email (SMTP_HOST=mailpit in dev/dev.env); read it at http://localhost:8025.
   mailpit:
     image: axllent/mailpit:latest
-    ports: ["${MAILPIT_PORT:-8025}:8025"]
+    ports: ["${DEV_BIND:-127.0.0.1}:${MAILPIT_PORT:-8025}:8025"]
 
 volumes:
   dev-node-modules:

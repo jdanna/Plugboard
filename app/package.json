@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev -c wrangler.selfhost.jsonc --ip 0.0.0.0 --port 8787 --var DEV_SEED:true",
+    "dev": "wrangler dev -c wrangler.selfhost.jsonc --ip 127.0.0.1 --port 8787 --var DEV_SEED:true",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "bench": "vitest run --config bench/vitest.config.ts",
