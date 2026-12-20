@@ -8,12 +8,36 @@
 # Anything else is passed to docker compose with the dev files, e.g. `scripts/dev.sh exec app sh`.
 # dev/local.env (gitignored, optional) overrides dev/dev.env for this machine, e.g. PUBLIC_URL and TRUSTED_ORIGINS to
 # open the stack from the LAN.
+# The stack mounts the whole repository. Secret files in it (.env, .env.*, .dev.vars*, .cloudflare*.env, the names that
+# .gitignore keeps out) are covered with an empty, read-only file in the containers, so code that runs there cannot
+# read them. This is not a sandbox: the containers still reach the network and the rest of the repository.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 env_files=(--env-file dev/dev.env)
 [[ -f dev/local.env ]] && env_files+=(--env-file dev/local.env)
-dc() { docker compose "${env_files[@]}" -f docker-compose.yml -f docker-compose.dev.yml "$@"; }
+
+# The cover: a compose file of its own (.wrangler/ is gitignored), written again at each run.
+hide=.wrangler/dev-hide.yml
+mkdir -p .wrangler
+: > .wrangler/dev-empty
+mapfile -t secrets < <(find . -maxdepth 3 -path ./node_modules -prune -o -path '*/node_modules' -prune -o -type f \
+  \( -name .env -o -name '.env.*' -o -name .dev.vars -o -name '.dev.vars.*' -o -name '.cloudflare*.env' \) \
+  ! -name .env.example -print | sed 's|^\./||' | sort)
+{
+  echo "# Written by scripts/dev.sh: secret files of the repository, covered in the containers."
+  if (( ${#secrets[@]} )); then
+    echo "services:"
+    for service in app vite; do
+      echo "  $service:"
+      echo "    volumes:"
+      for f in "${secrets[@]}"; do echo "      - ./.wrangler/dev-empty:/app/$f:ro"; done
+    done
+  else
+    echo "services: {}"
+  fi
+} > "$hide"
+dc() { docker compose "${env_files[@]}" -f docker-compose.yml -f docker-compose.dev.yml -f "$hide" "$@"; }
 port() { grep -hE "^$1=" dev/dev.env dev/local.env 2>/dev/null | tail -1 | cut -d= -f2; }
 
 cmd="${1:-up}"
