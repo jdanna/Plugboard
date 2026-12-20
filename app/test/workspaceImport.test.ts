@@ -307,6 +307,31 @@ describe("a copy of boards and pages", () => {
     expect(r.results![1].notes.join(" ")).toContain("2 widgets were left out");
   });
 
+  it("links a record column through the target's connection to the same account, never the source's, and wakes it", async () => {
+    const w = setup();
+    const connect = (ws: string, account: string) => {
+      const id = uid();
+      db.insert("integration_connection", { id, workspace_id: ws, provider: "quickbooks", name: "QB", status: "connected", credentials: "", tokens: "",
+        account_id: account, account_name: account, settings: {}, cursor: {}, webhook_token: `ih_${id}`, next_sync_at: "2099-01-01T00:00:00.000Z",
+        created_at: T0, updated_at: T0 });
+      return id;
+    };
+    const source = connect(w.ws, "co1");
+    const target = connect(w.target, "co1");
+    for (const [name, account] of [["Invoice", "co1"], ["Other", "co3"]]) {
+      field(w.main, name, "record", { connection_id: source, provider: "quickbooks", entity: "Invoice", account_id: account });
+    }
+    const r = await run(w, ana(w), { boards: [w.main.id] });
+    expect(r.status).toBe("done");
+    const connOf = (name: string) => db.value<string | null>("SELECT json_extract(config, '$.connection_id') FROM field WHERE board_id = ? AND name = ?",
+      byName(w.target, "Deals").id, name);
+    expect(connOf("Invoice")).toBe(target);
+    expect(connOf("Other")).toBeNull(); // the target has no connection to that account: a sign-in takes it over
+    expect(db.value<string>("SELECT next_sync_at FROM integration_connection WHERE id = ?", target)! < "2099").toBe(true);
+    expect(db.value<string>("SELECT next_sync_at FROM integration_connection WHERE id = ?", source)).toBe("2099-01-01T00:00:00.000Z");
+    expect(r.results![0].notes.join(" ")).toContain("It uses this workspace's connection to the same account");
+  });
+
   it("keeps two-way connections between two copied boards", async () => {
     const w = setup(10);
     // A two-way connection Deals → Clients with its mirror column on Clients.

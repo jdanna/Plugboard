@@ -31,7 +31,8 @@ import { createHash } from "node:crypto";
 import { dropBoardCache } from "../../boardCache/index";
 import type { Ctx } from "../../ctx";
 import { ids, nowIso, uuid } from "../../db/sql";
-import { fieldType } from "../../fields";
+import { fieldType, typesWith } from "../../fields";
+import { adoptOnBoards, wakeBoards } from "../../integrations/wake";
 import { Defer, afterHousekeeping, registerJob } from "../../jobs";
 import type { Board, Field, Notebook, Pane, StoredFile } from "../../models";
 import { PRIVATE, SHARED } from "../../models";
@@ -591,6 +592,10 @@ async function structure(imp: Import): Promise<void> {
         }
         forgetBoard(ctx, String(board.id));
       });
+      // A record column of the copy links through this workspace's connection to the same account, if there is one
+      // (the copy left its connection out: `copiedField`). Else a sign-in to that account takes it over (`adopt`).
+      const copied = [derive(run, s.main.board.id)]; // with its subitems board
+      if (adoptOnBoards(ctx, copied, typesWith("linksRecords")).length) wakeBoards(ctx, copied);
       if (left) result.notes.push(`${left} ${left === 1 ? "column was" : "columns were"} left out: ${left === 1 ? "it connects" : "they connect"} to a board or column that was not copied.`);
       if (leftAutomations) result.notes.push(`${leftAutomations} ${leftAutomations === 1 ? "automation was" : "automations were"} left out: ${leftAutomations === 1 ? "it names" : "they name"} something that was not copied, such as another board, a hook or a connected service.`);
       if (s.main.automations.length + (s.sub?.automations.length ?? 0) > leftAutomations) result.notes.push("Its automations are off. Turn them on when you are ready.");

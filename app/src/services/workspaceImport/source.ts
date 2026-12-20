@@ -251,15 +251,15 @@ function fileColumns(fields: Field[]): { lists: Field[]; texts: Field[] } {
   };
 }
 
-/** The config of a column as its copy gets it, and what the copy says about it. A record column loses its connection
- *  (the copy shows its records again when someone connects the same account in the new workspace: connections.ts
- *  `adopt`). A Files column keeps new files in Plugboard. */
+/** The config of a column as its copy gets it, and what the copy says about it. A record column loses its connection:
+ *  the copy uses the new workspace's connection to the same account (importer.ts, `adoptOnBoards`), or a sign-in to
+ *  that account takes it over later (connections.ts `adopt`). A Files column keeps new files in Plugboard. */
 function copiedField(f: Field, notes: string[]): Field {
   const cfg: Rec = { ...(f.config ?? {}) };
   const cls = fieldType(f).cls;
   if (cls.linksRecords && cfg.connection_id) {
     cfg.connection_id = null;
-    notes.push(`'${f.name}' links records of a service that is connected in the other workspace. It shows them again when someone connects the same account in this workspace.`);
+    notes.push(`'${f.name}' links records of a service that is connected in the other workspace. It uses this workspace's connection to the same account, or shows them again when someone connects that account here.`);
   }
   if (cls.acceptsUploads && cfg.storage) {
     delete cfg.storage;
