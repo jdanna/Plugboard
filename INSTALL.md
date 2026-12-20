@@ -58,6 +58,13 @@ To make someone else an owner, open their menu under *Settings → Organization 
 
 `scripts/setup.sh` writes `.env`. After a change, run `docker compose up -d`.
 
+The server refuses to run with a weak secret: it answers every request with 503 and names the variable. A weak secret
+is a value of `.env.example` (`change-me`) or of `dev/dev.env`, or a `SECRETS_KEY`, `MAILER_TOKEN` or `SETUP_TOKEN`
+shorter than 16 characters. `DEV_SEED=true` is refused unless `PUBLIC_URL` is a local or LAN address. On a new, empty
+server, run `./scripts/setup.sh --force --new-server`. On a server with data, replace the weak value in `.env` with the
+output of `openssl rand -hex 32`. For `SECRETS_KEY`, keep the old value after a comma (`SECRETS_KEY=<new>,<old>`), so
+that the values sealed with it still open.
+
 | Variable | Default | |
 |---|---|---|
 | `PUBLIC_URL` | `http://localhost:8080` | The address people use. Links in email and sign-in use it. |

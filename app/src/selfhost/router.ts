@@ -5,6 +5,7 @@
  *  account from the shell (`/__setup/owner`, scripts/create-owner.sh) and seeds the dev stack's accounts (DEV_SEED). */
 import type { Env } from "../env";
 import { type Found, type Router, seedOnce } from "../worker";
+import { refuseWeakSecrets, weakSecrets } from "./secrets";
 import { withFileStore } from "./storage/s3Bucket";
 
 /** The self-hosted server's one tenant. */
@@ -64,6 +65,9 @@ export const selfhostRouter: Router = {
   },
   origin: (env, url) => publicOrigin(env, url),
   async before(request, env, url, found, origin) {
+    // An example, dev or short secret: the server answers nothing else (secrets.ts).
+    const weak = weakSecrets(env);
+    if (weak.length) return refuseWeakSecrets(weak);
     // The first account, made from the shell (scripts/create-owner.sh) while the server has none.
     if (url.pathname === "/__setup/owner") return setupOwner(request, env, found, origin);
     // The self-hosted dev stack (docker-compose.dev.yml) asks for the dev accounts with DEV_SEED.
