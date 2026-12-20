@@ -233,9 +233,10 @@ fn("RANDOMID", 'RANDOMID(length, kind="numbers") – a random code: "numbers" (d
   const kind = a.length > 1 && !isBlank(a[1]) ? toText(a[1]).trim().toLowerCase() : "numbers";
   if (!(kind in RANDOM_CHARS)) throw new FormulaError('RANDOMID() kind must be "numbers" or "letters"');
   const chars = RANDOM_CHARS[kind];
-  const pick = rng ?? secureRandom;
+  // The seeded path must stay as it is: a Formula column's stored codes come from it.
+  const pick = rng ? () => Math.floor(rng() * chars.length) : () => secureIndex(chars.length);
   let out = "";
-  for (let i = 0; i < n; i++) out += chars[Math.floor(pick() * chars.length)];
+  for (let i = 0; i < n; i++) out += chars[pick()];
   return out;
 });
 
@@ -435,8 +436,15 @@ export function strftime(d: Day | DateTime, pattern: string): string {
   });
 }
 
-function secureRandom(): number {
-  return crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32;
+/** A secure random whole number from 0 to n - 1 (n at most 2^32), without bias: a draw in the last, partial block of n
+ *  values is drawn again. */
+function secureIndex(n: number): number {
+  const limit = 2 ** 32 - (2 ** 32 % n);
+  const draw = new Uint32Array(1);
+  for (;;) {
+    crypto.getRandomValues(draw);
+    if (draw[0] < limit) return draw[0] % n;
+  }
 }
 
 /** A deterministic random source for a seed (Python's random.Random(seed)): FNV-1a of the seed, then mulberry32. */
