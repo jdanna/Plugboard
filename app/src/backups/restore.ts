@@ -25,7 +25,7 @@ import { nowIso, uuid } from "../db/sql";
 import { type ConfigContext, fieldType, typesWith } from "../fields";
 import type { Board, Field } from "../models";
 import { PRIVATE, SHARED, isPrivate } from "../models";
-import { wakeBoards } from "../integrations/wake";
+import { adoptOnBoards, wakeBoards } from "../integrations/wake";
 import { forgetBoard } from "../services/access";
 import type { Actor } from "../services/actor";
 import { subitemsName } from "../services/boards";
@@ -481,6 +481,8 @@ export function applyBoard(ctx: Ctx, actor: Actor, workspaceId: string, snap: Bo
   // Files the board uses again are no longer on their way out; the sweep looks at the others again.
   markForCheck(ctx, [...used]);
   const touched = ctx.db.raw<{ id: string }>("SELECT id FROM board WHERE id = ? OR parent_board_id = ?", board.id, board.id).map((r) => r.id);
+  // A record column whose connection was removed, and made again before the restore, links through the new one.
+  adoptOnBoards(ctx, touched, typesWith("linksRecords"));
   for (const id of touched) forgetBoard(ctx, id);
   invalidateBoards(ctx, touched);
   dropBoardCache(ctx, touched);

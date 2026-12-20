@@ -260,3 +260,38 @@ describe("a board restored in place", () => {
     sound();
   });
 });
+
+describe("a restored record column whose connection is gone", () => {
+  const connect = (ws: string, account: string, at = T0) => {
+    const id = uid();
+    db.insert("integration_connection", { id, workspace_id: ws, provider: "quickbooks", name: "QB", status: "connected", credentials: "", tokens: "",
+      account_id: account, account_name: account, settings: {}, cursor: {}, webhook_token: `ih_${id}`, created_at: at, updated_at: at });
+    return id;
+  };
+  const record = (b: Parameters<typeof field>[0], name: string, conn: string, account: string) =>
+    field(b, name, "record", { connection_id: conn, provider: "quickbooks", entity: "Invoice", account_id: account });
+  const connOf = (boardId: string, name: string) =>
+    db.value<string | null>("SELECT json_extract(config, '$.connection_id') FROM field WHERE board_id = ? AND name = ?", boardId, name);
+
+  for (const mode of ["copy", "replace"] as const) {
+    it(`links through a connection to the same account made before the restore (${mode})`, async () => {
+      const w = seed(5);
+      const old = connect(w.ws, "co1");
+      const kept = connect(w.ws, "co2");
+      record(w.main, "Invoice", old, "co1");
+      record(w.main, "Other", old, "co3");
+      record(w.main, "Live", kept, "co2");
+      const snap = await snapshot(w);
+      db.run("DELETE FROM integration_connection WHERE id = ?", old);
+      // Two connections to the same account: the oldest wins.
+      const later = connect(w.ws, "co1", "2026-03-01T00:00:00.000Z");
+      const made = connect(w.ws, "co1", "2026-02-01T00:00:00.000Z");
+      const r = db.tx(() => applyBoard(ctx, me(w), w.ws, snap, mode));
+      expect(connOf(r.board_id, "Invoice")).toBe(made);
+      expect(later).not.toBe(made);
+      expect(connOf(r.board_id, "Other")).toBe(old); // no connection to that account: it waits for one
+      expect(connOf(r.board_id, "Live")).toBe(kept);
+      sound();
+    });
+  }
+});

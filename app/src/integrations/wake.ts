@@ -33,3 +33,26 @@ export function wakeWorkspace(ctx: Ctx, workspaceId: string): void {
   ctx.db.run("UPDATE integration_connection SET next_sync_at = ? WHERE workspace_id = ? AND status = 'connected' AND next_sync_at > ?",
     now, workspaceId, now);
 }
+
+/** Record columns (`types`) of these boards (and of their subitems boards) whose connection is gone link through a
+ *  connection of the same workspace to the same service and account: a board restored after its connection was removed
+ *  and made again. `adopt` in connections.ts does the same at a sign-in, but it does not see a column that comes back
+ *  later. The oldest such connection wins. Returns the ids of the columns changed. */
+export function adoptOnBoards(ctx: Ctx, boardIds: Iterable<string>, types: string[]): string[] {
+  const list = [...new Set(boardIds)];
+  if (!list.length || !types.length) return [];
+  const cols = ctx.db.raw<{ id: string; config: string; conn: string }>(
+    `SELECT f.id, f.config, (SELECT c.id FROM integration_connection c WHERE c.workspace_id = b.workspace_id
+          AND c.provider = json_extract(f.config, '$.provider') AND c.account_id = json_extract(f.config, '$.account_id')
+          ORDER BY c.created_at, c.id LIMIT 1) AS conn
+       FROM field f JOIN board b ON b.id = f.board_id
+      WHERE (b.id IN (SELECT value FROM json_each(?)) OR b.parent_board_id IN (SELECT value FROM json_each(?)))
+        AND f.type IN (SELECT value FROM json_each(?)) AND json_extract(f.config, '$.account_id') IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM integration_connection c WHERE c.id = json_extract(f.config, '$.connection_id'))`,
+    ids(list), ids(list), ids(types)).filter((r) => r.conn !== null);
+  const now = nowIso();
+  for (const c of cols) {
+    ctx.db.run("UPDATE field SET config = json_set(config, '$.connection_id', ?), updated_at = ? WHERE id = ?", c.conn, now, c.id);
+  }
+  return cols.map((c) => c.id);
+}
