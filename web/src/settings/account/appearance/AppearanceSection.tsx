@@ -81,7 +81,7 @@ export function AppearanceSection() {
   };
 
   return (
-    <SettingsSection title="Appearance" description="Saved to your account, so every device you sign in on looks the same."
+    <SettingsSection title="Appearance"
       actions={<button className="btn sm" disabled={full} title={full ? `Up to ${MAX_CUSTOM} custom schemes` : "Start from the scheme showing now"}
         onClick={() => duplicate(schemeFor(a, currentMode()))}><PlusIcon /> New scheme</button>}>
       <SettingsCard title="Mode" description={a.mode === "system" ? "Follows your device's light or dark setting." : undefined}>
@@ -90,7 +90,7 @@ export function AppearanceSection() {
       </SettingsCard>
       <SettingsCard title="Scrolling">
         <SwitchRow label="Snap to grid" checked={a.snap} onChange={(snap) => save({ ...a, snap })}
-          hint="Tables and Kanban boards scroll a row or column at a time, always resting with a row at the top and a column at the left edge." />
+          hint="Tables and Kanban boards scroll a row or column at a time." />
       </SettingsCard>
       <SettingsCard title="Light schemes" description="Used whenever the app is light.">{grid("light")}</SettingsCard>
       <SettingsCard title="Dark schemes" description="Used whenever the app is dark.">{grid("dark")}</SettingsCard>

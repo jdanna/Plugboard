@@ -98,11 +98,8 @@ function DatabaseBody({ s, blocked }: { s: DbSizeStatus; blocked: string | null 
           </div>
           <p className="hint db-usage-note">
             {bar.state === "full"
-              ? <>Space is running low. When the database is full, Plugboard cannot save new items or edits. Make room soon: </>
-              : <>Owners get a heads-up email as use passes each mark. To make room at any time, </>}
-            empty the trash of a workspace (below), or keep trashed items for a shorter time
-            under <Link to="/settings/server/retention">Retention</Link>. A deleted board goes to the trash first and keeps its
-            space until the trash is emptied. Room that deleted data leaves is used first by new data.
+              ? "Space is running low. When the database is full, Plugboard cannot save new items or edits. Make room soon."
+              : "Owners get a heads-up email as use passes each mark."}
           </p>
         </div>
       </SettingsCard>
@@ -137,7 +134,7 @@ function TrashCard() {
   };
   return (
     <SettingsCard title="Trash"
-      description="Deleted boards, items, notebooks and panes keep their space until the trash removes them for good. Empty a workspace's trash to free that space now. Only an admin of the workspace can do this.">
+      description="Deleted boards, items, notebooks and panes keep their space until the trash is emptied.">
       {mine.length ? mine.map((w) => (
         <div key={w.id} className="db-line">
           <div className="db-line-main strong">{w.name}</div>

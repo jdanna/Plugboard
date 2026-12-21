@@ -28,7 +28,7 @@ export function WorkspacesSection() {
   const count = workspaces.data?.length ?? 0;
   const room = hasRoom(limit === null ? null : { used: count, limit });
   return (
-    <SettingsSection title="Workspaces" description="Every workspace in your organization, its members, and the only place a workspace can be deleted."
+    <SettingsSection title="Workspaces" description="Every workspace in your organization and its member permissions."
       actions={<button className="btn sm primary" disabled={!room} title={room ? undefined : "Your plan has no room for another workspace"}
         onClick={() => setCreating(true)}><PlusIcon /> New workspace</button>}>
       {limit !== null && workspaces.data && (room

@@ -22,7 +22,7 @@ export function NotificationsSection() {
   const s = settings.data;
   return (
     <SettingsSection title="Notifications"
-      description="In-app notifications show under the bell at the top of the sidebar. Emails are off unless you turn them on. You're never notified about your own changes, or about boards you can't see.">
+      description="In-app notifications show under the bell at the top of the sidebar. You're never notified about your own changes, or about boards you can't see.">
       <SettingsCard title="What to tell me about">
         {s && !s.email_configured && <p className="hint settings-card-desc">Email isn't set up on this server yet. Your email choices are saved and apply once it is.</p>}
         {!s ? <Spinner /> : (

@@ -178,8 +178,7 @@ export function TwoStepCard({ me, hasPassword }: { me: Me; hasPassword: boolean 
   const [codes, setCodes] = useState<string[] | null>(null);
 
   return (
-    <SettingsCard title="Two-step verification"
-      description="After your password, Plugboard asks for a code from an authenticator app on your phone. Someone who learns your password still can't sign in.">
+    <SettingsCard title="Two-step verification">
       {codes ? (
         <div className="stack settings-narrow-wide">
           <BackupCodes codes={codes} where={where} />
@@ -311,7 +310,7 @@ export function PasskeysCard({ hasPassword }: { hasPassword: boolean }) {
 
   return (
     <SettingsCard title="Passkeys"
-      description={`Sign in with your fingerprint, face or device PIN instead of your password and code. A passkey works only at this address (${location.host}). If the address of your organization changes, add your passkeys again.`}
+      description="Sign in with your fingerprint, face or device PIN instead of your password and code."
       actions={supported ? <button className="btn" disabled={busy || !hasPassword} onClick={add}>Add a passkey</button> : undefined}>
       {!supported && <p className="muted">This browser can't make passkeys.</p>}
       {supported && !hasPassword && <p className="muted">{PASSWORD_FIRST} Use the card Password above.</p>}

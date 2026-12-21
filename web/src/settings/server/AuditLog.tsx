@@ -69,7 +69,6 @@ export function AuditLogSection() {
   const groups = actionGroups(log.data?.pages[0]?.actions ?? []);
   return (
     <SettingsSection title="Audit log"
-      description="Who did what in your organization: accounts, members, workspaces, pages, integrations and settings. Changes to items are in each item's own history."
       actions={!locked && <a className="btn sm" href={`/api/v1/instance/audit.csv?${filters}`} download><DownloadIcon /> Download CSV</a>}>
       {locked ? <PlanNote>Your plan does not include the audit log. Events are recorded now, so the history is there after an upgrade.</PlanNote> : (
         <SettingsCard>
