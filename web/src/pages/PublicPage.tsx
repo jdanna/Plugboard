@@ -16,6 +16,7 @@ import { useWorkspace, WorkspaceContext } from "../layout/workspace";
 import { api, apiUrl, needsGrant, publicPicture, setPublicLink } from "../lib/api";
 import { useBoard, useDebounced, useMembers, useMeta, useNotebook, usePane, useRows } from "../lib/hooks";
 import { useFileViewing } from "../lib/files";
+import { setTabIcon } from "../lib/tabIcon";
 import { publicRefetchInterval, usePublicVersion } from "../lib/publicPoll";
 import { unlockError } from "../lib/loadErrors";
 import { lazyNamed, useOpenedOnce } from "../lib/lazy";
@@ -80,17 +81,13 @@ function useTab(title: string | undefined, icon: string | null | undefined) {
     return () => { document.title = before; };
   }, [title]);
   useEffect(() => {
-    const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-    if (!icon || !link) return;
-    const { href, type } = link;
-    let gone = false, blob: string | undefined;
-    const show = (url: string) => { link.removeAttribute("type"); link.href = url; };
-    if (!needsGrant()) show(apiUrl(icon));
-    else publicPicture(icon).then((url) => { if (gone) URL.revokeObjectURL(url); else show(blob = url); }, noop); // Plugboard's stays
+    if (!icon) return;
+    let gone = false, blob: string | undefined, restore: (() => void) | undefined;
+    if (!needsGrant()) restore = setTabIcon(apiUrl(icon));
+    else publicPicture(icon).then((url) => { if (gone) URL.revokeObjectURL(url); else restore = setTabIcon(blob = url); }, noop); // Plugboard's stays
     return () => {
       gone = true;
-      link.type = type;
-      link.href = href;
+      restore?.();
       if (blob) URL.revokeObjectURL(blob);
     };
   }, [icon]);

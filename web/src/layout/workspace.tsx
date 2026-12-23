@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef } from "react";
 import { useMe } from "../lib/hooks";
+import { setTabIcon } from "../lib/tabIcon";
 import type { Workspace } from "../lib/types";
 
 export { storedWorkspaceId, storeWorkspaceId } from "../lib/storage";
@@ -15,17 +16,7 @@ export const useSetWorkspace = () => useContext(WorkspaceContext).setWorkspace;
 /** The tab's icon is the workspace's uploaded picture while it has one (a same-origin URL, sent with the session cookie),
  *  else index.html's own; put back when the shell unmounts (sign-out, public pages). */
 export function useWorkspaceFavicon(image: string | null | undefined) {
-  useEffect(() => {
-    const link = document.querySelector<HTMLLinkElement>("link[rel~='icon']");
-    if (!link || !image) return;
-    const { href, type } = link;
-    link.removeAttribute("type");
-    link.href = image;
-    return () => {
-      link.href = href;
-      link.type = type;
-    };
-  }, [image]);
+  useEffect(() => (image ? setTabIcon(image) : undefined), [image]);
 }
 
 /** A page opened from a link may belong to another of the user's workspaces: switch to it, so the page reads that
