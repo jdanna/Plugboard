@@ -68,7 +68,12 @@
   justify-self: start; width: var(--pad-x, 0px); margin-left: calc(-1 * var(--pad-x, 0px));
   position: sticky; left: calc(-1 * var(--pad-x, 0px)); z-index: 6; background: var(--grid-under, var(--bg)); pointer-events: none;
 }
-.gutter-mask.end { justify-self: end; margin: 0 calc(-1 * var(--pad-x, 0px)) 0 0; left: auto; right: calc(-1 * var(--pad-x, 0px)); }
+/* The end strip covers the right padding (--pad-end, else --pad-x). It must not be wider than that padding: the part
+   past the scroller's edge would let a table that fits scroll sideways. */
+.gutter-mask.end {
+  justify-self: end; width: var(--pad-end, var(--pad-x, 0px)); margin: 0 calc(-1 * var(--pad-end, var(--pad-x, 0px))) 0 0;
+  left: auto; right: calc(-1 * var(--pad-end, var(--pad-x, 0px)));
+}
 .grid-row.header { position: sticky; top: calc(-1 * var(--sticky-pad, 0px)); z-index: 3; }
 .group-list { min-width: max-content; }
 /* As wide as the board shows, so it stays pinned (a sticky box as wide as its group couldn't move). */
@@ -350,7 +355,8 @@
   .board-head { padding: 16px 16px 0; }
   .toolbar { padding: 10px 16px; }
   .toolbar .search { width: 100%; order: 10; }
-  .board-body { padding: 14px 0 40px 16px; }
+  /* The masks over the side padding follow it (.gutter-mask): 16px on the left, none on the right. */
+  .board-body { padding: 14px 0 40px 16px; --pad-x: 16px; --pad-end: 0px; }
   .board-body.view-calendar { padding-right: 16px; }
   .subitems-wrap { padding-left: 20px; }
   .subitems-wrap::after { left: 6px; width: 14px; }

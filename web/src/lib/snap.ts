@@ -55,18 +55,71 @@ function horizontalStops(el: HTMLElement): number[] {
  *  each table it scrolls (board.css): inside the frames, so every table still ends where a fixed-height group's box does,
  *  and tables that mount later get it too. */
 const padded = new Set<HTMLElement>();
+const tablesOf = (el: HTMLElement) =>
+  el.querySelectorAll<HTMLElement>(el.matches(".grid-scroll") ? ":scope > .grid" : ":is(.shared-x, .fixed-head, .fixed-body) > .grid");
+
+/** How far the last column with a value (not "Add column" or the filler after it) reaches past what `el` shows when
+ *  scrolled to the start; 0 or less when every such column shows. */
+function hiddenColumns(el: HTMLElement): number {
+  const row = el.matches(".grid-scroll") ? el.querySelector(":scope > .grid > .grid-frame > .grid-row.header")
+    : el.querySelector(".shared-x .grid-row.header, .fixed-head .grid-row.header");
+  const cells = row ? [...row.querySelectorAll<HTMLElement>(":scope > .head-cell:not(.filler):not(.add-col)")] : [];
+  if (!cells.length) return 0;
+  const box = el.getBoundingClientRect();
+  const right = cells[cells.length - 1].getBoundingClientRect().right - box.left - el.clientLeft + el.scrollLeft;
+  return right - (el.clientWidth - (parseFloat(getComputedStyle(el).paddingRight) || 0));
+}
+
 function padToStop(el: HTMLElement) {
-  if (!el.querySelector(el.matches(".grid-scroll") ? ":scope > .grid" : ":is(.shared-x, .fixed-head, .fixed-body) > .grid")) return;
   const old = parseFloat(el.style.getPropertyValue("--snap-pad")) || 0;
+  // Only a box that scrolls sideways itself gets room: a top-level table's box (.grid-scroll.shared-x) does not (the
+  // board scrolls it), and its end mask reaching into the board's padding is no hidden column. No table any more
+  // (another view): a room left from before would only let the page scroll sideways.
+  const o = el.isConnected ? getComputedStyle(el).overflowX : "";
+  const has = (o === "auto" || o === "scroll") && tablesOf(el).length > 0;
   const natural = el.scrollWidth - el.clientWidth - old;
-  const stops = horizontalStops(el);
-  const end = natural > 1 ? stops.find((s) => s >= natural - 1) ?? natural : natural;
+  const stops = has ? horizontalStops(el) : [];
+  // Room only when a column is hidden: an overflow of only "Add column" scrolls to its end, as without snapping.
+  const end = has && natural > 1 && hiddenColumns(el) > 1 ? stops.find((s) => s >= natural - 1) ?? natural : natural;
   const pad = Math.max(0, Math.round(end - natural));
   if (Math.abs(pad - old) < 1) return;
   if (pad) {
     el.style.setProperty("--snap-pad", `${pad}px`);
     padded.add(el);
-  } else el.style.removeProperty("--snap-pad");
+    watchPadded();
+  } else {
+    el.style.removeProperty("--snap-pad");
+    padded.delete(el);
+  }
+}
+
+/** A room fits the content it was made for. The same scroller can show other content later (React keeps `.board-body`
+ *  when another board or view of the same kind opens), and the window, the columns or the sidebar can change its width.
+ *  While a scroller has a room, this watches it and its tables, and measures the room again after each change. A
+ *  removed table reports a size of 0, so a change of content is seen too. Only scrollers with a room are watched. */
+let watcher: ResizeObserver | null = null;
+const watched = new Map<HTMLElement, Set<Element>>();
+function watchPadded() {
+  if (typeof ResizeObserver === "undefined") return;
+  watcher ??= new ResizeObserver(() => {
+    for (const el of [...padded]) padToStop(el);
+    watchPadded();
+  });
+  for (const [el, items] of watched) {
+    if (padded.has(el)) continue;
+    for (const item of items) watcher.unobserve(item);
+    watched.delete(el);
+  }
+  for (const el of padded) {
+    const items = watched.get(el) ?? new Set<Element>();
+    watched.set(el, items);
+    for (const item of [el, ...tablesOf(el)]) {
+      if (items.has(item)) continue;
+      items.add(item);
+      watcher.observe(item);
+    }
+    for (const item of items) if (!item.isConnected) { watcher.unobserve(item); items.delete(item); }
+  }
 }
 
 const stopsOf = (el: HTMLElement, axis: Axis) => {
@@ -183,5 +236,8 @@ export function installSnapScroll(): () => void {
     for (const t of timers.values()) clearTimeout(t);
     for (const el of padded) el.style.removeProperty("--snap-pad");
     padded.clear();
+    watcher?.disconnect();
+    watcher = null;
+    watched.clear();
   };
 }
