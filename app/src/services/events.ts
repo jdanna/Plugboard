@@ -59,6 +59,8 @@ export const WORKSPACE_RESTORED = "workspace.restored";
 export const AUTOMATION_TEST = "automation.test";
 /** Not published either: the event a scheduled automation's runs pass their actions, one per item. */
 export const AUTOMATION_SCHEDULED = "automation.scheduled";
+/** Not published either: the event the runs of a manual firing ("Run now") pass their actions, one per item. */
+export const AUTOMATION_MANUAL = "automation.manual";
 
 const SCHEMA: EventType = { schema: true };
 export const EVENT_TYPES: Record<string, EventType> = {

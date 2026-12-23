@@ -6,7 +6,7 @@ import { Defer, type JobRow, keepPayload, othersWaiting, registerJob, registerPa
 import type { Automation, Board } from "../models";
 import { actor } from "../services/actor";
 import { automationRunAllowed, featureOn } from "../services/entitlements";
-import { AUTOMATION_SCHEDULED, type DomainEvent, eventFromDict } from "../services/events";
+import { AUTOMATION_MANUAL, AUTOMATION_SCHEDULED, type DomainEvent, eventFromDict } from "../services/events";
 import { deliver, fanOut } from "../services/webhooks";
 import { RUN_LIMIT_TEXT, TOO_MANY_RUNS, cascadeTurn, matchingAutomations, recordSkip, runAutomation, stopInterruptedRuns } from "./engine";
 import * as schedule from "./schedule";
@@ -46,13 +46,16 @@ export async function handleRunAutomations(ctx: Ctx, payload: Record<string, any
   }
 }
 
+/** The event type of a firing's runs: `payload.manual` marks a firing that a person started ("Run now"). */
+const firingEvent = (payload: Record<string, any>) => (payload.manual ? AUTOMATION_MANUAL : AUTOMATION_SCHEDULED);
+
 /** One skipped run for the whole firing when the plan's monthly runs are used up (not one for each item). */
-async function skipFiring(ctx: Ctx, aid: string, at: string): Promise<void> {
-  recordSkip(ctx, aid, { id: await schedule.firingId(aid, at, "limit"), type: AUTOMATION_SCHEDULED, row_id: null }, RUN_LIMIT_TEXT);
+async function skipFiring(ctx: Ctx, aid: string, payload: Record<string, any>): Promise<void> {
+  recordSkip(ctx, aid, { id: await schedule.firingId(aid, payload.at, "limit"), type: firingEvent(payload), row_id: null }, RUN_LIMIT_TEXT);
   edition.onRunLimit?.(ctx);
 }
 
-/** A scheduled firing: the automation on each item matching its conditions, one at a time. The items are fixed when it
+/** A firing (of a schedule, or of "Run now": `payload.manual`): the automation on each item matching its conditions, one at a time. The items are fixed when it
  *  starts (`payload.rows`, written once); it works through them in slices, giving way to other jobs between them. Its
  *  place in the list is a small `_meta` value (`schedule.cursorOf`), written before each item: the list is not written
  *  again. A retry also skips items whose run is recorded (event ids are per firing and item). */
@@ -61,7 +64,7 @@ export async function handleRunSchedule(ctx: Ctx, jobPayload: Record<string, any
   const aid: string = payload.automation_id;
   if (!("rows" in payload)) {
     // The allowance is checked once before the firing reads the board: past it, the firing does nothing.
-    if (!automationRunAllowed(ctx)) return skipFiring(ctx, aid, payload.at);
+    if (!automationRunAllowed(ctx)) return skipFiring(ctx, aid, payload);
     const rows = schedule.matchingRows(ctx, aid);
     if (rows === null) return;
     payload.rows = rows;
@@ -86,19 +89,22 @@ async function work(ctx: Ctx, job: JobRow, payload: Record<string, any>): Promis
       throw new Defer(0.5, { reason: "giving way to other jobs" });
     }
     // The allowance can run out during the firing: one skipped run for the rest of it.
-    if (!automationRunAllowed(ctx)) return skipFiring(ctx, aid, payload.at);
+    if (!automationRunAllowed(ctx)) return skipFiring(ctx, aid, payload);
     const rowId = rows[next++];
     tried++;
     const a = ctx.db.get<Automation>("automation", aid);
     const board = a ? ctx.db.get<Board>("board", a.board_id) : undefined;
-    if (!a || !a.enabled || (a.trigger ?? {}).type !== schedule.TRIGGER || !board || board.deleted_at !== null) {
+    if (!a || !a.enabled || !schedule.FIRING_TRIGGERS.has(String((a.trigger ?? {}).type ?? "")) || !board || board.deleted_at !== null) {
       return; // disabled, changed or trashed partway: the rest of the firing is off too
     }
-    // A scheduled run acts for the automation's holder: never a deactivated person (services/handOver.ts).
+    // A firing's run acts for the automation's holder: never a deactivated person (services/handOver.ts). A manual
+    // firing too: the person who clicked "Run now" may change the automation, so may start what it does.
     automationHolder(ctx, a, board.workspace_id);
+    const manual = Boolean(payload.manual);
     const event: DomainEvent = {
-      id: await schedule.firingId(aid, payload.at, rowId), type: AUTOMATION_SCHEDULED, workspace_id: board.workspace_id, board_id: board.id,
-      row_id: rowId, data: { scheduled_at: payload.at }, actor: actor({ type: "system", user_id: a.created_by, label: "Schedule" }),
+      id: await schedule.firingId(aid, payload.at, rowId), type: firingEvent(payload), workspace_id: board.workspace_id, board_id: board.id,
+      row_id: rowId, data: manual ? { started_at: payload.at } : { scheduled_at: payload.at },
+      actor: actor({ type: "system", user_id: a.created_by, label: manual ? "Run now" : "Schedule" }),
       occurred_at: new Date().toISOString(),
     };
     if (ctx.db.value("SELECT id FROM automation_run WHERE automation_id = ? AND event_id = ?", aid, event.id) !== undefined) continue;

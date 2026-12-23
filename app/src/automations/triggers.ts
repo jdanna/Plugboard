@@ -29,6 +29,8 @@ export class Trigger {
   /** Fires on the board's subitems (events on its subitems board): the run's row is still the item, and the subitem that
    *  fired it is `$subitem` to tokens and the subitem steps (`ActionContext.subitem`). */
   static subitems = false;
+  /** Starts when a person clicks "Run now" on the automation (`POST /automations/{id}/run`), not on an event. */
+  static manual = false;
 
   readonly config: Record<string, any>;
   constructor(config: Record<string, any> | null | undefined) {
@@ -53,7 +55,7 @@ export class Trigger {
 
   static describe(): Record<string, unknown> {
     return { key: this.key, label: this.label, description: this.description, settings: this.settings,
-      for_each_row: this.forEachRow, subitems: this.subitems, acts: this.acts };
+      for_each_row: this.forEachRow, subitems: this.subitems, acts: this.acts, ...(this.manual ? { manual: true } : {}) };
   }
 }
 
@@ -201,3 +203,13 @@ export class Scheduled extends Trigger {
   }
 }
 register(Scheduled);
+
+export class Manual extends Trigger {
+  static key = schedule.MANUAL;
+  static label = "Manually";
+  static description = `Starts when someone clicks “Run now” on the automation: ` +
+    `runs the steps on each item that matches the filter, up to ${MAX_BOARD_ROWS.toLocaleString("en-US")} at a time.`;
+  static forEachRow = true;
+  static manual = true;
+}
+register(Manual);

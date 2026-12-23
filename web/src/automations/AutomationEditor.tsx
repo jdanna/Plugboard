@@ -217,7 +217,8 @@ function Inspector({ board, selected, trigger, setTrigger, conditions, setCondit
   if (selected === "trigger") {
     const tm = meta.data?.triggers.find((t) => t.key === trigger.type);
     return (
-      <InspectorBody kind="When" title="Trigger" hint={tm?.for_each_row ? "Starts on its own, then runs on each item that matches the filter, one after another."
+      <InspectorBody kind="When" title="Trigger" hint={tm?.manual ? "Starts when someone clicks “Run now” on the automation, then runs on each item that matches the filter, one after another."
+        : tm?.for_each_row ? "Starts on its own, then runs on each item that matches the filter, one after another."
         : "What starts the automation, for one item at a time."}>
         <Select value={trigger.type || undefined} onChange={(v) => setTrigger({ type: v })} placeholder="Choose a trigger"
           options={(meta.data?.triggers ?? []).filter((t) => t.key === trigger.type || stepAvailable(t, connections.data)).map((t) => ({ value: t.key, label: t.label }))} />
@@ -234,7 +235,8 @@ function Inspector({ board, selected, trigger, setTrigger, conditions, setCondit
     const tm = meta.data?.triggers.find((t) => t.key === trigger.type);
     const eachRow = tm?.for_each_row;
     return eachRow ? (
-      <InspectorBody kind="For each item" title="Items" hint="Each time it runs, the steps run on every item that matches, one after another. Days such as “today” are read in the schedule's time zone.">
+      <InspectorBody kind="For each item" title="Items" hint={tm?.manual ? "Each time it runs, the steps run on every item that matches, one after another. Days such as “today” are read in UTC."
+        : "Each time it runs, the steps run on every item that matches, one after another. Days such as “today” are read in the schedule's time zone."}>
         <FilterEditor board={board} filters={conditions} onChange={setConditions} title={null} noun="filter" />
       </InspectorBody>
     ) : (

@@ -160,7 +160,8 @@ src/automations/       AutomationsPanel (list, runs); AutomationEditor: the flow
                        the step tree and its addresses (pure, tested), which match the backend's run log step ids. TokenInput is the `{ }` picker;
                        its *Token reference* link opens pages/TokenReference.tsx (`/help/tokens`, a new tab: specials and functions from
                        /meta, the syntax written there, so a new kind of token goes on it too). A trigger with
-                       `for_each_row` (the schedule: ScheduleInput, schedule.ts `scheduleText`) shows its conditions as the items it runs on
+                       `for_each_row` (the schedule: ScheduleInput, schedule.ts `scheduleText`; "Manually", whose `manual` gives the card a "Run now"
+                       button, `POST /automations/{id}/run`) shows its conditions as the items it runs on
 src/layout/, src/components/ui/
 src/styles/            plain CSS with tokens in tokens.css (no CSS framework)
 ```

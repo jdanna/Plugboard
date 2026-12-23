@@ -145,6 +145,26 @@ export interface paths {
         patch: operations["update_automation_api_v1_automations__automation_id__patch"];
         trace?: never;
     };
+    "/api/v1/automations/{automation_id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run Automation
+         * @description Run now: start a firing of an automation whose trigger is "Manually". It runs the steps on each item that matches the conditions. One firing at a time (409 while one runs).
+         */
+        post: operations["run_automation_api_v1_automations__automation_id__run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/automations/{automation_id}/runs": {
         parameters: {
             query?: never;
@@ -7880,6 +7900,12 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+            /**
+             * Manual
+             * @description Starts when a person clicks "Run now" on the automation (POST /automations/{id}/run)
+             * @default false
+             */
+            manual: boolean;
             /** Settings */
             settings: components["schemas"]["SettingMeta"][];
             /**
@@ -8887,6 +8913,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": Record<string, never>;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_automation_api_v1_automations__automation_id__run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                automation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

@@ -1,4 +1,4 @@
-import { LightningBoltIcon, Pencil1Icon, PlayIcon, PlusIcon, TrashIcon } from "@radix-ui/react-icons";
+import { LightningBoltIcon, Pencil1Icon, PlayIcon, PlusIcon, RocketIcon, TrashIcon } from "@radix-ui/react-icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useConfirm } from "../components/ui/confirm";
@@ -48,6 +48,15 @@ function AutomationCard({ board, a, onEdit }: { board: Board; a: Automation; onE
     onSuccess: () => qc.invalidateQueries({ queryKey: ["automations", board.id] }),
     onError: (e) => toast.error("Couldn't update", e),
   });
+  // "Run now" of the trigger Manually: the server queues one firing over the matching items; the runs show in the log.
+  const runNow = useMutation({
+    mutationFn: () => api.post(`/automations/${a.id}/run`),
+    onSuccess: () => {
+      toast.info(`Started “${a.name}”: it runs on each matching item. See its runs for the result.`);
+      qc.invalidateQueries({ queryKey: ["runs", a.id] });
+    },
+    onError: (e) => toast.error("Couldn't start the automation", e),
+  });
   const del = useMutation({
     mutationFn: () => api.del(`/automations/${a.id}`),
     onSuccess: () => {
@@ -61,7 +70,9 @@ function AutomationCard({ board, a, onEdit }: { board: Board; a: Automation; onE
   const trig = meta.data?.triggers.find((t) => t.key === a.trigger.type);
   const trigText = (trig?.label ?? a.trigger.type).replace(/^When /, "") + (a.trigger.field_id ? ` · ${fieldName(a.trigger.field_id)}`
     : a.trigger.schedule ? ` · ${scheduleText(a.trigger.schedule)}` : "");
+  const manual = Boolean(trig?.manual);
   const items: MenuEntry[] = [
+    ...(manual ? [{ label: "Run now", icon: <RocketIcon />, disabled: !a.enabled || runNow.isPending, onSelect: () => runNow.mutate() }] : []),
     { label: "Edit", icon: <Pencil1Icon />, onSelect: onEdit },
     { label: a.enabled ? "Disable" : "Enable", icon: <LightningBoltIcon />, onSelect: () => toggle.mutate(!a.enabled) },
     { label: showRuns ? "Hide runs" : "Show runs", icon: <PlayIcon />, onSelect: () => setShowRuns(!showRuns) },
@@ -86,6 +97,10 @@ function AutomationCard({ board, a, onEdit }: { board: Board; a: Automation; onE
       </div>
       <div className="auto-meta">
         <span className="hint">{a.run_count} run{a.run_count === 1 ? "" : "s"}{a.last_run_at ? ` · last ${timeAgo(a.last_run_at)}` : ""}{a.next_run_at ? ` · next ${timeUntil(a.next_run_at)}` : ""}</span>
+        {manual && (
+          <button className="btn sm" onClick={() => runNow.mutate()} disabled={!a.enabled || runNow.isPending}
+            title={a.enabled ? "Run the steps on each item that matches the filter" : "Turn the automation on first"}><RocketIcon /> Run now</button>
+        )}
         <button className="btn ghost sm" onClick={() => setShowRuns(!showRuns)}><PlayIcon /> {showRuns ? "Hide" : "Runs"}</button>
         <button className="btn ghost sm" onClick={onEdit}><Pencil1Icon /> Edit</button>
         <button className="btn ghost sm danger" onClick={async () => (await confirm({ title: `Delete “${a.name}”?`, confirm: "Delete", danger: true })) && del.mutate()} aria-label="Delete"><TrashIcon /></button>

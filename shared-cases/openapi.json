@@ -10717,6 +10717,12 @@
       "title": "Label",
       "type": "string"
      },
+     "manual": {
+      "default": false,
+      "description": "Starts when a person clicks \"Run now\" on the automation (POST /automations/{id}/run)",
+      "title": "Manual",
+      "type": "boolean"
+     },
      "settings": {
       "items": {
        "$ref": "#/components/schemas/SettingMeta"
@@ -12822,6 +12828,48 @@
      "automations"
     ],
     "description": "Limits: a board holds at most 100 automations and 10 enabled scheduled automations (hosted: the plan's `automations_per_board` and `schedules_per_board`). A save over a count limit answers 402 with `details.limit`. A name has at most 200 characters, and a text in a step at most 20,000 (422). An automation saved before keeps working: only a save that adds an automation, turns on one more schedule, or brings a new text over a limit is refused."
+   }
+  },
+  "/api/v1/automations/{automation_id}/run": {
+   "post": {
+    "description": "Run now: start a firing of an automation whose trigger is \"Manually\". It runs the steps on each item that matches the conditions. One firing at a time (409 while one runs).",
+    "operationId": "run_automation_api_v1_automations__automation_id__run_post",
+    "parameters": [
+     {
+      "in": "path",
+      "name": "automation_id",
+      "required": true,
+      "schema": {
+       "format": "uuid",
+       "title": "Automation Id",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      },
+      "description": "Successful Response"
+     },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      },
+      "description": "Validation Error"
+     }
+    },
+    "summary": "Run Automation",
+    "tags": [
+     "automations"
+    ]
    }
   },
   "/api/v1/automations/{automation_id}/runs": {

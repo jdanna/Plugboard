@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { ACTIONS, extensions } from "../../automations/actions";
 import * as columns from "../../automations/columns";
-import { BRANCH, type Step, runAutomation, validateDefinition, walkSteps } from "../../automations/engine";
+import { BRANCH, RUN_LIMIT_TEXT, type Step, runAutomation, validateDefinition, walkSteps } from "../../automations/engine";
 import * as schedule from "../../automations/schedule";
 import { TRIGGERS } from "../../automations/triggers";
 import type { Ctx } from "../../ctx";
@@ -13,9 +13,9 @@ import { wakeNamed } from "../../integrations/connections";
 import * as audit from "../../services/audit";
 import { boardScope, isRestricted, notebookScope, requireBoard, requireNotebook, requireRow, visibleViews } from "../../services/access";
 import { type Actor, trusted } from "../../services/actor";
-import { checkBoardAutomations } from "../../services/entitlements";
-import { Forbidden, Invalid, NotFound } from "../../services/errors";
-import { AUTOMATION_TEST, domainEvent } from "../../services/events";
+import { automationRunAllowed, checkBoardAutomations } from "../../services/entitlements";
+import { Conflict, Forbidden, Invalid, NotFound } from "../../services/errors";
+import { AUTOMATION_TEST, domainEvent, enqueue } from "../../services/events";
 import { getMembership } from "../../services/memberships";
 import { isUuid } from "../../services/refs";
 import type { HonoEnv } from "../app";
@@ -332,4 +332,23 @@ router.post("/automations/:automation_id/test", async (c) => {
   const event = domainEvent({ type: AUTOMATION_TEST, workspace_id: board.workspace_id, board_id: a.board_id, row_id: row.id, actor: act });
   const run = await runAutomation(ctx, a.id, event);
   return c.json({ id: run.id, status: run.status, log: run.log, error: run.error });
+});
+
+/** "Run now": start a firing of an automation whose trigger is "Manually". It runs the steps on each item that matches
+ *  the conditions, as a scheduled firing does (the `run_schedule` job with `manual`). The answer comes when the firing is
+ *  queued: the runs show in the run log. One firing at a time: a second click while one runs is refused. */
+router.post("/automations/:automation_id/run", (c) => {
+  const ctx = c.get("ctx");
+  const act = actorOf(c);
+  const id = uuidParam(c, "automation_id");
+  ctx.db.tx(() => {
+    const a = get(ctx, id, act);
+    if (!TRIGGERS.get(String((a.trigger ?? {}).type ?? ""))?.manual) throw new Invalid("Only an automation with the trigger “Manually” runs from its button");
+    if (!a.enabled) throw new Invalid("Turn the automation on first");
+    if (!automationRunAllowed(ctx)) throw new Invalid(RUN_LIMIT_TEXT);
+    const busy = ctx.db.value("SELECT id FROM job WHERE kind = ? AND ref = ? AND status IN ('pending', 'running') LIMIT 1", schedule.JOB, a.id);
+    if (busy !== undefined) throw new Conflict("This automation is still running");
+    enqueue(ctx, schedule.JOB, { automation_id: a.id, at: nowIso(), manual: true });
+  });
+  return c.json({ ok: true }, 202);
 });

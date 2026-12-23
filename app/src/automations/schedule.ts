@@ -1,4 +1,4 @@
-/** Scheduled automations (the `schedule` trigger): when they fire, and the pass that queues their runs
+/** Scheduled automations (the `schedule` trigger) and the firings of the `manual` trigger: when they fire, and the pass that queues their runs
  *  (automations/schedule.py).
  *
  *  A schedule is every N minutes or hours (aligned to the clock: every 15 minutes is :00, :15, :30, :45), or a time of day
@@ -15,6 +15,10 @@ import { type LightRow, compileFilters, lightFilters } from "../services/filters
 import { DataGraph } from "../services/graph";
 
 export const TRIGGER = "schedule";
+/** The trigger "Manually": a person starts a firing ("Run now"). Its firing is a `run_schedule` job as a schedule's. */
+export const MANUAL = "manual";
+/** The triggers whose firings run on each matching item (the `run_schedule` job). */
+export const FIRING_TRIGGERS: ReadonlySet<string> = new Set([TRIGGER, MANUAL]);
 export const JOB = "run_schedule";
 export const MIN_INTERVAL_MINUTES = 5;
 export const MAX_INTERVAL_MINUTES = 7 * 24 * 60;
@@ -260,7 +264,7 @@ export function pruneCursors(ctx: Ctx): void {
  *  (`lightFilters`, as the row queries do). No row is loaded into a graph. Otherwise the rows load and filter in JS. */
 export function matchingRows(ctx: Ctx, automationId: string): string[] | null {
   const a = ctx.db.get<Automation>("automation", automationId);
-  if (!a || !a.enabled || (a.trigger ?? {}).type !== TRIGGER) return null;
+  if (!a || !a.enabled || !FIRING_TRIGGERS.has(String((a.trigger ?? {}).type ?? ""))) return null;
   const board = ctx.db.get<Board>("board", a.board_id);
   if (!board || board.deleted_at !== null) return null;
   const order = `FROM "row" r LEFT JOIN board_group g ON g.id = r.group_id WHERE r.board_id = ? AND r.deleted_at IS NULL ORDER BY g.position, r.position, r.number`;
