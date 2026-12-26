@@ -9,6 +9,11 @@ src/lib/api.ts         fetch wrapper; ApiError; 401 → /signin
 src/lib/hooks.ts       React Query hooks, cache patching (patchRowCaches, useUpdateRow with optimistic updates; insertRow/removeRow
                        splice rows into whole-board lists, refetchOrderedLists the rest), useApiAction, invalidateBoardData,
                        useDebounced, useDebouncedSave
+src/lib/autosave.ts    the save loop of a text that saves as it is typed (`useAutosave`: a save 700 ms after the typing
+                       pauses, one at a time, retries, a save at the unmount, a question at the tab's close), used by
+                       notebooks/sync.ts and, through `useValueAutosave` (a cell's text: a change by someone else loads,
+                       or asks during unsaved edits; a cell's write resolves to `NOT_SAVED` when it failed), by the large
+                       long text and HTML editors. components/SaveStatus.tsx shows its state
 src/lib/storage.ts     readLocal/writeLocal (never throw) for per-browser preferences
 src/lib/realtime.ts    WebSocket → batched cache invalidation, per-row refetch and splicing (new, moved, deleted rows), driven by
                        the server's event registry (lib/events.ts, from /meta: `eventType(name)` flags, never event names; `reset`
@@ -80,11 +85,12 @@ components/File*.tsx   FileThumb (the server's preview; 202 means it's still bei
                        elements can't send, so under one they're fetched and shown as object URLs
 src/notebooks/         markdown.ts (schema + Markdown tokens), Editor.tsx (TipTap, @ picker, uploads), tabKeys.ts (Tab indents instead of moving the
                        focus, as in Markdown textareas: lib/indent.ts; Escape then Tab moves it; paragraphs indent by em spaces, as Markdown reads
-                       leading tabs and spaces as code), sync.ts (useNotebookSync: saving,
-                       conflicts, live updates; used by the page and widgets), modes.ts (Editor or Markdown, remembered per browser for
+                       leading tabs and spaces as code), sync.ts (useNotebookSync: versioned saves on
+                       lib/autosave.ts, conflicts, live updates; used by the page and widgets), modes.ts (Editor or Markdown, remembered per browser for
                        both notebooks and long text; components/ui/ViewSwitch.tsx draws the switch, also HTML/Text), Editor.tsx
                        `ReadOnlyText` (the editor without a toolbar: the item panel's box, PDFs), LongText.tsx (long text cells: the item panel's rendered
-                       box and the near full-screen editor, full screen on phones, both the notebook editor with `breaks`; the editor's ⋯
+                       box and the near full-screen editor, full screen on phones, both the notebook editor with `breaks`;
+                       the editor saves as the person types, as a notebook does (lib/autosave.ts `useValueAutosave`); the editor's ⋯
                        menu exports the text as shown, saved or not, as a PDF and copies its Markdown; reference titles
                        from `POST /workspaces/{id}/refs`; loaded by fields/editors.tsx through `lazyNamed`; tables and cards show
                        fields/markdownText.ts `markdownPreview`, plain text (people by name, other references as labels), without the chunk; a table cell's text opens a quick

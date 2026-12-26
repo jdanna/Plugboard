@@ -7,12 +7,14 @@ import { Dialog } from "radix-ui";
 import { useCallback, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import { useNavigate } from "react-router";
 import { useRowParam } from "../board/context";
+import { SaveStatus } from "../components/SaveStatus";
 import { TooLargeBanner } from "../components/TooLargeBanner";
 import { ActionMenu, type MenuEntry } from "../components/ui/menu";
 import { useToast } from "../components/ui/toast";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { MdiIcon } from "../fields/icons";
 import { isPublic } from "../lib/api";
+import { saveStatus, useValueAutosave } from "../lib/autosave";
 import { textareaTabKeys } from "../lib/indent";
 import { PHONE, useMediaQuery } from "../lib/media";
 import { mergeRefs, useTextRefs } from "../lib/refs";
@@ -22,8 +24,6 @@ import { exportPdf } from "../pdf/request";
 import { ConflictBanner } from "./Conflict";
 import { NotebookEditor, PLACEHOLDER, ReadOnlyText, type NotebookEditorHandle } from "./Editor";
 import { EDIT_MODES, rememberedMode, rememberMode, type EditMode } from "./modes";
-
-const same = (a: string, b: string) => a.trimEnd() === b.trimEnd();
 
 /** Following a chip: rows open in the item panel (closing what's over it first), pages as pages. */
 /** `before` runs first and may answer false to stay (the long text editor asks about a change by someone else). */
@@ -62,11 +62,14 @@ export function LongTextBox({ value, workspaceId, onOpen, canEdit }: { value: st
 const stop = (e: SyntheticEvent) => e.stopPropagation();
 
 /** The long text editor, almost the whole screen (all of it on phones): the notebook toolbar, Editor/Markdown as on a
- *  notebook page, and the text saved when it closes (Done, Escape, outside, ⌘/Ctrl+Enter). */
+ *  notebook page, and the text saved as the person types, as a notebook is (lib/autosave.ts). Done, Escape, outside and
+ *  ⌘/Ctrl+Enter close it and send what is still unsaved. */
 export function LongTextDialog({ open, onOpenChange, title, subtitle, value, workspaceId, canEdit, onSave, tooLarge }: {
   open: boolean; onOpenChange: (open: boolean) => void; title: string; subtitle?: string | null; value: string; workspaceId: string;
-  canEdit: boolean; onSave: (value: string | null) => void;
-  /** The warning when the edited text would be too large to save (`lib/valueSize.ts`), or null: the dialog stays open. */
+  canEdit: boolean;
+  /** Writes the text; resolves to `NOT_SAVED` (lib/autosave.ts) when the write failed. */
+  onSave: (value: string | null) => Promise<unknown>;
+  /** The warning when the edited text would be too large to save (`lib/valueSize.ts`), or null: nothing is sent. */
   tooLarge?: (text: string) => string | null;
 }) {
   return (
@@ -81,8 +84,8 @@ export function LongTextDialog({ open, onOpenChange, title, subtitle, value, wor
 }
 
 function Body({ title, subtitle, value, workspaceId, canEdit, onSave, tooLarge, onClose }: {
-  title: string; subtitle?: string | null; value: string; workspaceId: string; canEdit: boolean; onSave: (value: string | null) => void;
-  tooLarge?: (text: string) => string | null; onClose: () => void;
+  title: string; subtitle?: string | null; value: string; workspaceId: string; canEdit: boolean;
+  onSave: (value: string | null) => Promise<unknown>; tooLarge?: (text: string) => string | null; onClose: () => void;
 }) {
   const { refs: serverRefs } = useTextRefs(workspaceId, value);
   const [learned, setLearned] = useState<Partial<NotebookRefs>>({});
@@ -92,53 +95,54 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, tooLarge, 
   const onUploading = useCallback((n: number) => setUploads((u) => u + n), []);
 
   const editor = useRef<NotebookEditorHandle>(null);
-  // What the editor made of the value (loading can normalize it), and the latest text; only differences count as edits.
-  const loaded = useRef(value);
-  const latest = useRef(value);
-  const onLoaded = useCallback((md: string) => { loaded.current = md; latest.current = md; }, []);
-  const onChange = useCallback((md: string) => { latest.current = md; }, []);
-
   const phone = useMediaQuery(PHONE);
-  const [mode, setMode] = useState<EditMode>(() => (phone ? "rich" : rememberedMode()));
+  // As on the notebook page (pages/NotebookPage.tsx): the editor stays mounted in Markdown mode and takes the text back.
+  // A reader always gets the editor, which is read-only for them.
+  const [mode, setMode] = useState<EditMode>(() => (phone || !canEdit ? "rich" : rememberedMode()));
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const [source, setSource] = useState(value);
+  const sync = useValueAutosave({
+    value, onSave, tooLarge: canEdit ? tooLarge : undefined,
+    show: (body) => {
+      if (modeRef.current === "markdown") { setSource(body); return body; }
+      return editor.current?.setMarkdown(body) ?? body;
+    },
+  });
   const switchMode = (next: EditMode) => {
     if (next === mode) return;
-    if (next === "markdown") setSource(latest.current);
-    else latest.current = editor.current?.setMarkdown(source) ?? source;
+    if (next === "markdown") {
+      setSource(sync.latest.current);
+    } else {
+      const md = editor.current?.setMarkdown(sync.latest.current) ?? sync.latest.current;
+      if (sync.dirty.current) sync.onChange(md); else sync.onLoaded(md);
+    }
     setMode(next);
     rememberMode(next);
   };
+  /** The editor reports what it loaded; in Markdown mode the text shown is the cell's own, so that stays the baseline. */
+  const onEditorLoaded = useCallback((md: string) => { if (modeRef.current === "rich") sync.onLoaded(md); }, [sync.onLoaded]);
+  const editSource = (text: string) => {
+    setSource(text);
+    sync.onChange(text);
+  };
   /** The text as shown now, saved or not. */
-  const current = () => (mode === "markdown" ? source : latest.current);
+  const current = () => sync.latest.current;
 
   const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
   const done = useRef(false);
-  // The cell's value when the editor opened. `value` follows the cell, so a change by someone else shows here.
-  const opened = useRef(value);
-  const [clash, setClash] = useState(false);
-  const [tooBig, setTooBig] = useState<string | null>(null);
-  const finish = useCallback((save: boolean) => {
-    if (done.current) return;
-    done.current = true;
-    const text = mode === "markdown" ? source : latest.current;
-    if (save) onSave(text.trim() ? text.trimEnd() : null);
-    onClose();
-  }, [mode, source, onSave, onClose]);
-  /** Close, saving an edit. False when the dialog stays open (an upload runs, or the person must choose). */
+  /** Close; the unmount sends what is unsaved. False when the dialog stays open: an upload runs, someone else changed
+   *  the cell (the person chooses), or the text is too large to save. */
   const close = useCallback((): boolean => {
     if (done.current) return true;
-    if (uploads > 0) return false;
-    const text = mode === "markdown" ? source : latest.current;
-    const edited = canEdit && !same(text, value) && !same(text, loaded.current);
-    // Someone else changed the cell while this editor was open: saving would remove their change, so ask first.
-    if (edited && !same(value, opened.current)) { setClash(true); return false; }
-    // Too large to save: keep the dialog and the text open, and say why.
-    const big = edited ? tooLarge?.(text) ?? null : null;
-    setTooBig(big);
-    if (big) return false;
-    finish(edited);
+    if (uploads > 0 || sync.state === "conflict" || sync.refused) return false;
+    // Too large: the save shows the warning, and the dialog and the text stay open.
+    if (sync.dirty.current && tooLarge?.(sync.latest.current)) { sync.retry(); return false; }
+    done.current = true;
+    onClose();
     return true;
-  }, [uploads, mode, source, canEdit, value, finish, tooLarge]);
+  }, [uploads, sync, tooLarge, onClose]);
+  const discard = () => { sync.discard(); done.current = true; onClose(); };
   const { openRow, openBoard } = useOpeners(close);
   const toast = useToast();
   // The item's name heads the PDF and the column's name stands under it; a cell outside an item has only the column's.
@@ -178,21 +182,27 @@ function Body({ title, subtitle, value, workspaceId, canEdit, onSave, tooLarge, 
         </ActionMenu>
         <button className="btn primary sm" onClick={() => close()} disabled={uploads > 0}>{uploads > 0 ? "Uploading…" : canEdit ? "Done" : "Close"}</button>
       </div>
-      {tooBig && <TooLargeBanner text={tooBig} onDiscard={() => finish(false)} />}
-      {clash && <ConflictBanner who={undefined} theirs="Keep theirs" onTheirs={() => finish(false)} onMine={() => finish(true)} />}
+      {sync.refused && <TooLargeBanner text={sync.refused} onDiscard={discard} />}
+      {sync.state === "conflict" && <ConflictBanner who={undefined} theirs="Keep theirs" onTheirs={sync.loadTheirs} onMine={sync.keepMine} />}
       {canEdit && <div ref={setToolbarSlot} className="long-text-toolbar" hidden={mode === "markdown"} />}
       <div className="long-text-scroll">
         <div hidden={mode === "markdown"}>
             <NotebookEditor ref={editor} initial={value} refs={refs} canEdit={canEdit} workspaceId={workspaceId} breaks autoFocus
               placeholder={PLACEHOLDER} toolbarSlot={canEdit ? toolbarSlot : null}
-              onChange={onChange} onLoaded={onLoaded} onLearn={learn} onUploading={onUploading} openRow={openRow} openBoard={openBoard} />
+              onChange={sync.onChange} onLoaded={onEditorLoaded} onLearn={learn} onUploading={onUploading} openRow={openRow} openBoard={openBoard} />
         </div>
         {mode === "markdown" && (
           <textarea className="notebook-source long-text-source" value={source} spellCheck={false} aria-label="Markdown" autoFocus
-            onChange={(e) => setSource(e.target.value)} onKeyDown={canEdit ? textareaTabKeys : undefined} />
+            onChange={(e) => editSource(e.target.value)} onKeyDown={canEdit ? textareaTabKeys : undefined} />
         )}
       </div>
-      {canEdit && !phone && <div className="long-text-foot hint">Saves when closed · <span className="kbd">⌘/Ctrl</span> + <span className="kbd">Enter</span></div>}
+      {canEdit && (
+        <div className="long-text-foot hint">
+          <SaveStatus state={sync.state} onRetry={sync.retry}
+            text={uploads > 0 ? "Uploading…" : saveStatus(sync.state, sync.refused, sync.saves > 0 ? "Saved" : "Saves as you type")} />
+          {!phone && <span className="long-text-keys">Close with <span className="kbd">⌘/Ctrl</span> + <span className="kbd">Enter</span></span>}
+        </div>
+      )}
     </Dialog.Content>
   );
 }

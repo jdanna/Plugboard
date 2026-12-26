@@ -158,7 +158,10 @@ button.ref-chip:hover, a.ref-chip:hover { background: rgba(var(--c, var(--accent
 .long-text-scroll { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 20px; overscroll-behavior: contain; }
 .long-text-scroll .notebook-doc .notebook-prose { min-height: calc(100dvh - 260px); font-size: 15.5px; }
 .long-text-source { min-height: 100%; height: 100%; overflow: auto; }
-.long-text-foot { padding: 8px 20px 12px; border-top: 1px solid var(--border); font-size: 12.5px; }
+/* The save state (components/SaveStatus.tsx) on the left, the closing keys on the right. */
+.long-text-foot { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 6px 20px; border-top: 1px solid var(--border); font-size: 12.5px; }
+.long-text-foot .notebook-status { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
+.long-text-keys { margin-left: auto; white-space: nowrap; }
 /* The @ picker's floating wrapper sits on the page's body, which a modal dialog makes inert: above it, and clickable. */
 body > .react-renderer:has(> .ref-picker) { z-index: 70; pointer-events: auto; }
 

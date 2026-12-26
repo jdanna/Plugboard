@@ -513,7 +513,9 @@ const HtmlTextBox = lazyNamed(() => import("./HtmlText"), "HtmlTextBox");
 
 /** The editor's chunk loads the first time it opens; it stays mounted after, so closing animates. */
 function LongTextDialogMount({ open, onOpenChange, field, row, value, canEdit, onSave }: {
-  open: boolean; onOpenChange: (o: boolean) => void; field: Field; row: Row; value: string; canEdit: boolean; onSave: (v: string | null) => void;
+  open: boolean; onOpenChange: (o: boolean) => void; field: Field; row: Row; value: string; canEdit: boolean;
+  /** Saves as the person types (lib/autosave.ts): the cell's write, which resolves to `NOT_SAVED` when it failed. */
+  onSave: (v: string | null) => Promise<unknown>;
 }) {
   const workspaceId = useBoardCtx().rootBoard.workspace_id;
   const tooLarge = (text: string) => itemTooLarge({ ...row.values, [field.id]: text });
@@ -547,7 +549,7 @@ function LongTextReader({ field, row, value }: { field: Field; row: Row; value: 
   return (
     <>
       <LongTextPanel value={text} html={isHtmlColumn(field)} canEdit={false} onOpen={() => setOpen(true)} />
-      <LongTextDialogMount open={open} onOpenChange={setOpen} field={field} row={row} value={text} canEdit={false} onSave={() => {}} />
+      <LongTextDialogMount open={open} onOpenChange={setOpen} field={field} row={row} value={text} canEdit={false} onSave={async () => undefined} />
     </>
   );
 }

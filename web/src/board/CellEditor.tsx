@@ -4,6 +4,7 @@ import { ReadOnly } from "../fields/editors";
 import { fieldUI } from "../fields/registry";
 import { acceptsUploads, isClickable } from "../fields/types";
 import { api } from "../lib/api";
+import { NOT_SAVED } from "../lib/autosave";
 import { checkItemSize, patchRowCaches, refetchBoardLists, useApiAction, useUpdateRow } from "../lib/hooks";
 import { useToast } from "../components/ui/toast";
 import type { Field, Row } from "../lib/types";
@@ -43,11 +44,12 @@ function Cell({ field, row, mode, edits }: { field: Field; row: Row; mode: "grid
   return <Editor field={field} value={value} row={row} mode={mode}
     onChange={(v, display) => {
       const targets = mode === "grid" && !writeAs ? bulkTargets(selection, row, field) : [];
-      if (targets.length > 1) return edits.bulkSet(targets, field, v, display);
+      // A failed write shows why and resolves to NOT_SAVED (the long text editors' autosave reads it).
+      if (targets.length > 1) return edits.bulkSet(targets, field, v, display).then((res) => res ?? NOT_SAVED);
       const { field: to, value: as } = target!;
       // `useUpdateRow` shows the failure and puts the cell back; editors call this bare, so the promise must not reject.
       return edits.update({ rowId: row.id, values: { [to.id]: as(v) }, optimistic: display === undefined ? undefined : { [to.id]: as(display) } })
-        .catch(() => undefined);
+        .catch(() => NOT_SAVED);
     }} />;
 }
 

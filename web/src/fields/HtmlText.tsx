@@ -4,11 +4,14 @@
  *  Its page is light or dark as the app is. */
 import { Dialog } from "radix-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
+import { saveStatus, useValueAutosave } from "../lib/autosave";
 import { textareaTabKeys } from "../lib/indent";
 import { cx, isEnter } from "../lib/util";
 import { htmlDocument, LIGHT_FRAME, type FrameTheme } from "./htmlText";
 import { MdiIcon } from "./icons";
+import { SaveStatus } from "../components/SaveStatus";
 import { TooLargeBanner } from "../components/TooLargeBanner";
+import { ConflictBanner } from "../notebooks/Conflict";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
 
 /** `allow-same-origin` without `allow-scripts`: the frame still runs nothing, and this page can read the content's height. */
@@ -80,12 +83,11 @@ export function HtmlTextBox({ value, onOpen, canEdit }: { value: string; onOpen:
 
 /** Events in the dialog bubble through React to whatever rendered it (a grid cell); they stop here. */
 const stop = (e: SyntheticEvent) => e.stopPropagation();
-const same = (a: string, b: string) => a.trimEnd() === b.trimEnd();
-
 export function HtmlTextDialog({ open, onOpenChange, title, subtitle, value, canEdit, onSave, tooLarge }: {
   open: boolean; onOpenChange: (open: boolean) => void; title: string; subtitle?: string | null; value: string; canEdit: boolean;
-  onSave: (value: string | null) => void;
-  /** The warning when the edited text would be too large to save (`lib/valueSize.ts`), or null: the dialog stays open. */
+  /** Writes the text; resolves to `NOT_SAVED` (lib/autosave.ts) when the write failed. */
+  onSave: (value: string | null) => Promise<unknown>;
+  /** The warning when the edited text would be too large to save (`lib/valueSize.ts`), or null: nothing is sent. */
   tooLarge?: (text: string) => string | null;
 }) {
   return (
@@ -99,29 +101,27 @@ export function HtmlTextDialog({ open, onOpenChange, title, subtitle, value, can
 }
 
 /** "HTML" shows the content rendered. "Text" shows the HTML itself, and an editor changes it there. An empty cell opens
- *  on the text for an editor. The text is saved when the dialog closes (Done, Escape, outside, ⌘/Ctrl+Enter). */
+ *  on the text for an editor. The text is saved as the person types, as a notebook is (lib/autosave.ts); Done, Escape,
+ *  outside and ⌘/Ctrl+Enter close it and send what is still unsaved. */
 function Body({ title, subtitle, value, canEdit, onSave, tooLarge, onClose }: {
-  title: string; subtitle?: string | null; value: string; canEdit: boolean; onSave: (value: string | null) => void;
+  title: string; subtitle?: string | null; value: string; canEdit: boolean; onSave: (value: string | null) => Promise<unknown>;
   tooLarge?: (text: string) => string | null; onClose: () => void;
 }) {
   const [mode, setMode] = useState<"html" | "text">(() => (canEdit && !value.trim() ? "text" : "html"));
   const [source, setSource] = useState(value);
+  const sync = useValueAutosave({ value, onSave, tooLarge: canEdit ? tooLarge : undefined, show: (body) => { setSource(body); return body; } });
+  const edit = (text: string) => { setSource(text); sync.onChange(text); };
   const done = useRef(false);
-  const [tooBig, setTooBig] = useState<string | null>(null);
-  const finish = useCallback((save: boolean) => {
-    if (done.current) return;
-    done.current = true;
-    if (save) onSave(source.trim() ? source.trimEnd() : null);
-    onClose();
-  }, [source, onSave, onClose]);
+  /** Close; the unmount sends what is unsaved. The dialog stays open while someone else's change waits for a choice
+   *  or the text is too large to save. */
   const close = useCallback(() => {
-    if (done.current) return;
-    const edited = canEdit && !same(source, value);
-    // Too large to save: keep the dialog and the text open, and say why.
-    const big = edited ? tooLarge?.(source) ?? null : null;
-    setTooBig(big);
-    if (!big) finish(edited);
-  }, [source, canEdit, value, tooLarge, finish]);
+    if (done.current || sync.state === "conflict" || sync.refused) return;
+    // Too large: the save shows the warning, and the dialog and the text stay open.
+    if (sync.dirty.current && tooLarge?.(sync.latest.current)) { sync.retry(); return; }
+    done.current = true;
+    onClose();
+  }, [sync, tooLarge, onClose]);
+  const discard = () => { sync.discard(); done.current = true; onClose(); };
 
   return (
     <Dialog.Content className="dialog long-text-dialog" aria-describedby={undefined}
@@ -144,18 +144,20 @@ function Body({ title, subtitle, value, canEdit, onSave, tooLarge, onClose }: {
         ]} value={mode} onChange={setMode} />
         <button className="btn primary sm" onClick={close}>{canEdit ? "Done" : "Close"}</button>
       </div>
-      {tooBig && <TooLargeBanner text={tooBig} onDiscard={() => finish(false)} />}
+      {sync.refused && <TooLargeBanner text={sync.refused} onDiscard={discard} />}
+      {sync.state === "conflict" && <ConflictBanner who={undefined} theirs="Keep theirs" onTheirs={sync.loadTheirs} onMine={sync.keepMine} />}
       <div className={cx("long-text-scroll", mode === "html" && "html-text-scroll")}>
         {mode === "html" ? (
           source.trim() ? <HtmlFrame html={source} title={title} /> : <div className="hint html-text-empty">Empty</div>
         ) : (
           <textarea className="notebook-source long-text-source" value={source} spellCheck={false} aria-label="HTML as text" autoFocus
-            readOnly={!canEdit} onChange={(e) => setSource(e.target.value)} onKeyDown={canEdit ? textareaTabKeys : undefined} />
+            readOnly={!canEdit} onChange={(e) => edit(e.target.value)} onKeyDown={canEdit ? textareaTabKeys : undefined} />
         )}
       </div>
       {canEdit && (
         <div className="long-text-foot hint">
-          {mode === "html" ? "Switch to Text to change the content · " : ""}Saves when closed · <span className="kbd">⌘/Ctrl</span> + <span className="kbd">Enter</span>
+          <SaveStatus state={sync.state} onRetry={sync.retry} text={saveStatus(sync.state, sync.refused, sync.saves > 0 ? "Saved" : "Saves as you type")} />
+          <span className="long-text-keys">{mode === "html" ? "Switch to Text to change the content · " : ""}Close with <span className="kbd">⌘/Ctrl</span> + <span className="kbd">Enter</span></span>
         </div>
       )}
     </Dialog.Content>

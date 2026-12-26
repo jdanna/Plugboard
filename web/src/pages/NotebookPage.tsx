@@ -23,6 +23,7 @@ import { NotebookEditor, type NotebookEditorHandle } from "../notebooks/Editor";
 import { EDIT_MODES, rememberedMode, rememberMode, type EditMode } from "../notebooks/modes";
 import { ViewSwitch } from "../components/ui/ViewSwitch";
 import { useNotebookSync } from "../notebooks/sync";
+import { SaveStatus } from "../components/SaveStatus";
 import { LoadError } from "../components/LoadError";
 
 /** A notebook page while it loads: NotebookView's frame, so the title stays where it shows. `bare`: on a public link. */
@@ -122,8 +123,7 @@ export function NotebookView({ notebook, bare = false }: { notebook: Notebook; b
         {/* Pinned below the document so its changing text never reflows the header. */}
         <div className="notebook-foot">
           <div className={`notebook-status-dock ${sync.state}`}>
-            <span className={`notebook-status ${sync.state}`} aria-live="polite">{sync.status}</span>
-            {sync.state === "error" && <button className="btn sm" onClick={sync.retry}>Retry</button>}
+            <SaveStatus state={sync.state} text={sync.status} onRetry={sync.retry} />
           </div>
         </div>
       </div>
