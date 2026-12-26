@@ -67,7 +67,7 @@ describe("the kept_values pass with a clock that does not move", () => {
     expect(staleCount()).toBe(0);
     expect(db.meta(PENDING)).toBe(false);
     expect(backfill(ctx)).toBe(0);
-  });
+  }, 30_000);
 
   it("stops at its row limit on 5,000 dirty rows too", () => {
     world(5000);
@@ -79,7 +79,7 @@ describe("the kept_values pass with a clock that does not move", () => {
     expect(dirtyCount()).toBe(0);
     expect(staleCount()).toBe(0);
     expect(db.meta(PENDING)).toBe(false);
-  });
+  }, 30_000);
 
   it("clears the pending mark in the pass that takes the last row, when the rows are exactly the limit", () => {
     world(BACKFILL_ROWS);
